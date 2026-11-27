@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "node --test test/"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.7.0",

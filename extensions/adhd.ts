@@ -37,6 +37,8 @@ function load(): boolean {
 }
 
 export default function (pi: ExtensionAPI) {
+	// A subagent reports to the main agent, not to me: its replies need no reshaping.
+	if (process.env.PI_SUBAGENT) return;
 	let enabled = load();
 
 	const showStatus = (ctx: ExtensionContext) => {
