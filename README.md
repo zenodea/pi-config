@@ -1,0 +1,91 @@
+# pi-config
+
+My configuration for [pi](https://pi.dev), the terminal coding agent
+(`@earendil-works/pi-coding-agent`): extensions, rules, theme, key bindings
+and model settings. Everything pi loads beyond itself is in this repo; there
+are no third-party pi packages.
+
+## Install
+
+    npm install -g @earendil-works/pi-coding-agent   # pi itself
+    ./install.sh                                     # link this repo into ~/.pi/agent
+
+`install.sh` links every extension, `rules/`, the theme, `keybindings.json`
+and `models.json` into the agent folder (`$PI_CODING_AGENT_DIR`, or
+`~/.pi/agent`), so an edit here is live after `/reload` in pi. The keys in
+`settings.json` are merged into pi's own settings file, because pi writes to
+that file too. `./install.sh --uninstall` removes the links.
+
+## Extensions
+
+Tools the agent gets:
+
+| Extension | What it adds |
+|---|---|
+| `subagent.ts` | Named child agents, each its own pi process: message, wait, status, stop, close. Optional git worktree per child, model tiers, profiles from `agents/*.md`. `/agents` lists them. |
+| `board.ts` | A task board shared by every session and subagent in a project: plan, claim, complete, block for a person. `/boards` is my side of it. |
+| `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. `/artifacts` lists them. |
+| `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
+| `web.ts` | `web_search` and `web_fetch`. |
+| `figure.ts` | Draws HTML as a picture in the transcript. |
+| `todo.ts` | The agent's task list, in a panel above the prompt. `/todos` |
+| `ask.ts` | Lets the agent ask me a question with options. |
+
+How pi behaves:
+
+| Extension | What it does |
+|---|---|
+| `guard.ts` | Permissions: secrets are denied, risky calls go to a judge model and then to me. `/yolo` |
+| `adhd.ts` | Reply rules from `rules/adhd.md`: result first, one next step. `/adhd` |
+| `vocab.ts` | Collects the jargon a reply defines into a dictionary. `/vocab` |
+| `rex.ts` | Tells pi which Rex terminal pane it runs in. |
+
+How pi looks:
+
+| Extension | What it does |
+|---|---|
+| `modal-editor.ts` | Vim keys in the prompt, and a reading cursor for the transcript. |
+| `footer.ts`, `working.ts` | A one-line footer; the working line shows time, tokens and cost. |
+| `preview.ts`, `thinking.ts` | Short tool output and folded thinking; ctrl+o opens them. |
+| `bash-highlight.ts`, `diff-highlight.ts`, `script.ts`, `user-message.ts`, `pinned-prompt.ts` | Colour and layout of the transcript. |
+| `fidget.ts` | Letter rain, ember and Tetris while waiting. `/fidget`, `/tetris` |
+
+`extensions/lib/` holds what several of them share.
+
+## Settings this config reads
+
+In pi's `settings.json`:
+
+    "subagentTiers": { "quick": { "model": "openai/gpt-6-luna", "thinking": "low" } }
+
+maps a subagent tier (`quick`, `standard`, `deep`, `ultra`) to a model and a
+thinking level. Without it a child runs on the main agent's model, and the
+tier sets only how hard it thinks.
+
+Subagent profiles are Markdown files in `~/.pi/agent/agents/` (and `.pi/agents/`
+in a trusted project):
+
+    ---
+    description: reads code and reports, never edits
+    tools: read, grep, find, ls
+    thinking: medium
+    max_turns: 30
+    ---
+    You only read files. Report what you found with file paths.
+
+## Check and test
+
+    npm install      # pi and TypeScript, for the checks only
+    npm run check    # typecheck every extension against the installed pi
+    npm test         # run the real pi against a scripted stand-in model
+
+The tests start pi in RPC mode with a temporary agent folder
+(`test/harness.mjs`), so they never touch `~/.pi` and cost nothing. After a pi
+update, run both: `check` finds API changes, `test` finds changed behaviour.
+
+## Where this came from
+
+The extensions started in my dotfiles. I then rewrote pi in Zig as "pizza",
+with these extensions compiled in and three new features: subagents, the
+project board and artifacts. This repo brings those three back to pi as
+extensions, so pi stays the thing someone else maintains.
