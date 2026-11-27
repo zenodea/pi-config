@@ -359,7 +359,8 @@ export default function (pi: ExtensionAPI) {
 		const invocation = piCommand(args);
 		const proc = spawn(invocation.command, invocation.args, {
 			cwd: options.worktree?.cwd ?? ctx.cwd,
-			env: { ...process.env, [CHILD_ENV]: name },
+			// The board extension reads PI_BOARD_PROJECT: a child in a worktree still shares this project's board.
+			env: { ...process.env, [CHILD_ENV]: name, PI_BOARD_PROJECT: process.env.PI_BOARD_PROJECT || ctx.cwd },
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		const child: Child = {
