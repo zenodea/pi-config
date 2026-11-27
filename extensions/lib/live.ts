@@ -21,6 +21,12 @@ export function transcript(tui: any): Transcript | undefined {
 	return rows ? { view, box, rows } : undefined;
 }
 
-export function startsUserMessage(row: string | undefined, background: string): boolean {
-	return !!row && /^\x1b\]133;A/.test(row) && row.includes(background);
+/** The accent bar user-message.ts draws before every row of what I sent. */
+export function userBar(theme: Theme): string {
+	return `${theme.fg("accent", "│")} `;
+}
+
+/** Whether a transcript row is the first row of a message of mine. */
+export function startsUserMessage(row: string | undefined, bar: string): boolean {
+	return !!row && /^\x1b\]133;A/.test(row) && row.includes(bar);
 }

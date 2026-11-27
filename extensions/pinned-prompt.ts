@@ -1,6 +1,6 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { liveTheme, startsUserMessage, transcript } from "./lib/live.ts";
+import { liveTheme, startsUserMessage, transcript, userBar } from "./lib/live.ts";
 
 const BAR = "▌";
 const ESCAPES = /\x1b\[[0-9;:]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
@@ -14,19 +14,20 @@ interface Pinned {
 
 function currentMessage(tui: any, theme: Theme): Pinned | undefined {
 	const found = transcript(tui);
-	const background = theme.getBgAnsi("userMessageBg");
-	if (!found || !background) return undefined;
+	// Every row of a message of mine starts with this bar (user-message.ts).
+	const bar = userBar(theme);
+	if (!found) return undefined;
 	const { view, box, rows } = found;
 
 	const top = view.scrollTop;
 	for (let row = Math.min(top, rows.length - 1); row >= 0; row--) {
 		const first = rows[row] ?? "";
-		if (!startsUserMessage(first, background)) continue;
+		if (!startsUserMessage(first, bar)) continue;
 		if (row === top) return undefined;
 		const lines: string[] = [];
-		for (let r = row; r < rows.length && (rows[r] ?? "").includes(background); r++) {
+		for (let r = row; r < rows.length && (rows[r] ?? "").includes(bar); r++) {
 			if (r > row && /^\x1b\]133;A/.test(rows[r] ?? "")) break;
-			lines.push((rows[r] ?? "").replace(ESCAPES, "").replace(BAR, ""));
+			lines.push((rows[r] ?? "").replace(ESCAPES, "").replace("│", ""));
 		}
 		const text = lines.join(" ").replace(/\s+/g, " ").trim();
 		return text ? { view, row, text, rect: box.rect } : undefined;
