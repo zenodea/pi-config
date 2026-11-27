@@ -141,7 +141,7 @@
   const canvasModel = { validate, zoomAt, pointAt, fitView, rectangle, boardPath, presets, snapFrame, resizeBox, noteBounds, updateContent, tweakControls };
   if (typeof module === 'object') { module.exports = canvasModel; return; }
 
-  const runtime = window.pizza;
+  const runtime = window.pi;
   const editable = Boolean(runtime && !runtime.page.readOnly);
   const host = document.getElementById('content');
   const { el, svg } = K;
@@ -159,7 +159,7 @@
   const button = (label, fn, attrs) => K.button(label, event => {
     try { Promise.resolve(fn(event)).catch(e => flash(e.message)); } catch (e) { flash(e.message); }
   }, attrs);
-  const ui = (tag, cls, text) => { const node = el(tag, cls, text); node.dataset.pizzaUi = ''; return node; };
+  const ui = (tag, cls, text) => { const node = el(tag, cls, text); node.dataset.piUi = ''; return node; };
   const viewport = el('div', 'canvas-viewport'); viewport.tabIndex = 0; viewport.setAttribute('aria-label','Artboards; arrow keys pan, plus and minus zoom');
   const world = el('div','canvas-world'), guidesLayer = ui('div','canvas-snap'); viewport.append(world, guidesLayer);
   const navigator = ui('nav','canvas-pages'); navigator.setAttribute('aria-label','Canvas pages and views');
@@ -187,7 +187,7 @@
   let view = { x:0,y:0,scale:1 }, gesture, preview, space = false, dirty = false, saving, saveTimer, messageTimer, expectedLocal = 0, loadTicket = 0;
   let tweaksPanel, tweaksTicket = 0, lastCursor, editComment = false, modelVersion, baselineSource;
   const embedded = window.parent !== window;
-  const emit = (type, detail) => window.dispatchEvent(new CustomEvent(`pizza:${type}`, { detail }));
+  const emit = (type, detail) => window.dispatchEvent(new CustomEvent(`pi:${type}`, { detail }));
   const pageBoards = () => model?.boards.filter(board => board.page === activePage) || [];
   const pageNotes = () => model?.notes.filter(note => pageForNote(model,note) === activePage) || [];
   const boardSelected = () => selected && model?.boards.includes(selected) ? selected : null;
@@ -344,11 +344,11 @@
 
   function setFrameSource(frame,board) {
     const n=Math.max(modelVersion||0,expectedLocal,runtime?.artifact.version||0);
-    if(n)frame.dataset.pizzaBoardVersion=n;
+    if(n)frame.dataset.piBoardVersion=n;
     frame.src=runtime && !runtime.page.readOnly && n ? `${runtime.page.current}v/${n}/${encoded(board.file)}?b=1` : boardURL(board.file);
   }
   function makeFrame(board, node) {
-    const frame=el('iframe'); frame.title=board.title; frame.sandbox='allow-same-origin'; frame.dataset.pizzaBoard=board.file;
+    const frame=el('iframe'); frame.title=board.title; frame.sandbox='allow-same-origin'; frame.dataset.piBoard=board.file;
     frame.addEventListener('load',()=>{
       let doc; try { doc=frame.contentDocument; } catch { return; }
       if (!doc?.documentElement || doc.URL==='about:blank') return;
@@ -600,7 +600,7 @@
   }
   const span = () => { const [a,b]=[...touches.values()]; return { x:(a[0]+b[0])/2,y:(a[1]+b[1])/2,d:Math.max(1,Math.hypot(a[0]-b[0],a[1]-b[1])) }; };
   viewport.addEventListener('pointerdown',e=>{
-    if(!model || e.button>1 || e.target.closest('[data-pizza-ui]')) return;
+    if(!model || e.button>1 || e.target.closest('[data-pi-ui]')) return;
     if(e.pointerType==='touch') {
       touches.set(e.pointerId,coords(e)); viewport.setPointerCapture(e.pointerId);
       if(touches.size===2) { finishGesture(true); pinch={...span(),view:{...view}}; return; }
@@ -744,7 +744,7 @@
     policy.content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
     const hook=doc.createElement('script');
     const apply=`const apply=v=>{window.tweaks={...v};for(const [k,val] of Object.entries(v))if(/^[\\w-]{1,60}$/.test(k))document.documentElement.style.setProperty('--tweak-'+k,String(val));window.dispatchEvent(new CustomEvent('tweaks',{detail:window.tweaks}));};apply(${scriptJSON(initial)});`;
-    const bridge=liveFrame?`window.addEventListener('message',e=>{if(e.source===parent&&e.data?.kind==='pizza-tweaks')apply(e.data.values)});window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();parent.postMessage({kind:'pizza-play-escape'},'*')}},true);window.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const href=a.getAttribute('href');if(href.startsWith('#')){if(a.target&&a.target!=='_self')e.preventDefault();return;}e.preventDefault();parent.postMessage({kind:'pizza-play-navigate',href},'*')},true);`:'';
+    const bridge=liveFrame?`window.addEventListener('message',e=>{if(e.source===parent&&e.data?.kind==='pi-tweaks')apply(e.data.values)});window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();parent.postMessage({kind:'pi-play-escape'},'*')}},true);window.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const href=a.getAttribute('href');if(href.startsWith('#')){if(a.target&&a.target!=='_self')e.preventDefault();return;}e.preventDefault();parent.postMessage({kind:'pi-play-navigate',href},'*')},true);`:'';
     hook.textContent=`(()=>{${apply}${bridge}window.addEventListener('DOMContentLoaded',()=>apply(window.tweaks),{once:true});})();`;
     doc.head.prepend(policy,hook);
     return '<!doctype html>\n'+doc.documentElement.outerHTML;
@@ -811,7 +811,7 @@
   function sendTweaks(board,spec) {
     const info=nodes.get(board);if(!info)return;
     const values=valuesFor(board,spec);updateStaticVars(info,values);
-    for(const frame of [info.playFrame,info.tweakFrame])frame?.contentWindow?.postMessage({kind:'pizza-tweaks',values},'*');
+    for(const frame of [info.playFrame,info.tweakFrame])frame?.contentWindow?.postMessage({kind:'pi-tweaks',values},'*');
   }
   function showTweaks(panel) {
     if(tweaksPanel!==panel){ if(tweaksPanel)tweaksPanel.replaceChildren(); shownTweaks=null; }
@@ -864,8 +864,8 @@
   }
   window.addEventListener('message',e=>{
     if(!live || e.source!==nodes.get(live)?.playFrame?.contentWindow || !e.data)return;
-    if(e.data.kind==='pizza-play-escape')return stopPlay();
-    if(e.data.kind!=='pizza-play-navigate'||typeof e.data.href!=='string')return;
+    if(e.data.kind==='pi-play-escape')return stopPlay();
+    if(e.data.kind!=='pi-play-navigate'||typeof e.data.href!=='string')return;
     try {
       const dest=new URL(e.data.href,new URL(boardURL(live.file),location.href)), target=model.boards.find(board=>new URL(boardURL(board.file),location.href).pathname===dest.pathname);
       if(dest.origin!==location.origin||!target||!target.interactive)return;
@@ -893,12 +893,12 @@
       focused=model.boards.find(b=>b.file===focusFile&&b.page===activePage)||null;
       selected=model.boards.find(b=>b.file===selectedFile&&b.page===activePage)||focused;
       runtime?.adoptVersion(next); render(); if(!oldModel)fit();
-      document.title=`${runtime?.artifact.title||model.title} · Pizza artifacts`;
+      document.title=`${runtime?.artifact.title||model.title} · Pi artifacts`;
       document.getElementById('error').hidden=true;
     } catch(e) {const error=document.getElementById('error');error.textContent=`content.json — ${e.message}`;error.hidden=false;}
     finally {host.setAttribute('aria-busy','false');}
   }
-  window.pizzaCanvas=Object.freeze({zoomBy,fit,reveal,setTool,play,showTweaks,flush,workspaceSaved:localVersion,
+  window.piCanvas=Object.freeze({zoomBy,fit,reveal,setTool,play,showTweaks,flush,workspaceSaved:localVersion,
     setCommenting: value=>{editComment=value;if(value){stopPlay();setTool('select');}},
     isBoardEditable: frame=>editable&&!editComment&&!live&&tool==='select'&&frame.isConnected&&!frame.closest('[hidden]'),
     capturePoint: (x,y)=>{const [wx,wy]=pointAt(view,x,y);return {selector:`[data-canvas-page=${JSON.stringify(activePage)}]`,x:wx,y:wy};},

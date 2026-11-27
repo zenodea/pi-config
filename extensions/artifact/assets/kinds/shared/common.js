@@ -31,9 +31,9 @@ const ArtifactPage = (() => {
     const handle = makeButton('Show tools', () => {
       opened = tray.inert;
       show(opened);
-    }, {'aria-label': 'Show tools', title: 'Show tools', 'aria-expanded': 'false', 'aria-controls': 'pizza-tool-tray'});
-    handle.classList.add('pizza-tool-handle'); handle.dataset.pizzaUi = '';
-    tray.classList.add('pizza-tool-tray'); tray.id = 'pizza-tool-tray';
+    }, {'aria-label': 'Show tools', title: 'Show tools', 'aria-expanded': 'false', 'aria-controls': 'pi-tool-tray'});
+    handle.classList.add('pi-tool-handle'); handle.dataset.piUi = '';
+    tray.classList.add('pi-tool-tray'); tray.id = 'pi-tool-tray';
     // Whiteboard creates the tool group before adding it to the document.
     if (tray.parentNode) tray.before(handle); else queueMicrotask(() => tray.before(handle));
     function show(visible) {
@@ -149,13 +149,13 @@ const ArtifactPage = (() => {
     field.id = "ask-text";
     field.rows = 3;
     field.required = true;
-    const label = el("label", "", "Ask Pizza about this artifact");
+    const label = el("label", "", "Ask Pi about this artifact");
     label.htmlFor = field.id;
     const send = el("button", "primary", "Send");
     const status = el("p", "muted");
     status.setAttribute("role", "status");
     form.append(label, field, send, status);
-    corner.append(el("summary", "", "Ask Pizza"), form);
+    corner.append(el("summary", "", "Ask Pi"), form);
     document.body.append(corner);
     form.addEventListener("submit", async event => {
       event.preventDefault();
@@ -166,7 +166,7 @@ const ArtifactPage = (() => {
       try {
         await runtime.send(text);
         if (field.value.trim() === text) field.value = "";
-        status.textContent = "Sent to Pizza.";
+        status.textContent = "Sent to Pi.";
       } catch {
         status.textContent = "Could not send. Your draft is still here.";
       } finally { send.disabled = false; }
@@ -174,7 +174,7 @@ const ArtifactPage = (() => {
   }
 
   function mount({file, parse, render}) {
-    const runtime = window.pizza;
+    const runtime = window.pi;
     const host = get("content");
     const error = get("error");
     let latest = 0;
@@ -196,9 +196,9 @@ const ArtifactPage = (() => {
         if (typeof cleanup === "function") cleanup();
         else cleanup?.dispose?.();
         cleanup = render(model, {host, runtime, title, updated: painted});
-        if (cleanup?.flush) window.pizzaKind = cleanup;
+        if (cleanup?.flush) window.piKind = cleanup;
         get("artifact-title").textContent = title;
-        document.title = `${title} · Pizza artifacts`;
+        document.title = `${title} · Pi artifacts`;
         error.hidden = true;
         if (painted) window.scrollTo(x, y);
         else if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();

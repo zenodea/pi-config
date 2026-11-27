@@ -6,10 +6,10 @@
     return m ? '#' + m.slice(1, 4).map(x => Number(x).toString(16).padStart(2, '0')).join('') : '#000000';
   };
   function create(root, editor) {
-    const node = document.createElement('div'); node.className = 'pizza-editor-toolbar'; node.hidden = true;
+    const node = document.createElement('div'); node.className = 'pi-editor-toolbar'; node.hidden = true;
     node.setAttribute('role', 'group'); node.setAttribute('aria-label', 'Element tools'); root.append(node);
     const breadcrumbs = document.createElement('nav'); breadcrumbs.setAttribute('aria-label', 'Parent elements');
-    const tools = document.createElement('div'); tools.className = 'pizza-editor-actions'; node.append(breadcrumbs, tools);
+    const tools = document.createElement('div'); tools.className = 'pi-editor-actions'; node.append(breadcrumbs, tools);
     const button = (label, name, fn, parent = tools) => {
       const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.title = name; b.setAttribute('aria-label', name); b.addEventListener('click', fn); parent.append(b); return b;
     };
@@ -32,7 +32,7 @@
       const el = selected(), existing = el?.closest('a');
       const href = window.prompt('Link URL (leave blank to remove)', existing?.getAttribute('href') ?? '')?.trim();
       if (href == null || /[\x00-\x20\\]/.test(href)) return;
-      try { if (href && !['http:', 'https:', 'mailto:'].includes(new URL(href, 'https://pizza.invalid/').protocol)) return; } catch { return; }
+      try { if (href && !['http:', 'https:', 'mailto:'].includes(new URL(href, 'https://pi.invalid/').protocol)) return; } catch { return; }
       if (existing) editor.change({type: 'decorate', tag: href ? 'a' : 'span', attrs: {href: href || null}}, [existing]);
       else if (href) editor.change({type: 'decorate', surround: [`<a href="${window.ArtifactHTMLSource.escapeAttr(href)}">`, '</a>']});
     });
@@ -47,14 +47,14 @@
     button('Comment', 'Comment on selection', editor.comment);
     const menu = document.createElement('details'), summary = document.createElement('summary'), items = document.createElement('div');
     summary.textContent = '…'; summary.title = 'More element actions'; summary.setAttribute('aria-label', summary.title);
-    items.className = 'pizza-editor-menu'; menu.append(summary, items); tools.append(menu);
+    items.className = 'pi-editor-menu'; menu.append(summary, items); tools.append(menu);
     const properties = button('Properties…', 'Properties… (Shift+P)', () => { menu.open = false; editor.toggleProperties(); }, items);
-    properties.setAttribute('aria-keyshortcuts', 'Shift+P'); properties.setAttribute('aria-controls', 'pizza-element-properties');
+    properties.setAttribute('aria-keyshortcuts', 'Shift+P'); properties.setAttribute('aria-controls', 'pi-element-properties');
     menu.addEventListener('keydown', e => { if (e.key === 'Escape' && menu.open) { e.stopPropagation(); menu.open = false; summary.focus(); } });
     for (const [name, fn] of [['Duplicate', editor.duplicate], ['Delete', editor.remove], ['Wrap in stack', () => editor.wrap('stack')], ['Wrap in grid', () => editor.wrap('grid')], ['Copy', editor.copy], ['Paste', editor.paste], ['Bring forward', editor.forward], ['Send backward', editor.backward]]) {
       button(name, name, () => { menu.open = false; fn(); }, items);
     }
-    const history = document.createElement('div'); history.className = 'pizza-editor-history'; items.append(history);
+    const history = document.createElement('div'); history.className = 'pi-editor-history'; items.append(history);
     const undo = button('Undo', 'Undo', editor.undo, history), redo = button('Redo', 'Redo', editor.redo, history);
     let shown, state;
     editor.onChange(s => {
@@ -79,7 +79,7 @@
       const width = node.offsetWidth, height = node.offsetHeight;
       const above = rect.top - height - 9, below = rect.bottom + 9;
       const top = Math.max(stage.top + 4, Math.min(above >= stage.top + (menu.open ? 160 : 0) ? above : below, stage.bottom - height - 4));
-      node.classList.toggle('pizza-editor-menu-up', top + height + 230 > stage.bottom);
+      node.classList.toggle('pi-editor-menu-up', top + height + 230 > stage.bottom);
       node.style.left = `${Math.max(stage.left + 6, Math.min(rect.left, stage.right - width - 6))}px`;
       node.style.top = `${top}px`;
     }};

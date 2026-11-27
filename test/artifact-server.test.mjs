@@ -109,7 +109,7 @@ test("artifact store: versions are numbered, never changed, and safe to read", a
 		assert.equal(s.readMeta(id).session, "b");
 		assert.deepEqual(readdirSync(join(f.dir, "artifacts", id, "versions")).sort(), ["1", "2"]);
 		assert.equal(statSync(join(f.dir, "artifacts", id, "meta.json")).mode & 0o777, 0o600);
-		// pizza reads meta.json strictly: exactly these fields, in this order.
+		// pi reads meta.json strictly: exactly these fields, in this order.
 		assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(f.dir, "artifacts", id, "meta.json"), "utf8"))), ["id", "title", "description", "icon", "kind", "pinned", "createdAt", "updatedAt", "current", "cwd", "session", "sessionFile", "capabilities"]);
 
 		assert.throws(() => s.readMeta("../not-an-id"), /InvalidId/);
@@ -200,13 +200,13 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 		const tokenized = `${path}?t=${daemon.token}`;
 		const first = await c.ask(200, "GET", tokenized);
 		assert.match(first.text, /Second version/);
-		assert.match(first.text, /<head><link rel="icon"[^>]*><meta name="pizza-artifact" data-id="[A-Za-z0-9]{22}" data-kind="html" data-version="2" data-historical="false" data-mode="page" data-path="index.html" data-title="A &lt;Pinned&gt; page"><script src="\/_runtime.js"><\/script><title>/);
+		assert.match(first.text, /<head><link rel="icon"[^>]*><meta name="pi-artifact" data-id="[A-Za-z0-9]{22}" data-kind="html" data-version="2" data-historical="false" data-mode="page" data-path="index.html" data-title="A &lt;Pinned&gt; page"><script src="\/_runtime.js"><\/script><title>/);
 		assert.match(first.headers["content-security-policy"], /^default-src 'self'.*frame-ancestors 'none'/);
 		assert.equal(first.headers["cache-control"], "no-store");
 		assert.equal(first.headers["x-content-type-options"], "nosniff");
 		assert.equal(first.headers.connection, "close");
 		const [cookie] = first.headers["set-cookie"];
-		assert.match(cookie, /^pizza_artifact=[0-9a-f]{32}; Path=\/; HttpOnly; SameSite=Strict$/);
+		assert.match(cookie, /^pi_artifact=[0-9a-f]{32}; Path=\/; HttpOnly; SameSite=Strict$/);
 		c.state.cookie = cookie.split(";")[0];
 		assert.equal((await c.ask(200, "GET", path)).headers["set-cookie"], undefined);
 
@@ -220,8 +220,8 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 		await c.ask(403, "GET", tokenized);
 		c.state.headers = {};
 
-		assert.match((await c.ask(200, "GET", "/_runtime.js")).text, /window\.pizza/);
-		assert.match((await c.ask(200, "GET", "/_ping")).text, /^pizza-artifacts /);
+		assert.match((await c.ask(200, "GET", "/_runtime.js")).text, /window\.pi/);
+		assert.match((await c.ask(200, "GET", "/_ping")).text, /^pi-artifacts /);
 		const shell = (await c.ask(200, "GET", "/_shell.js")).text;
 		for (const name of ["html-source.js", "history.js", "toolbar.js", "properties.js", "editor.js", "shell.js"]) {
 			assert.ok(shell.includes(readFileSync(new URL(`../extensions/artifact/assets/kinds/shared/${name}`, import.meta.url), "utf8")), name);
@@ -313,7 +313,7 @@ test("artifact server: chat and comments stream, an edit in the page is a versio
 		const c = client(daemon.port);
 		const at = (suffix) => `/a/${id}/${suffix}`;
 		await c.ask(403, "POST", at("_chat"), '{"text":"blocked"}');
-		c.state.cookie = `pizza_artifact=${daemon.token}`;
+		c.state.cookie = `pi_artifact=${daemon.token}`;
 		c.state.headers = { "sec-fetch-dest": "document" };
 		const workspace = await c.ask(200, "GET", at(""));
 		assert.match(workspace.text, /\/_shell\.js/);
@@ -365,7 +365,7 @@ test("artifact server: chat and comments stream, an edit in the page is a versio
 		assert.equal(saved.resolved, true);
 		assert.deepEqual(saved.replies.map((reply) => [reply.author, reply.text]), [["agent", "I see the title"], ["user", "Thanks"]]);
 
-		c.state.headers = { "x-pizza-version": "1" };
+		c.state.headers = { "x-pi-version": "1" };
 		await c.ask(400, "PUT", at("_file/%2E%2E/meta.json"), "blocked");
 		await c.ask(400, "PUT", at("_file/content.json"), '{"bad":true}');
 		await c.ask(400, "PUT", at("_file/_hidden"), "blocked");
@@ -413,7 +413,7 @@ test("artifact server: rename, pin, duplicate, delete, and images added in the p
 		const root = `/a/${id}/`;
 		const c = client(daemon.port);
 		for (const route of ["_rename", "_pin", "_delete", "_duplicate", "_asset?e=png"]) await c.ask(403, "POST", root + route);
-		c.state.cookie = `pizza_artifact=${daemon.token}`;
+		c.state.cookie = `pi_artifact=${daemon.token}`;
 		await c.ask(405, "GET", `${root}_rename`);
 		await c.ask(400, "POST", `${root}_rename`, '{"title":" "}');
 		await c.ask(204, "POST", `${root}_rename`, '{"title":"Renamed"}');
@@ -423,7 +423,7 @@ test("artifact server: rename, pin, duplicate, delete, and images added in the p
 		await c.ask(403, "POST", `${root}v/1/_asset?e=png`, "data");
 		await c.ask(400, "POST", `${root}_asset?e=html`, "data");
 		await c.ask(400, "POST", `${root}_asset`, "data");
-		c.state.headers = { "x-pizza-version": "99" };
+		c.state.headers = { "x-pi-version": "99" };
 		await c.ask(409, "POST", `${root}_asset?e=png`, "data");
 		c.state.headers = {};
 		const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);

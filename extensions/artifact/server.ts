@@ -18,9 +18,9 @@
  * hosts unless the artifact was published with the network capability, and a
  * canvas board runs in a sandbox of its own.
  *
- * The browser side (assets/) is pizza's, unchanged, so the routes, headers and
- * events here are pizza's too: the cookie is pizza_artifact, the version header
- * X-Pizza-Version, the ping answer starts with "pizza-artifacts".
+ * The browser side (assets/) is pi's, unchanged, so the routes, headers and
+ * events here are pi's too: the cookie is pi_artifact, the version header
+ * X-Pi-Version, the ping answer starts with "pi-artifacts".
  */
 
 import { isUtf8 } from "node:buffer";
@@ -37,7 +37,7 @@ const BODY_LIMIT = 1024 * 1024;
 const ASSET_BODY_LIMIT = 12 * 1024 * 1024;
 const IDLE_MS = 12 * 60 * 60 * 1000;
 const LIVE_TIMEOUT_MS = 20_000;
-const COOKIE = "pizza_artifact";
+const COOKIE = "pi_artifact";
 
 const LOCKED_CSP =
 	"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; object-src 'none'; worker-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
@@ -170,7 +170,7 @@ function runtimePosition(html: Buffer): number {
 
 /** What the runtime script reads about the page it runs in. */
 function pageRuntime(meta: Meta, n: number, historical: boolean, path: string, mode: string): string {
-	return `<meta name="pizza-artifact" data-id="${meta.id}" data-kind="${meta.kind}" data-version="${n}" data-historical="${historical}" data-mode="${mode}" data-path="${escape(path)}" data-title="${escape(meta.title)}"><script src="/_runtime.js"></script>`;
+	return `<meta name="pi-artifact" data-id="${meta.id}" data-kind="${meta.kind}" data-version="${n}" data-historical="${historical}" data-mode="${mode}" data-path="${escape(path)}" data-title="${escape(meta.title)}"><script src="/_runtime.js"></script>`;
 }
 
 function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
@@ -327,7 +327,7 @@ async function main(): Promise<void> {
 				// A link on another site may open an address that carries the token.
 				// The cookie alone never lets another site's request through.
 				if (!validToken && value !== "same-origin" && value !== "none") allowed = false;
-			} else if (name === "x-pizza-version") {
+			} else if (name === "x-pi-version") {
 				versionHeader = value;
 			} else if (name === "content-type") {
 				contentType = value.split(";")[0];
@@ -352,7 +352,7 @@ async function main(): Promise<void> {
 		if (!rawPath.startsWith("/")) fail("BadRequest");
 		if (rawPath === "/_ping") {
 			only("GET");
-			return respond(200, TEXT, "pizza-artifacts pi");
+			return respond(200, TEXT, "pi-artifacts pi");
 		}
 		if (rawPath === "/_runtime.js") {
 			only("GET");
@@ -546,7 +546,7 @@ async function main(): Promise<void> {
 				return respond(
 					200,
 					file.contentType,
-					`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(meta.title)} · Pizza artifacts</title><link rel="stylesheet" href="/_shell.css">${FAVICON}${pageRuntime(meta, n, historical, filePath, "shell")}<script defer src="/_shell.js"></script></head><body><noscript>JavaScript is required for the artifact workspace.</noscript></body></html>`,
+					`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(meta.title)} · Pi artifacts</title><link rel="stylesheet" href="/_shell.css">${FAVICON}${pageRuntime(meta, n, historical, filePath, "shell")}<script defer src="/_shell.js"></script></head><body><noscript>JavaScript is required for the artifact workspace.</noscript></body></html>`,
 				);
 			}
 			const split = runtimePosition(file.bytes);
@@ -559,7 +559,7 @@ async function main(): Promise<void> {
 				return respond(200, file.contentType, as.navigation ? Buffer.concat([before, Buffer.from(FAVICON), after]) : file.bytes);
 			}
 			csp = as.inner ? (meta.capabilities.network ? NETWORK_FRAME_CSP : FRAME_CSP) : meta.capabilities.network ? NETWORK_CSP : LOCKED_CSP;
-			const note = !as.inner && historical ? `<template id="pizza-read-only"><aside>Read-only version ${n}</aside></template>` : "";
+			const note = !as.inner && historical ? `<template id="pi-read-only"><aside>Read-only version ${n}</aside></template>` : "";
 			return respond(200, file.contentType, Buffer.concat([before, Buffer.from(note + FAVICON + pageRuntime(meta, n, historical, filePath, "page")), after]));
 		}
 

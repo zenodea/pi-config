@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const H = window.ArtifactHTMLSource, History = window.ArtifactEditHistory;
-  const excluded = 'script,style,template,meta,link,base,[data-pizza-ui]';
+  const excluded = 'script,style,template,meta,link,base,[data-pi-ui]';
   const label = el => el.localName + (el.id ? `#${el.id}` : '');
   const systemText = el => /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName) || el?.isContentEditable;
   let clipboard = '';
@@ -94,7 +94,7 @@
   function copyMarkup(node) {
     const clone = node.cloneNode(true);
     for (const el of [clone, ...clone.querySelectorAll('*')]) {
-      if (el.matches('script,iframe,object,embed,base,link,meta,[data-pizza-ui]')) { if (el === clone) return ''; el.remove(); continue; }
+      if (el.matches('script,iframe,object,embed,base,link,meta,[data-pi-ui]')) { if (el === clone) return ''; el.remove(); continue; }
       for (const a of [...el.attributes]) if (/^on/i.test(a.name) || ['id', 'autofocus', 'contenteditable', 'srcdoc'].includes(a.name.toLowerCase()) || /^(?:href|src|action|formaction|xlink:href)$/i.test(a.name) && /^\s*(?:javascript|vbscript):/i.test(a.value)) el.removeAttributeNode(a);
     }
     return clone.outerHTML;
@@ -112,9 +112,9 @@
     const contexts = new Map(), files = new Map(), listeners = new Set();
     let active, selected = [], hover, down, editing, rememberedChildren = new WeakMap(), enabled = true;
     let raf = 0, current = Number(version) || 1, status = 'idle', error = '', work, refresh = false, disposed = false;
-    const overlay = document.createElement('div'); overlay.className = 'pizza-editor-overlay'; root.append(overlay);
+    const overlay = document.createElement('div'); overlay.className = 'pi-editor-overlay'; root.append(overlay);
     const boxes = document.createElement('div'), hoverBox = document.createElement('div'), drop = document.createElement('div');
-    hoverBox.className = 'pizza-editor-hover'; drop.className = 'pizza-editor-drop'; hoverBox.hidden = drop.hidden = true;
+    hoverBox.className = 'pi-editor-hover'; drop.className = 'pi-editor-drop'; hoverBox.hidden = drop.hidden = true;
     overlay.append(boxes, hoverBox, drop);
     const available = ctx => !!(ctx && enabled && (typeof ctx.enabled === 'function' ? ctx.enabled() : ctx.enabled !== false));
     const snapshot = () => Object.freeze({ selection: [...selected], element: selected.at(-1) ?? null, file: active?.file ?? null, board: active?.board ?? null, enabled, editing: !!editing, ready: !!active?.model?.history, canUndo: !!active?.model?.history?.canUndo, canRedo: !!active?.model?.history?.canRedo, status, error });
@@ -144,9 +144,9 @@
     }
     function drawSelection() {
       boxes.replaceChildren(...selected.map((el, i) => {
-        const b = document.createElement('div'); b.className = 'pizza-editor-selection';
+        const b = document.createElement('div'); b.className = 'pi-editor-selection';
         if (i === selected.length - 1 && !editing) for (const [name, axis] of [['Width','x'],['Height','y'],['Width and height','xy']]) {
-          const grip = button('', `Resize ${name.toLowerCase()}`, () => {}); grip.className = `pizza-editor-grip pizza-editor-grip-${axis}`;
+          const grip = button('', `Resize ${name.toLowerCase()}`, () => {}); grip.className = `pi-editor-grip pi-editor-grip-${axis}`;
           grip.addEventListener('pointerdown', e => startGesture(e, el, axis, grip));
           grip.addEventListener('keydown', e => {
             const d = ({ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1})[e.key];
@@ -373,7 +373,7 @@
         });
       });
     }
-    const pageKeys = e => { if (e.composedPath().some(n => n === stage || n === overlay || n.classList?.contains('pizza-editor-inspector'))) keys(e); };
+    const pageKeys = e => { if (e.composedPath().some(n => n === stage || n === overlay || n.classList?.contains('pi-editor-inspector'))) keys(e); };
     root.addEventListener('keydown', pageKeys, true);
     function watch(frame, {file, board = null, enabled: canEdit = true, version: renderedVersion = current} = {}) {
       const doc = frame.contentDocument;
@@ -409,7 +409,7 @@
       doc.addEventListener('pointercancel', e => finishGesture(e, true), events);
       doc.addEventListener('dragstart', e => { if (available(ctx)) e.preventDefault(); }, events);
       doc.addEventListener('click', e => {
-        if (!available(ctx) || e.defaultPrevented || e.target.closest?.('[data-pizza-ui]') || editing?.el.contains(e.target)) return;
+        if (!available(ctx) || e.defaultPrevented || e.target.closest?.('[data-pi-ui]') || editing?.el.contains(e.target)) return;
         e.preventDefault(); e.stopImmediatePropagation();
         if (suppressClick === doc) return;
         if (inside(e.target)) select(e.target, {add: e.shiftKey});

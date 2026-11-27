@@ -37,7 +37,7 @@
   const startsBlock = (lines, i) => [heading, fence, item, quote, divider].some(re => re.test(lines[i].text)) || tableStart(lines, i);
 
   function markdown(source, comments = false) {
-    source = source.replace(/\n<!-- pizza-page-overrides:[\w+/=]+ -->\s*$/, "");
+    source = source.replace(/\n<!-- pi-page-overrides:[\w+/=]+ -->\s*$/, "");
     const lines = source.replace(/^\uFEFF/, "").split(/\r\n?|\n/).map((text, i) => ({text, line: i + 1}));
     const headings = [], counts = new Map(), ids = new Set(), path = [];
     let title;
@@ -342,9 +342,9 @@
       nav.replaceChildren(...list.map((tab, i) => {
         const b = button(tab.title, () => choose(i)); b.setAttribute('aria-current', i === index ? 'page' : 'false');
         b.draggable = editable;
-        b.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-pizza-tab', String(i)); });
-        b.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('application/x-pizza-tab')) e.preventDefault(); });
-        b.addEventListener('drop', e => { const from = e.dataTransfer.getData('application/x-pizza-tab'); if (from !== '') { e.preventDefault(); reorder(+from, i); } });
+        b.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-pi-tab', String(i)); });
+        b.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('application/x-pi-tab')) e.preventDefault(); });
+        b.addEventListener('drop', e => { const from = e.dataTransfer.getData('application/x-pi-tab'); if (from !== '') { e.preventDefault(); reorder(+from, i); } });
         return b;
       }));
       if (editable) nav.append(button('+ Tab', async () => {
@@ -438,8 +438,8 @@
         const block = topBlock(e.target); if (!(block instanceof Element)) return;
         drag = block; grip.hidden = false; grip.style.top = `${block.getBoundingClientRect().top - grid.getBoundingClientRect().top}px`;
       });
-      listen(grip, 'dragstart', e => { if (drag) e.dataTransfer.setData('application/x-pizza-block', '1'); });
-      listen(article, 'dragover', e => { if (e.dataTransfer.types.some(type => ['Files', 'application/x-pizza-block'].includes(type))) e.preventDefault(); });
+      listen(grip, 'dragstart', e => { if (drag) e.dataTransfer.setData('application/x-pi-block', '1'); });
+      listen(article, 'dragover', e => { if (e.dataTransfer.types.some(type => ['Files', 'application/x-pi-block'].includes(type))) e.preventDefault(); });
       async function upload(file, at) {
         const tab = list[index];
         try {
@@ -449,7 +449,7 @@
         } catch (e) { error(e.message); }
       }
       listen(article, 'drop', e => {
-        if (e.dataTransfer.getData('application/x-pizza-block') && drag) {
+        if (e.dataTransfer.getData('application/x-pi-block') && drag) {
           e.preventDefault(); const block = topBlock(e.target);
           if (block && block !== drag) { e.clientY < block.getBoundingClientRect().top + block.offsetHeight / 2 ? block.before(drag) : block.after(drag); remember(); }
         } else if (e.dataTransfer.files.length) {

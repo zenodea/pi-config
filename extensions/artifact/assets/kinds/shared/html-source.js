@@ -104,7 +104,7 @@
   }
   const attr = (n, name) => n.attrs.find(a => a.name === name);
   const outer = (source, n) => source.slice(n.start, n.end);
-  const childrenOf = n => n.children.filter(c => c.tag !== 'script' && c.tag !== 'style' && !attr(c, 'data-pizza-ui'));
+  const childrenOf = n => n.children.filter(c => c.tag !== 'script' && c.tag !== 'style' && !attr(c, 'data-pi-ui'));
   function pathFor(n) {
     const path = [];
     for (; n.parent; n = n.parent) path.unshift([n.tag, childrenOf(n.parent).filter(c => c.tag === n.tag).indexOf(n)]);

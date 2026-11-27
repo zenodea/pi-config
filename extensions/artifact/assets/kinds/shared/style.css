@@ -161,12 +161,12 @@ blockquote > :last-child, .callout > :last-child { margin-block-end: 0; }
 @media print { .slide-pages[hidden] { display: block !important; } }
 
 /* Small bottom handle for the canvas and whiteboard tool trays. */
-.canvas-palette.pizza-tool-tray,.white-tools.pizza-tool-tray { bottom:21px; }
-.pizza-tool-tray:not([data-tools-open]) { visibility:hidden; }
-.canvas-palette.pizza-tool-tray:not([data-tools-open]) *, .white-tools.pizza-tool-tray:not([data-tools-open]) * { visibility:hidden; }
-.kind-canvas button.pizza-tool-handle,.kind-whiteboard button.pizza-tool-handle { position:absolute; z-index:2; bottom:3px; left:50%; translate:-50% 0; width:48px; height:16px; min-height:0; padding:0; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--quiet, var(--muted, GrayText)); font-size:0; }
-button.pizza-tool-handle::after { content:''; display:block; width:26px; height:3px; border-radius:3px; background:currentColor; margin:auto; }
-.kind-canvas button.pizza-tool-handle:hover,.kind-whiteboard button.pizza-tool-handle:hover { background:var(--glass, var(--paper, Canvas)); border-color:var(--edge, var(--border)); }
-@media print { .pizza-tool-handle { display:none; } }
+.canvas-palette.pi-tool-tray,.white-tools.pi-tool-tray { bottom:21px; }
+.pi-tool-tray:not([data-tools-open]) { visibility:hidden; }
+.canvas-palette.pi-tool-tray:not([data-tools-open]) *, .white-tools.pi-tool-tray:not([data-tools-open]) * { visibility:hidden; }
+.kind-canvas button.pi-tool-handle,.kind-whiteboard button.pi-tool-handle { position:absolute; z-index:2; bottom:3px; left:50%; translate:-50% 0; width:48px; height:16px; min-height:0; padding:0; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--quiet, var(--muted, GrayText)); font-size:0; }
+button.pi-tool-handle::after { content:''; display:block; width:26px; height:3px; border-radius:3px; background:currentColor; margin:auto; }
+.kind-canvas button.pi-tool-handle:hover,.kind-whiteboard button.pi-tool-handle:hover { background:var(--glass, var(--paper, Canvas)); border-color:var(--edge, var(--border)); }
+@media print { .pi-tool-handle { display:none; } }
 
-.kind-canvas[data-pizza-selecting-element] .canvas-properties:not(.canvas-local-tweaks) { display:none; }
+.kind-canvas[data-pi-selecting-element] .canvas-properties:not(.canvas-local-tweaks) { display:none; }

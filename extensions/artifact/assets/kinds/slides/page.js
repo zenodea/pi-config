@@ -157,9 +157,9 @@
         b.append(thumb, K.el('span', '', `${i + 1}. ${slide.title || 'Untitled slide'}`));
         if (editable) {
           b.draggable = true;
-          b.addEventListener('dragstart', e => e.dataTransfer.setData('application/x-pizza-slide', String(i)));
-          b.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('application/x-pizza-slide')) e.preventDefault(); });
-          b.addEventListener('drop', e => { const from = e.dataTransfer.getData('application/x-pizza-slide'); if (from !== '') { e.preventDefault(); mutate({type: 'move', index: +from, to: i}, i); } });
+          b.addEventListener('dragstart', e => e.dataTransfer.setData('application/x-pi-slide', String(i)));
+          b.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('application/x-pi-slide')) e.preventDefault(); });
+          b.addEventListener('drop', e => { const from = e.dataTransfer.getData('application/x-pi-slide'); if (from !== '') { e.preventDefault(); mutate({type: 'move', index: +from, to: i}, i); } });
         }
         return b;
       }));
@@ -228,14 +228,14 @@
     const printable = K.el('div', 'slide-print');
     const print = () => printable.replaceChildren(...model.slides.map((slide, i) => buildSlide(slide, i)));
     const fullscreen = () => { if (!document.fullscreenElement && mode) { mode = ''; select(current); } };
-    const api = {present, exit}; window.pizzaSlides = api;
+    const api = {present, exit}; window.piSlides = api;
     document.addEventListener('keydown', keys); document.addEventListener('fullscreenchange', fullscreen);
     window.addEventListener('beforeprint', print);
     stage.append(tools, operations, pages, notes, preview); deck.append(rail, stage, printable); host.replaceChildren(deck);
     themeCss(); select(current);
     return {get dirty() {return ed.dirty;}, external: ed.external, flush: () => !ed.dirty || ed.retry(), dispose() {
       ed.stop(); clearTimeout(thumbTimer); document.removeEventListener('keydown', keys); document.removeEventListener('fullscreenchange', fullscreen);
-      window.removeEventListener('beforeprint', print); if (window.pizzaSlides === api) delete window.pizzaSlides;
+      window.removeEventListener('beforeprint', print); if (window.piSlides === api) delete window.piSlides;
     }};
   }
 

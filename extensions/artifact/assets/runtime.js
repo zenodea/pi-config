@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const meta = document.currentScript.previousElementSibling;
-  if (!meta || meta.name !== 'pizza-artifact') return;
+  if (!meta || meta.name !== 'pi-artifact') return;
   const { id, title, kind, version, historical, mode, path } = meta.dataset;
   let seenVersion = Number(version), writeVersion = seenVersion, writing = 0, pendingVersion = 0;
   const artifact = Object.freeze({ id, title, kind, get version() { return writeVersion; } });
@@ -15,7 +15,7 @@
   let chatEvents, lastChat = 0, writeQueue = Promise.resolve();
   let workspace;
   try {
-    if (kind === 'canvas' && mode === 'page' && parent !== window && parent.pizza?.page.mode === 'shell' && parent.pizza.artifact.id === id) workspace = parent.pizza;
+    if (kind === 'canvas' && mode === 'page' && parent !== window && parent.pi?.page.mode === 'shell' && parent.pi.artifact.id === id) workspace = parent.pi;
   } catch { /* a document framed by a different origin has its own runtime */ }
   const atVersion = n => n != null && !readOnly ? `${current}v/${Number(n)}/` : base;
   const keyPath = key => `_data/${encodeURIComponent(key)}`;
@@ -25,7 +25,7 @@
     if (readOnly && method !== 'GET' && !restore) throw new Error('This version is read-only');
     const options = { method, credentials: 'same-origin' };
     if (body !== undefined) {
-      options.headers = { 'Content-Type': binary ? 'application/octet-stream' : raw ? 'text/plain;charset=UTF-8' : 'application/json', 'X-Pizza-Version': String(expected) };
+      options.headers = { 'Content-Type': binary ? 'application/octet-stream' : raw ? 'text/plain;charset=UTF-8' : 'application/json', 'X-Pi-Version': String(expected) };
       options.body = raw || binary ? body : JSON.stringify(body);
     }
     const response = await fetch(root + path, options);
@@ -74,7 +74,7 @@
     return serialized(async () => {
       const value = await work();
       writeVersion = seenVersion = value.version;
-      window.dispatchEvent(new CustomEvent('pizza:saved', { detail: value.version }));
+      window.dispatchEvent(new CustomEvent('pi:saved', { detail: value.version }));
       return value;
     });
   }
@@ -103,7 +103,7 @@
     else for (const fn of versionHandlers) fn(next);
   }
 
-  window.pizza = Object.freeze({
+  window.pi = Object.freeze({
     artifact,
     page: Object.freeze({ path, readOnly, base, current, mode, embedded: window.parent !== window }),
     chat: Object.freeze({ send: text => request('_chat', 'POST', { text }), onMessage }),
@@ -126,7 +126,7 @@
       list: () => request('_versions'),
       restore: n => request(`_restore/${encodeURIComponent(n)}`, 'POST', undefined, { root: current, restore: true }),
     }),
-    focusPizza: () => request('_focus', 'POST'),
+    focusPi: () => request('_focus', 'POST'),
     send: (text, data) => request('_message', 'POST', { text, data }),
     action: (name, data) => request('_action', 'POST', { name, data }),
     comment: (text, anchor) => request('_comment', 'POST', { text, anchor }),

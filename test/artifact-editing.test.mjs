@@ -30,7 +30,7 @@ function dom(html) {
 const md = content('document', 'md');
 const initial = doc.markdown(md);
 const clean = doc.serialize(dom(initial.html));
-assert.doesNotMatch(clean, /<\/?(?:p|thead|strong|div|aside)\b|pizza-page-overrides/);
+assert.doesNotMatch(clean, /<\/?(?:p|thead|strong|div|aside)\b|pi-page-overrides/);
 assert.equal(doc.markdown(clean).html, initial.html);
 assert.deepEqual(doc.markdown(clean).headings, initial.headings);
 for (const [inner, expected] of [

@@ -2,8 +2,8 @@
   'use strict';
   const encodedPath = file => file.split('/').map(encodeURIComponent).join('/');
   const jsonForMarkup = value => JSON.stringify(value).replaceAll('<', '\\u003c');
-  const PATCH = 'pizza-page-overrides';
-  const markdownPatch = /\n<!-- pizza-page-overrides:([\w+/=]+) -->\s*$/;
+  const PATCH = 'pi-page-overrides';
+  const markdownPatch = /\n<!-- pi-page-overrides:([\w+/=]+) -->\s*$/;
   const getMarkdownEdits = source => {
     try {
       const match = source.match(markdownPatch);
@@ -12,7 +12,7 @@
   };
   const withMarkdownEdits = (source, edits) => {
     const base64 = btoa(Array.from(new TextEncoder().encode(JSON.stringify(edits)), byte => String.fromCharCode(byte)).join(''));
-    return `${source.replace(markdownPatch, '').trimEnd()}\n\n<!-- pizza-page-overrides:${base64} -->\n`;
+    return `${source.replace(markdownPatch, '').trimEnd()}\n\n<!-- pi-page-overrides:${base64} -->\n`;
   };
   function locator(el) {
     const doc = el.ownerDocument, esc = doc.defaultView.CSS.escape;
@@ -40,7 +40,7 @@
     const visit = obj => {
       if (!obj || typeof obj !== 'object') return;
       for (const key of Object.keys(obj)) {
-        if (key === '_pizzaEdits') continue;
+        if (key === '_piEdits') continue;
         if (obj[key] === before) paths.push([obj, key]);
         else visit(obj[key]);
       }
@@ -68,7 +68,7 @@
   function linkUrl(text) {
     if (typeof text !== 'string' || !text.trim() || /[\x00-\x20\\]/.test(text)) return null;
     try {
-      const url = new URL(text, 'https://pizza.invalid/');
+      const url = new URL(text, 'https://pi.invalid/');
       return ['https:', 'http:', 'mailto:'].includes(url.protocol) ? text : null;
     } catch { return null; }
   }
@@ -128,7 +128,7 @@
       if (!data) {
         data = doc.createElement('script'); data.type = 'application/json'; data.id = PATCH;
         doc.body.append(data);
-        // Also replay edits in a downloaded board opened without pizza.
+        // Also replay edits in a downloaded board opened without pi.
         const standalone = doc.createElement('script');
         standalone.textContent = `(()=>{const p=JSON.parse(document.getElementById('${PATCH}').textContent);const apply=()=>{for(const v of p){let e;try{e=document.querySelector(v.selector)}catch{}if(!e)continue;if(e.namespaceURI==='http://www.w3.org/2000/svg'){if(e.textContent!==v.text)e.textContent=v.text}else if(e.innerHTML!==v.html)e.innerHTML=v.html;if(v.font&&e.style.fontSize!==v.font)e.style.fontSize=v.font;if(v.align&&e.style.textAlign!==v.align)e.style.textAlign=v.align}};apply();new MutationObserver(apply).observe(document.body,{childList:true,subtree:true,characterData:true})})();`;
         doc.body.append(standalone);
@@ -157,12 +157,12 @@
     return;
   }
 
-  const runtime = window.pizza;
+  const runtime = window.pi;
   if (runtime?.page.mode !== 'shell') return;
   const { readOnly, base, current, path } = runtime.page;
   const kind = runtime.artifact.kind, canvasPage = kind === 'canvas' && path === 'index.html';
   const structuredKind = ['document', 'slides', 'dashboard', 'whiteboard'].includes(kind);
-  const host = document.createElement('pizza-workspace');
+  const host = document.createElement('pi-workspace');
   const ui = host.attachShadow({ mode: 'open' });
   ui.innerHTML = `<link rel="stylesheet" href="/_shell.css">
     <div class="workspace">
@@ -174,15 +174,15 @@
           <button id="view-version">View selected version</button><button id="restore">Restore selected version</button>
         </div></details><span class="readonly" id="readonly" hidden>Read-only version</span>
         <details class="menu"><summary>Comments</summary><div class="popup"><button id="comment" aria-expanded="false">Show comment list</button><button id="toggle-pins" aria-pressed="false">Show pins</button><button id="add-pin" aria-pressed="false">Pin comments</button></div></details>
-        <button id="chat" aria-expanded="false" aria-controls="chat-drawer" hidden>Chat</button><button id="focus" title="Back to the pizza chat that made this artifact">Chat</button>
+        <button id="chat" aria-expanded="false" aria-controls="chat-drawer" hidden>Chat</button><button id="focus" title="Back to the pi chat that made this artifact">Chat</button>
         <button id="edit" aria-pressed="false">Edit text</button><output id="canvas-edit-status" class="muted" aria-live="polite" hidden></output><span class="grow"></span>
         <button id="play" aria-pressed="false" hidden>▷ Play</button><button id="tweaks" aria-expanded="false" aria-controls="tweaks-drawer" hidden>Tweaks</button>
         <details class="menu zoom"><summary aria-label="Zoom"><output id="zoom">100%</output></summary><div class="popup"><button id="fit">Fit</button><button id="actual">100%</button><button id="zoom-out">Zoom out</button><button id="zoom-in">Zoom in</button></div></details>
       </header>
       <div class="work"><main class="stage" id="stage" aria-label="Artifact page"></main>
-        <aside class="drawer" id="chat-drawer" aria-label="Chat with pizza" hidden><header><h2>Artifact chat</h2><button id="close-chat" aria-label="Close chat">×</button></header>
-          <div class="scroll" id="messages" role="log" aria-live="polite"><p class="empty" id="no-chat">Ask pizza to iterate on this artifact. This conversation stays on this machine.</p></div>
-          <form class="compose" id="chat-form"><textarea id="chat-input" aria-label="Message to pizza" placeholder="Ask pizza about this artifact…" required></textarea><button class="primary">Send</button></form>
+        <aside class="drawer" id="chat-drawer" aria-label="Chat with pi" hidden><header><h2>Artifact chat</h2><button id="close-chat" aria-label="Close chat">×</button></header>
+          <div class="scroll" id="messages" role="log" aria-live="polite"><p class="empty" id="no-chat">Ask pi to iterate on this artifact. This conversation stays on this machine.</p></div>
+          <form class="compose" id="chat-form"><textarea id="chat-input" aria-label="Message to pi" placeholder="Ask pi about this artifact…" required></textarea><button class="primary">Send</button></form>
         </aside>
         <aside class="drawer" id="comments-drawer" aria-label="Artifact comments" hidden><header><h2>Comments</h2><button id="close-comments" aria-label="Close comments">×</button></header>
           <div class="scroll" id="threads"></div>
@@ -227,8 +227,8 @@
   $('edit').hidden = readOnly || canvasPage || structuredKind;
   $('play').hidden = !canvasPage && kind !== 'slides'; $('tweaks').hidden = !canvasPage;
   if (canvasPage) $('play').disabled = true;
-  const canvas = () => canvasPage ? iframe.contentWindow?.pizzaCanvas : null;
-  async function flushCanvas() { return await canvas()?.flush?.() !== false && await canvasEditor?.flush() !== false && await iframe.contentWindow?.pizzaKind?.flush?.() !== false; }
+  const canvas = () => canvasPage ? iframe.contentWindow?.piCanvas : null;
+  async function flushCanvas() { return await canvas()?.flush?.() !== false && await canvasEditor?.flush() !== false && await iframe.contentWindow?.piKind?.flush?.() !== false; }
   action('rename', async () => {
     const value = prompt('Artifact name', runtime.artifact.title)?.trim();
     if (!value || value === runtime.artifact.title || !await flushCanvas()) return;
@@ -280,12 +280,12 @@
     if (!row || row.unpublished || row.n === 'current' || !confirm(`Restore version ${row.n} as a new current version?`) || !await flushCanvas()) return;
     await runtime.versions.restore(row.n); location.href = historyUrl(current);
   });
-  action('focus', async () => { await runtime.focusPizza(); notice('Asked the owning pizza session to focus this artifact.'); });
+  action('focus', async () => { await runtime.focusPi(); notice('Asked the owning pi session to focus this artifact.'); });
   runtime.onVersion(next => { shown = next; safely(versions)(); });
   safely(versions)();
 
   let mode = 'browse', zoom = 1, drawer = '', pinDraft = null, pinVisibility, chatSubscribed = false, drawerChosen = false;
-  const spatial = () => iframe.contentWindow?.pizzaCanvas ?? iframe.contentWindow?.pizzaWhiteboard;
+  const spatial = () => iframe.contentWindow?.piCanvas ?? iframe.contentWindow?.piWhiteboard;
   function setZoom(value) {
     zoom = Math.min(2.5, Math.max(.35, value));
     iframe.style.transform = `scale(${zoom})`;
@@ -299,7 +299,7 @@
   action('zoom-in', () => zoomBy(1.2)); action('zoom-out', () => zoomBy(1/1.2));
   action('fit', () => spatial() ? spatial().fit() : setZoom(1));
   action('actual', () => spatial() ? spatial().zoomBy(1 / spatial().zoom) : setZoom(1));
-  action('play', () => canvas() ? canvas().play() : iframe.contentWindow?.pizzaSlides?.present());
+  action('play', () => canvas() ? canvas().play() : iframe.contentWindow?.piSlides?.present());
   action('tweaks', () => openDrawer(drawer === 'tweaks' ? '' : 'tweaks'));
   action('close-tweaks', () => { openDrawer(''); $('tweaks').focus(); });
   action('toggle-pins', () => {
@@ -336,8 +336,8 @@
     standaloneEditor?.setEnabled(next === 'edit');
     mode = next;
     $('add-pin').setAttribute('aria-pressed', mode === 'comment'); syncPins();
-    if (canvasPage) { iframe.contentWindow?.pizzaCanvas?.setCommenting(mode === 'comment'); refreshCanvasEditor(); }
-    const canvas = iframe.contentWindow?.pizzaCanvas;
+    if (canvasPage) { iframe.contentWindow?.piCanvas?.setCommenting(mode === 'comment'); refreshCanvasEditor(); }
+    const canvas = iframe.contentWindow?.piCanvas;
     if (canvas && ((mode === 'edit' && !['select', 'text'].includes(canvas.tool)) || (mode === 'comment' && canvas.tool !== 'select'))) canvas.setTool('select', false);
     $('edit').setAttribute('aria-pressed', mode === 'edit');
     for (const ctx of frames.values()) {
@@ -368,7 +368,7 @@
     const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     $('no-chat').hidden = true;
     const msg = el('article', undefined, ['user', 'assistant', 'status'].includes(line.role) ? line.role : '');
-    msg.append(el('div', `${line.role === 'user' ? 'You' : 'Pizza'} · ${date(line.at)}`, 'muted'), el('p', line.text));
+    msg.append(el('div', `${line.role === 'user' ? 'You' : 'Pi'} · ${date(line.at)}`, 'muted'), el('p', line.text));
     log.append(msg); if (follow) log.scrollTop = log.scrollHeight;
   }
   function submit(form, field, fn) {
@@ -444,20 +444,20 @@
     if (!items.length) list.append(el('p', readOnly ? 'No comments yet.' : 'No comments yet. Use Pin comments to start a thread.', 'empty'));
     items.forEach((item, i) => {
       const card = el('article'); card.id = `thread-${item.id}`; card.tabIndex = -1;
-      const author = item.author === 'agent' ? 'Pizza' : 'You';
+      const author = item.author === 'agent' ? 'Pi' : 'You';
       card.append(el('div', `#${i + 1} · ${author} · ${date(item.at)}${item.resolved ? ' · Resolved' : ''}`, 'muted'));
       if (item.anchor.quote) card.append(el('blockquote', item.anchor.quote));
       card.append(el('p', item.text));
       for (const reply of item.replies) {
         const entry = el('div', undefined, 'reply');
-        entry.append(el('div', `${reply.author === 'agent' ? 'Pizza' : 'You'} · ${date(reply.at)}`, 'muted'), el('p', reply.text)); card.append(entry);
+        entry.append(el('div', `${reply.author === 'agent' ? 'Pi' : 'You'} · ${date(reply.at)}`, 'muted'), el('p', reply.text)); card.append(entry);
       }
       const actions = el('div', undefined, 'actions');
       actions.append(btn('Go to pin', () => {
         const anchor = findAnchor(item.anchor);
         if (anchor?.node && item.anchor.board && canvasPage) { canvas()?.reveal(item.anchor.board); anchor.node.scrollIntoView({ block: 'center', inline: 'center' }); schedule(); }
       else if (anchor?.node) { anchor.node.scrollIntoView({ block: 'center', inline: 'center' }); schedule(); }
-        else if (item.anchor.board && iframe.contentWindow?.pizzaCanvas?.reveal(item.anchor.board)) notice('Opened the board’s canvas page.');
+        else if (item.anchor.board && iframe.contentWindow?.piCanvas?.reveal(item.anchor.board)) notice('Opened the board’s canvas page.');
         else notice('This anchor is not on the visible page.');
       }));
       if (!readOnly) {
@@ -511,17 +511,17 @@
         editStatus.title = state.error;
       },
     }) : null;
-  const editStatus = el('output', '', 'pizza-editor-status');
+  const editStatus = el('output', '', 'pi-editor-status');
   if (standaloneEditor) {
     editStatus.setAttribute('aria-live', 'polite');
     $('edit').before(editStatus);
     $('edit').textContent = 'Edit elements';
     runtime.onVersion(n => standaloneEditor.onVersion(n));
-    window.addEventListener('pizza:saved', ({detail}) => { shown = Math.max(shown, detail); standaloneEditor.onVersion(detail); safely(versions)(); });
+    window.addEventListener('pi:saved', ({detail}) => { shown = Math.max(shown, detail); standaloneEditor.onVersion(detail); safely(versions)(); });
   }
 
   function textTarget(target) {
-    if (!target?.closest || target.closest('.ask,input,textarea,select,canvas,script,style,[data-pizza-ui]')) return null;
+    if (!target?.closest || target.closest('.ask,input,textarea,select,canvas,script,style,[data-pi-ui]')) return null;
     for (let el = target; el && el !== target.ownerDocument.body; el = el.parentElement) {
       if (!normalize(el.textContent) || el.childElementCount > 25) return null;
       if (el.matches(editableSelector) || [...el.childNodes].some(node => node.nodeType === 3 && normalize(node.data))) return el;
@@ -541,7 +541,7 @@
     return kind === 'document' ? 'content.md' : 'content.json';
   }
   function fileRuntime(ctx) {
-    try { return iframe.contentWindow?.pizza ?? runtime; } catch { return runtime; }
+    try { return iframe.contentWindow?.pi ?? runtime; } catch { return runtime; }
   }
   function editSource(ctx, source, patch) {
     if (ctx.board || kind === 'html') return patchHtml(source, patch);
@@ -552,7 +552,7 @@
     }
     const model = JSON.parse(source);
     if (kind !== 'canvas' && patch.text.trim()) replaceModelValue(model, patch.before, patch.text);
-    putPatch(model._pizzaEdits ??= [], patch);
+    putPatch(model._piEdits ??= [], patch);
     return JSON.stringify(model, null, 2) + '\n';
   }
   async function finishEdit() {
@@ -644,7 +644,7 @@
     try { doc = frame.contentDocument; } catch { return; }
     if (!doc?.body || doc.URL === 'about:blank') return;
     for (const ctx of frames.values()) if (ctx.frame === frame) { if (ctx.doc === doc) return; detach(ctx); }
-    const provider = doc.defaultView.pizza;
+    const provider = doc.defaultView.pi;
     const file = board || provider?.page.path || path;
     const ctx = { frame, doc, file, board: board || (file !== 'index.html' ? file : null), keys: [], edits: [], controller: new AbortController() };
     const { signal } = ctx.controller; frames.set(doc, ctx);
@@ -657,10 +657,10 @@
         if (node && edit?.node !== node) decorate(node, entry);
       }
       if (frame === iframe) {
-        for (const nested of doc.querySelectorAll('iframe[data-pizza-board]')) {
-          if (nested.pizzaWatched) continue;
-          nested.pizzaWatched = true;
-          const bind = () => watch(nested, nested.dataset.pizzaBoard);
+        for (const nested of doc.querySelectorAll('iframe[data-pi-board]')) {
+          if (nested.piWatched) continue;
+          nested.piWatched = true;
+          const bind = () => watch(nested, nested.dataset.piBoard);
           nested.addEventListener('load', bind, { signal }); bind();
         }
         for (const nested of frames.values()) if (!nested.frame.isConnected || (nested.frame !== frame && nested.frame.ownerDocument !== doc)) detach(nested);
@@ -671,13 +671,13 @@
     if (!ctx.board && kind === 'diagram') {
       const fetchEdits = safely(async () => {
         const source = await provider?.readFile(sourceFor(ctx));
-        ctx.edits = typeof source !== 'string' ? [] : kind === 'document' ? getMarkdownEdits(source) : JSON.parse(source)._pizzaEdits || [];
+        ctx.edits = typeof source !== 'string' ? [] : kind === 'document' ? getMarkdownEdits(source) : JSON.parse(source)._piEdits || [];
         sync();
       });
       fetchEdits(); provider?.onVersion(fetchEdits);
     }
     function choose(e) {
-      if (e.defaultPrevented || (edit?.node.contains(e.target)) || !e.target?.closest || e.target.closest('[data-pizza-ui]')) return;
+      if (e.defaultPrevented || (edit?.node.contains(e.target)) || !e.target?.closest || e.target.closest('[data-pi-ui]')) return;
       if (!readOnly && mode === 'comment') {
         e.preventDefault(); e.stopImmediatePropagation();
         const box = e.target.getBoundingClientRect();
@@ -691,13 +691,13 @@
     }, { capture: true, signal });
     doc.defaultView.addEventListener('scroll', schedule, { capture: true, signal });
     doc.defaultView.addEventListener('resize', schedule, { signal });
-    doc.defaultView.addEventListener('pizza:saved', e => { if (e.detail > shown) { shown = e.detail; safely(versions)(); } }, { signal });
-    doc.defaultView.addEventListener('pizza:geometry', e => { if (e.detail?.zoom) $('zoom').value = `${Math.round(e.detail.zoom * 100)}%`; schedule(); }, { signal });
-    doc.defaultView.addEventListener('pizza:tool', e => { if (!readOnly && !canvasPage) setMode(e.detail === 'text' ? 'edit' : 'browse'); }, { signal });
+    doc.defaultView.addEventListener('pi:saved', e => { if (e.detail > shown) { shown = e.detail; safely(versions)(); } }, { signal });
+    doc.defaultView.addEventListener('pi:geometry', e => { if (e.detail?.zoom) $('zoom').value = `${Math.round(e.detail.zoom * 100)}%`; schedule(); }, { signal });
+    doc.defaultView.addEventListener('pi:tool', e => { if (!readOnly && !canvasPage) setMode(e.detail === 'text' ? 'edit' : 'browse'); }, { signal });
     if (mode !== 'browse') setMode(mode);
     sync();
     if (frame === iframe) {
-      const z = doc.defaultView.pizzaCanvas?.zoom;
+      const z = doc.defaultView.piCanvas?.zoom;
       if (z) $('zoom').value = `${Math.round(z * 100)}%`;
     }
   }
@@ -724,19 +724,19 @@
   }
   function wireCanvas() {
     const child = iframe.contentWindow;
-    if (!canvasPage || !child?.pizzaCanvas) return;
-    const page = child.pizzaCanvas;
+    if (!canvasPage || !child?.piCanvas) return;
+    const page = child.piCanvas;
     let observer;
     function sync({ reload } = {}) {
       for (const [frame, binding] of canvasBindings) if (!frame.isConnected || (frame === reload && frame.contentDocument !== binding.doc)) {
         binding.detach(); canvasBindings.delete(frame);
       }
       if (!canvasEditor) return;
-      for (const frame of child.document.querySelectorAll('iframe[data-pizza-board]')) {
+      for (const frame of child.document.querySelectorAll('iframe[data-pi-board]')) {
         if (canvasBindings.has(frame) || frame.hasAttribute('srcdoc') || frame.contentDocument?.URL === 'about:blank' || !frame.contentDocument?.body) continue;
-        const file = frame.dataset.pizzaBoard;
+        const file = frame.dataset.piBoard;
         canvasBindings.set(frame, { doc: frame.contentDocument, detach: canvasEditor.watch(frame, {
-          file, board: file, version: Number(frame.dataset.pizzaBoardVersion) || runtime.artifact.version, enabled: () => page.isBoardEditable(frame),
+          file, board: file, version: Number(frame.dataset.piBoardVersion) || runtime.artifact.version, enabled: () => page.isBoardEditable(frame),
         }) });
       }
       canvasEditor.invalidateGeometry();
@@ -748,20 +748,20 @@
     };
     const canvasBody = child.document.body;
     const stopBoardActions = canvasEditor?.onChange(({element}) => {
-      canvasBody.toggleAttribute('data-pizza-selecting-element', !!element);
+      canvasBody.toggleAttribute('data-pi-selecting-element', !!element);
     });
-    child.addEventListener('pizza:board-load', e => sync({ reload: e.detail.frame }));
-    child.addEventListener('pizza:canvas-state', e => observeState(e.detail));
-    child.addEventListener('pizza:tool', refreshCanvasEditor);
-    child.addEventListener('pizza:clear-element', () => canvasEditor?.select(null));
-    child.addEventListener('pizza:geometry', () => canvasEditor?.invalidateGeometry());
+    child.addEventListener('pi:board-load', e => sync({ reload: e.detail.frame }));
+    child.addEventListener('pi:canvas-state', e => observeState(e.detail));
+    child.addEventListener('pi:tool', refreshCanvasEditor);
+    child.addEventListener('pi:clear-element', () => canvasEditor?.select(null));
+    child.addEventListener('pi:geometry', () => canvasEditor?.invalidateGeometry());
     child.addEventListener('pagehide', () => { stopBoardActions?.(); observer?.disconnect(); for (const binding of canvasBindings.values()) binding.detach(); canvasBindings.clear(); }, { once: true });
     observer = new MutationObserver(() => sync()); observer.observe(child.document.getElementById('content'), { childList: true, subtree: true });
     observeState();
     page.setCommenting(mode === 'comment');
     if (drawer === 'tweaks') page.showTweaks($('tweaks-fields'));
   }
-  window.addEventListener('pizza:saved', e => {
+  window.addEventListener('pi:saved', e => {
     const n = e.detail;
     canvas()?.workspaceSaved(n); canvasEditor?.onVersion(n);
     if (n > shown) { shown = n; safely(versions)(); }

@@ -19,7 +19,7 @@
  *
  * The pages are served by one small server for all sessions (server.ts), on
  * 127.0.0.1 only, started when first needed. Everything is stored under
- * <agent dir>/artifacts (store.ts), in pizza's layout.
+ * <agent dir>/artifacts (store.ts), in pi's layout.
  *
  * What I do in a page comes back to the session that owns the artifact: an
  * edit, a comment, a chat message arrives as a message that starts with
@@ -56,15 +56,15 @@ Before republishing to the same url, use read on the current version and its rel
 List uses scope project (default) or all, with gallery ordering: pinned first, then most recent. Publish returns the local url and the workspace the user will see.
 `;
 
-// window.pizza is the name the page runtime (assets/runtime.js) gives its API.
+// window.pi is the name the page runtime (assets/runtime.js) gives its API.
 const HTML_GUIDE = `Free-form HTML guide: write a self-contained .html file with relative paths for local assets. The user can play the page, edit elements and comment in the workspace. Read the current HTML and the open comments before republishing. No external requests unless explicitly approved via capabilities.network; never put secrets or the artifact URL's token in source.
-The runtime provides window.pizza (do not include it yourself):
-- pizza.artifact: {id, title, kind, version}; pizza.readFile(path), pizza.saveFile(path, text).
-- pizza.send(text, data?), pizza.action(name, data?), pizza.comment(text, anchor?) send to the owning session.
-- pizza.comments.list()/add(text, anchor)/reply(id, text)/resolve(id, bool)/onChange(fn).
-- pizza.versions.list()/restore(n), pizza.focusPizza(), pizza.onVersion(fn).
-- pizza.data.get(key)/set(key, value)/remove(key)/all()/onChange(fn).
-- pizza.live(name) resolves {ok, text, at}. Declare sources under capabilities.live and get approval at publish.
+The runtime provides window.pi (do not include it yourself):
+- pi.artifact: {id, title, kind, version}; pi.readFile(path), pi.saveFile(path, text).
+- pi.send(text, data?), pi.action(name, data?), pi.comment(text, anchor?) send to the owning session.
+- pi.comments.list()/add(text, anchor)/reply(id, text)/resolve(id, bool)/onChange(fn).
+- pi.versions.list()/restore(n), pi.focusPi(), pi.onVersion(fn).
+- pi.data.get(key)/set(key, value)/remove(key)/all()/onChange(fn).
+- pi.live(name) resolves {ok, text, at}. Declare sources under capabilities.live and get approval at publish.
 Choose a specialized kind below if it suits the task better; call quickstart with that intent for the guide:
 `;
 

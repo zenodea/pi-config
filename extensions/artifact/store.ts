@@ -13,7 +13,7 @@
  *     <id>/chat.jsonl        the conversation shown in the page
  *     <id>/comments.json     comment threads
  *
- * The layout is pizza's, so artifacts made there keep working. A version is
+ * The layout is pi's, so artifacts made there keep working. A version is
  * never changed once published: it is written to a temporary folder and renamed
  * into place, and only then does meta.json name it as current. Every
  * read-modify-write holds one lock; files replaced by a rename are read without it.
@@ -159,7 +159,7 @@ export interface ServerInfo {
 	startedAt: number;
 }
 
-/** An error with a short name, the way pizza named them: FileNotFound, InvalidPath, StaleVersion. */
+/** An error with a short name, the way pi named them: FileNotFound, InvalidPath, StaleVersion. */
 export class StoreError extends Error {
 	code: string;
 	constructor(code: string) {
@@ -382,7 +382,7 @@ export class Store {
 
 	/** One read-modify-write at a time, across every session and the server. */
 	private locked<T>(act: () => T): T {
-		// pizza locks the file .write.lock; a folder needs a name of its own.
+		// pi locks the file .write.lock; a folder needs a name of its own.
 		const lock = join(this.root(true), ".write.lockdir");
 		for (let tries = 0; !tryLock(lock, 10_000); tries++) {
 			if (tries > 800) throw new StoreError("StoreLocked");
@@ -999,8 +999,8 @@ export class Store {
 					let body = "";
 					response.setEncoding("utf8");
 					response.on("data", (chunk: string) => (body += chunk));
-					// The name is pizza's, so its server and this one can stand in for each other.
-					response.on("end", () => resolve(response.statusCode === 200 && body.startsWith("pizza-artifacts ")));
+					// The name is pi's, so its server and this one can stand in for each other.
+					response.on("end", () => resolve(response.statusCode === 200 && body.startsWith("pi-artifacts ")));
 					response.on("error", () => resolve(false));
 				},
 			);

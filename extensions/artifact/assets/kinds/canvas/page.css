@@ -38,7 +38,7 @@
 .canvas-board :is(.canvas-play-frame,.canvas-tweak-frame) { position:absolute; inset:0; }
 .canvas-board .canvas-play-frame { z-index:1; }
 .canvas-board .canvas-tweak-frame { pointer-events:none; }
-.canvas-board.previewing iframe[data-pizza-board] { pointer-events:none; }
+.canvas-board.previewing iframe[data-pi-board] { pointer-events:none; }
 .canvas-caption { position:absolute; inset:auto 0 calc(100% + 4px); display:flex; gap:5px; align-items:center; }
 .canvas-caption .canvas-board-name { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:move; font-size:15px; font-weight:650; padding:2px 5px; margin-right:auto; text-align:left; }
 .canvas-interactive { color:var(--warm); }

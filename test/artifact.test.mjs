@@ -96,7 +96,7 @@ test("artifact: publish, an edit in the page, read before republishing, versions
 		assert.match(html, /<h1>Page one<\/h1>/);
 		assert.match(html, /<script src="\/_runtime\.js"><\/script>/);
 		assert.equal((await fetch(url.replace(/\?t=.*/, ""))).status, 403);
-		// The store is pizza's: the artifact belongs to this session and this project.
+		// The store is pi's: the artifact belongs to this session and this project.
 		const meta = JSON.parse(readFileSync(join(pi.agentDir, "artifacts", id, "meta.json"), "utf8"));
 		assert.equal(meta.cwd, realpathSync(pi.cwd));
 		assert.equal(meta.current, 1);
@@ -150,7 +150,7 @@ test("artifact: publish, an edit in the page, read before republishing, versions
 		assert.match(await (await fetch(doc.details.url)).text(), /\/_kinds\/document\/page\.js/);
 		assert.equal(await (await fetch(below(doc.details.url, "content.md"))).text(), "# Hello\n\nA document.\n");
 		assert.equal((await call({ action: "read", url: doc.details.url })).text, "# Hello\n\nA document.\n");
-		assert.match((await call({ action: "read", url: doc.details.url, path: "index.html" })).text, /<title>Document · Pizza artifacts<\/title>/);
+		assert.match((await call({ action: "read", url: doc.details.url, path: "index.html" })).text, /<title>Document · Pi artifacts<\/title>/);
 		assert.equal((await call({ action: "publish", url: doc.details.url, kind: "slides", file_path: "doc.md" })).text, "An existing artifact cannot change kind; publish a new artifact instead.");
 
 		const listed = await call({ action: "list" });

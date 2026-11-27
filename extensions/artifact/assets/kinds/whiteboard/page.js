@@ -56,9 +56,9 @@
     const editable = Boolean(runtime?.saveFile && !runtime.page?.readOnly);
     const viewport = K.el('div', 'white-viewport'); viewport.tabIndex = 0; viewport.setAttribute('aria-label', 'Whiteboard canvas');
     const world = K.el('div', 'white-world'); viewport.append(world);
-    const tools = K.el('div', 'white-tools'); tools.dataset.pizzaUi = ''; tools.setAttribute('role', 'group'); tools.setAttribute('aria-label', 'Whiteboard tools');
-    const props = K.el('aside', 'white-properties'); props.dataset.pizzaUi = ''; props.setAttribute('aria-label', 'Selected item properties');
-    const status = K.el('p', 'white-status'); status.setAttribute('role', 'status'); status.dataset.pizzaUi = '';
+    const tools = K.el('div', 'white-tools'); tools.dataset.piUi = ''; tools.setAttribute('role', 'group'); tools.setAttribute('aria-label', 'Whiteboard tools');
+    const props = K.el('aside', 'white-properties'); props.dataset.piUi = ''; props.setAttribute('aria-label', 'Selected item properties');
+    const status = K.el('p', 'white-status'); status.setAttribute('role', 'status'); status.dataset.piUi = '';
     const io = E.queue(runtime, status); io.track('content.json', E.json(board));
     const controller = new AbortController();
     const listen = (node, type, fn, options) => node.addEventListener(type, fn, {...options, signal: controller.signal});
@@ -76,7 +76,7 @@
       world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.zoom})`;
       viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
       viewport.style.backgroundSize = `${Math.max(4, view.zoom * 24)}px ${Math.max(4, view.zoom * 24)}px`;
-      window.dispatchEvent(new CustomEvent('pizza:geometry', {detail: {zoom: view.zoom}}));
+      window.dispatchEvent(new CustomEvent('pi:geometry', {detail: {zoom: view.zoom}}));
     }
     function zoomBy(value, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
       const zoom = Math.max(.08, Math.min(6, view.zoom * value));
@@ -279,9 +279,9 @@
     listen(document, 'keyup', e => { if (e.code === 'Space') space = false; });
     listen(window, 'blur', () => { space = false; });
     const api = {fit, zoomBy, get zoom() { return view.zoom; }};
-    window.pizzaWhiteboard = api;
+    window.piWhiteboard = api;
     host.replaceChildren(viewport, props, tools, status); select(null); setTool('select'); fit();
-    return {get dirty() {return io.dirty;}, external: io.external, flush: () => !io.dirty || io.retry(), dispose() { controller.abort(); io.stop(); if (window.pizzaWhiteboard === api) delete window.pizzaWhiteboard; }};
+    return {get dirty() {return io.dirty;}, external: io.external, flush: () => !io.dirty || io.retry(), dispose() { controller.abort(); io.stop(); if (window.piWhiteboard === api) delete window.piWhiteboard; }};
   }
   if (typeof module === 'object') module.exports = {validate, change, connector};
   else K.mount({file: 'content.json', parse: validate, render});

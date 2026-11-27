@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const preference = 'pizza.artifact.propertiesOpen';
+  const preference = 'pi.artifact.propertiesOpen';
   const quantity = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)$/i;
   // Opaque computed colors read more cleanly next to their swatch in hex.
   const compactColor = value => {
@@ -15,8 +15,8 @@
   };
   const make = (tag, name, cls) => { const el = document.createElement(tag); if (name) el.textContent = name; if (cls) el.className = cls; return el; };
   function create(root, stage, editor) {
-    const panel = make('aside', '', 'pizza-editor-inspector'); panel.hidden = true; panel.setAttribute('aria-label', 'Element properties');
-    panel.id = 'pizza-element-properties';
+    const panel = make('aside', '', 'pi-editor-inspector'); panel.hidden = true; panel.setAttribute('aria-label', 'Element properties');
+    panel.id = 'pi-element-properties';
     const header = make('header'), title = make('h2', 'Properties'), close = make('button', '×');
     close.type = 'button'; close.setAttribute('aria-label', 'Close properties'); close.title = 'Close properties (Shift+P)';
     close.addEventListener('click', () => editor.toggleProperties());
@@ -26,7 +26,7 @@
     try { open = localStorage.getItem(preference) === 'true'; } catch { /* Storage may be disabled. */ }
     const fields = [];
     function section(name) {
-      const details = make('details'), box = make('div', '', 'pizza-property-fields');
+      const details = make('details'), box = make('div', '', 'pi-property-fields');
       details.open = name === 'Layout'; details.append(make('summary', name), box); panel.append(details); return box;
     }
     const commitStyle = (name, value) => {
@@ -35,13 +35,13 @@
       editor.style({[name]: normalized}); return true;
     };
     function add(box, label, {key, choices, read, apply, enabled, type = 'text', unit, swatch = false} = {}) {
-      const row = make('label', '', 'pizza-property'); row.append(make('span', label));
+      const row = make('label', '', 'pi-property'); row.append(make('span', label));
       const field = make(choices ? 'select' : 'input');
       if (choices) field.append(...choices.map(choice => Array.isArray(choice) ? new Option(choice[0], choice[1]) : new Option(choice, choice)));
       else { field.type = type; field.autocomplete = 'off'; field.spellcheck = false; if (type === 'number') { field.min = 1; field.max = 256; field.step = 1; } }
-      const control = make('span', '', 'pizza-property-value'); control.append(field); row.append(control); box.append(row);
-      const suffix = unit !== undefined && make('span', '', 'pizza-property-unit');
-      const preview = swatch && make('span', '', 'pizza-property-swatch');
+      const control = make('span', '', 'pi-property-value'); control.append(field); row.append(control); box.append(row);
+      const suffix = unit !== undefined && make('span', '', 'pi-property-unit');
+      const preview = swatch && make('span', '', 'pi-property-swatch');
       if (suffix) { suffix.setAttribute('aria-hidden', 'true'); control.append(suffix); }
       if (preview) { preview.setAttribute('aria-hidden', 'true'); control.prepend(preview); }
       let activeUnit = unit;
