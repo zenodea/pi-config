@@ -117,8 +117,11 @@ const HISTORY = { requests: 3, lines: 24, requestChars: 1500, callChars: 300 };
 
 function history(ctx: ExtensionContext): string {
 	const lines: { user: boolean; text: string }[] = [];
-	for (const entry of ctx.sessionManager.getBranch()) {
-		if (entry.type !== "message") continue;
+	const messages = ctx.sessionManager.getBranch().filter((entry) => entry.type === "message");
+	// The reply whose calls are being judged may already be stored. Its calls have not run yet:
+	// listing them as made would tell the judge the action already happened.
+	if (messages.at(-1)?.message.role === "assistant") messages.pop();
+	for (const entry of messages) {
 		const message = entry.message;
 		if (message.role !== "user" && message.role !== "assistant") continue;
 		const { role, content } = message;

@@ -19,7 +19,13 @@
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
 
-type Tone = Parameters<Theme["fg"]>[0];
+// A theme colour, or a fixed "#rrggbb" one: the pieces keep the standard Tetris colours in every theme.
+type Tone = Parameters<Theme["fg"]>[0] | `#${string}`;
+function paint(theme: Theme, tone: Tone, s: string): string {
+	if (!tone.startsWith("#")) return theme.fg(tone as Parameters<Theme["fg"]>[0], s);
+	const rgb = Number.parseInt(tone.slice(1), 16);
+	return `\x1b[38;2;${rgb >> 16};${(rgb >> 8) & 255};${rgb & 255}m${s}\x1b[39m`;
+}
 type Cell = [x: number, y: number];
 
 export interface KeyEvent {
@@ -77,13 +83,13 @@ const DROP = new Set(["space"]);
 const TURN = new Set(["up", "x", "f"]);
 
 const KINDS = {
-	I: { rows: ["....", "####", "....", "...."], tone: "mdLink" },
-	O: { rows: ["##", "##"], tone: "warning" },
-	T: { rows: [".#.", "###", "..."], tone: "accent" },
-	S: { rows: [".##", "##.", "..."], tone: "success" },
-	Z: { rows: ["##.", ".##", "..."], tone: "error" },
-	J: { rows: ["#..", "###", "..."], tone: "syntaxKeyword" },
-	L: { rows: ["..#", "###", "..."], tone: "syntaxNumber" },
+	I: { rows: ["....", "####", "....", "...."], tone: "#00f0f0" },
+	O: { rows: ["##", "##"], tone: "#f0f000" },
+	T: { rows: [".#.", "###", "..."], tone: "#a000f0" },
+	S: { rows: [".##", "##.", "..."], tone: "#00f000" },
+	Z: { rows: ["##.", ".##", "..."], tone: "#f00000" },
+	J: { rows: ["#..", "###", "..."], tone: "#0000f0" },
+	L: { rows: ["..#", "###", "..."], tone: "#f0a000" },
 } satisfies Record<string, { rows: string[]; tone: Tone }>;
 type Kind = keyof typeof KINDS;
 
@@ -731,7 +737,7 @@ export class Tetris {
 
 	draw(theme: Theme): string[] {
 		const now = this.last;
-		const fg = (tone: Tone, s: string) => theme.fg(tone, s);
+		const fg = (tone: Tone, s: string) => paint(theme, tone, s);
 
 		// The stack. When a game ends it greys out from the floor up.
 		const greyFrom = this.phase === "over" && !this.finished ? H - Math.floor((now - this.overAt) / 25) : H;
@@ -788,11 +794,10 @@ export class Tetris {
 		const edge = (s: string) => fg(edgeTone, s);
 		const title = "╭─ tetris ";
 		const badge = ` ${this.banner?.text ?? this.mode} `;
-		const hint = this.phase === "play" ? " p pause · esc hide " : this.phase === "tune" ? " enter done · esc " : " ←→ toy · esc ";
 		return [
 			edge(title + "─".repeat(WIDTH - title.length - badge.length - 2)) + bold(fg("accent", badge)) + edge("─╮"),
 			...field.map((row, y) => edge("│") + row + edge("│") + side[y] + edge("│")),
-			edge(`╰─${"─".repeat(WIDTH - hint.length - 4)}`) + fg("dim", hint) + edge("─╯"),
+			edge(`╰${"─".repeat(WIDTH - 2)}╯`),
 		];
 	}
 
@@ -802,38 +807,16 @@ export class Tetris {
 
 	/** Text laid over the well when no game is running: [text, tone, bold]. */
 	private panel(): [string, Tone, boolean][] {
-		const keys = (name: string, does: string): [string, Tone, boolean] => [`${name.padEnd(10)}${does.padEnd(10)}`, "muted", false];
-		const help: [string, Tone, boolean][] = [
-			["", "dim", false],
-			keys("←→  j l", "move"),
-			keys("↓   k", "soft drop"),
-			keys("space", "hard drop"),
-			keys("d / f", "turn ↶ / ↷"),
-			keys("a", "turn 180°"),
-			keys("s", "hold"),
-			keys("p  esc", "pause"),
-		];
 		if (this.phase === "title") {
 			return [
 				["tetris", "accent", true],
 				["", "dim", false],
 				[`‹ ${this.mode} ›`, "text", true],
 				[MODE_NOTE[this.mode], "dim", false],
-				["", "dim", false],
-				["enter start · m mode", "text", false],
-				["t handling", "dim", false],
-				...help,
 			];
 		}
 		if (this.phase === "paused") {
-			return [
-				["paused", "accent", true],
-				["", "dim", false],
-				["any key resumes", "text", true],
-				["r restart · m modes", "dim", false],
-				["t handling", "dim", false],
-				...help,
-			];
+			return [["paused", "accent", true]];
 		}
 		if (this.phase === "tune") {
 			const show = { das: "DAS", arr: "ARR", sdf: "SDF" };
@@ -850,14 +833,11 @@ export class Tetris {
 				["", "dim", false],
 				...settings,
 				["", "dim", false],
-				["j k row · h l change", "text", false],
 				["as in tetr.io config", "dim", false],
-				["", "dim", false],
 				// Without key-up events a held key is only the system's repeat, which these cannot change.
 				...(["letter", "left", "right"].some((key) => this.ups.has(key))
 					? []
-					: ([["no key-up events:", "warning", false], ["system repeat moves", "warning", false], ["", "dim", false]] as [string, Tone, boolean][])),
-				["enter done", "text", false],
+					: ([["", "dim", false], ["no key-up events:", "warning", false], ["system repeat moves", "warning", false]] as [string, Tone, boolean][])),
 			];
 		}
 		if (this.phase !== "over" || this.last - this.overAt < 500) return [];
@@ -870,13 +850,11 @@ export class Tetris {
 			this.record
 				? ["new best", "success", true]
 				: [best === undefined ? "" : `best ${sprint ? clock(best) : number(best)}`, "dim", false],
-			["", "dim", false],
-			["enter again · m mode", "text", false],
 		];
 	}
 
 	private side(theme: Theme): string[] {
-		const fg = (tone: Tone, s: string) => theme.fg(tone, s);
+		const fg = (tone: Tone, s: string) => paint(theme, tone, s);
 		const side = Array<string>(H).fill(" ".repeat(SIDE));
 		const line = (y: number, text: string, tone: Tone, strong = false) => {
 			const padded = ` ${text}`.slice(0, SIDE).padEnd(SIDE);

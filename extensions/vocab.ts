@@ -18,13 +18,15 @@ const DRAWN_AT = Symbol.for("dotfiles.pi.vocab.generation");
 const ORIGINAL_MOUSE = Symbol.for("dotfiles.pi.vocab.mouse");
 const SQUIGGLED = /\x1b\[4:3m(?:\x1b\[58:[0-9:]*m)?(.*?)\x1b\[59m\x1b\[24m/g;
 
-const PROMPT = `The user forgets terminology. When a reply uses a technical term or a project-specific name, even a basic one, write it in **bold** the first time, and end the reply with one hidden block that lists each new term:
+const PROMPT = `Define only specialized jargon the user may not know and needs to understand the reply, such as mutex or idempotency.
+Skip everyday words, basic technical terms, and names that are just labels for projects, products, or games (like Tetris). When in doubt, leave it out.
+Write each selected term in **bold** the first time it appears and list it in one hidden block at the end of the reply:
 
 <!-- vocab
 term | plain definition, at most 15 words, no jargon
 -->
 
-At most 5 terms per reply, and no block when nothing is new. Skip terms that are already bold earlier in this conversation. The user cannot see the block, so never mention it.`;
+At most 5 terms per reply; omit the block if no term qualifies. Skip terms that are already bold earlier in this conversation. The user cannot see the block, so never mention it.`;
 
 type Entries = Record<string, string>;
 type Found = [term: string, meaning: string];

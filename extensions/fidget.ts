@@ -25,7 +25,6 @@ const ROWS = 9;
 const INNER = COLS * 2 + 1;
 const BOX = INNER + 2;
 const FRAME_MS = 1000 / 60;
-const HINT = " ←→ · esc ";
 
 type Tone = Parameters<Theme["fg"]>[0];
 const MODES = ["rain", "ember", "tetris"] as const;
@@ -51,14 +50,14 @@ const inverse = (s: string) => `\x1b[7m${s}\x1b[27m`;
 const pick = <T>(items: readonly T[] | string): T => items[Math.floor(Math.random() * items.length)] as T;
 const printable = (data: string) => (decodeKittyPrintable(data) ?? (data.length === 1 ? data : "")).toLowerCase();
 
-/** The frame both toys sit in: title and badge on top, count and key hint below. */
+/** The frame both toys sit in: title and badge on top, count below. */
 function box(theme: Theme, edgeTone: Tone, title: string, badge: string, badgeTone: Tone, count: string, rows: string[]) {
 	const edge = (s: string) => theme.fg(edgeTone, s);
 	const fill = (used: number) => "─".repeat(BOX - used);
 	return [
 		edge(`╭─ ${title} ${fill(title.length + 5 + badge.length)}`) + bold(theme.fg(badgeTone, badge)) + edge("╮"),
 		...rows.map((row) => edge("│") + row + edge("│")),
-		edge(`╰─${count}${fill(count.length + HINT.length + 4)}`) + theme.fg("dim", HINT) + edge("─╯"),
+		edge(`╰─${count}${fill(count.length + 3)}╯`),
 	];
 }
 
