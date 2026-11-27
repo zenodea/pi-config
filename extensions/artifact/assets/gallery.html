@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pizza Artifacts</title><!--favicon-->
+<style>
+:root{color-scheme:light dark;--bg:#f4f3f0;--card:#fffefa;--text:#26231e;--muted:#675f54;--line:#d9d4cb;--accent:#a13f2c;--hover:#f1e9e3}
+@media(prefers-color-scheme:dark){:root{--bg:#1d1c1a;--card:#272522;--text:#f3efe7;--muted:#bdb4a5;--line:#423e38;--accent:#ffa78e;--hover:#39322c}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif} [hidden]{display:none!important}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:.65rem max(1rem,calc((100vw - 72rem)/2));font-weight:650}.brand{display:inline-grid;place-items:center;width:32px;height:32px;margin-right:.55rem;vertical-align:middle;color:var(--accent)}.brand svg{width:100%;height:100%}
+main{max-width:74rem;margin:auto;padding:clamp(2rem,6vw,5rem) 1.25rem}h1{margin:0;letter-spacing:-.05em;font-size:clamp(2rem,5vw,3.5rem);line-height:1.1}p,.meta,label{color:var(--muted)}
+label{display:block;font-size:.875rem;font-weight:650;margin-top:1.8rem}input{width:min(100%,26rem);margin:.35rem 0 1.5rem;padding:.65rem .8rem;background:var(--card);color:inherit;border:1px solid var(--line);border-radius:.5rem;font:inherit}
+ul{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));gap:1rem}li{position:relative;background:var(--card);border:1px solid var(--line);border-radius:.75rem}li:hover{border-color:var(--accent)}a{display:flex;flex-direction:column;gap:.5rem;padding:1rem;min-height:8rem;color:inherit;text-decoration:none;overflow-wrap:anywhere}.title{font-weight:700;font-size:1.08rem}.kind{color:var(--accent);font-size:.75rem;letter-spacing:.07em;text-transform:uppercase;font-weight:650;margin-right:2rem}.meta{font-size:.85rem;margin-top:auto}.pin{color:var(--accent)}
+details{position:absolute;top:.55rem;right:.55rem}details[open]{z-index:1}summary{list-style:none;cursor:pointer;display:grid;place-items:center;min-width:2rem;min-height:2rem;border-radius:.4rem}summary::-webkit-details-marker{display:none}.menu{position:absolute;right:0;top:100%;padding:.3rem;min-width:9rem;background:var(--card);border:1px solid var(--line);box-shadow:0 8px 22px #0003;border-radius:.5rem}.menu button{display:block;text-align:left;width:100%;background:transparent;color:inherit;font:inherit;padding:.4rem .6rem;border:0;border-radius:.3rem;cursor:pointer}summary:hover,.menu button:hover{background:var(--hover)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style></head><body><header><span class="brand" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12a9 9 0 0 1 18 0Z"/></svg></span>Pizza · Artifacts</header><main>
+<h1>Artifacts</h1><p>Browse your local canvases, documents, and more.</p>
+<label for="search">Search artifacts</label><input id="search" type="search" placeholder="Filter by title or kind" autocomplete="off">
+<ul id="artifacts"><!--items--></ul><p id="empty" role="status" hidden>No artifacts found.</p><p id="status" role="status"></p>
+</main><script>
+const input=document.getElementById('search'),items=[...document.querySelectorAll('li')],status=document.getElementById('status');
+const address=new URL(location.href);if(address.searchParams.has('t')){address.searchParams.delete('t');history.replaceState(null,'',address)}
+for(const time of document.querySelectorAll('time')){const at=new Date(Number(time.textContent));if(Number.isFinite(+at)){time.dateTime=at.toISOString();time.textContent=at.toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}else time.textContent='Unknown date'}
+async function post(id,action,body){const response=await fetch(`/a/${id}/_${action}`,{method:'POST',...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});if(!response.ok)throw Error(`Could not ${action} (${response.status}).`);return response.status===204?undefined:response.json()}
+for(const item of items){
+  const title=item.querySelector('.title').textContent,kind=item.querySelector('.kind').textContent,id=item.dataset.id,pinned=item.dataset.pinned==='true';
+  item.dataset.query=`${title} ${kind}`.toLowerCase();item.querySelector('a').href=`/a/${id}/`;
+  const button=(name,fn)=>{const b=document.createElement('button');b.textContent=name;b.onclick=async()=>{item.querySelector('details').open=false;try{await fn()}catch(e){status.textContent=e.message}};return b};
+  item.querySelector('.menu').append(
+    button('Open',()=>location.assign(`/a/${id}/`)),
+    button('Rename',async()=>{const value=prompt('Artifact name',title)?.trim();if(value&&value!==title){await post(id,'rename',{title:value});location.reload()}}),
+    button('Duplicate',async()=>{await post(id,'duplicate');location.reload()}),
+    button(pinned?'Unpin':'Pin',async()=>{await post(id,'pin',{pinned:!pinned});location.reload()}),
+    button('Delete',async()=>{if(confirm(`Delete “${title}” and all its versions?`)){await post(id,'delete');location.reload()}}));
+}
+function filter(){const q=input.value.trim().toLowerCase();for(const item of items)item.hidden=!item.dataset.query.includes(q);document.getElementById('empty').hidden=items.some(item=>!item.hidden)}
+input.addEventListener('input',filter);filter();
+document.addEventListener('click',e=>{for(const d of document.querySelectorAll('details[open]'))if(!d.contains(e.target))d.open=false});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')for(const d of document.querySelectorAll('details[open]')){d.open=false;d.querySelector('summary').focus()}});
+</script></body></html>

@@ -1,0 +1,19 @@
+{
+  "title": "Trail access review",
+  "direction": "right",
+  "nodes": [
+    {"id": "report", "label": "Collect field reports", "group": "review", "kind": "Input"},
+    {"id": "assess", "label": "Assess conditions", "group": "review", "kind": "Decision"},
+    {"id": "close", "label": "Keep trail closed"},
+    {"id": "open", "label": "Reopen trail"},
+    {"id": "sign", "label": "Update notice board"}
+  ],
+  "edges": [
+    {"from": "report", "to": "assess"},
+    {"from": "assess", "to": "close", "label": "Unsafe"},
+    {"from": "assess", "to": "open", "label": "Safe"},
+    {"from": "open", "to": "sign"},
+    {"from": "close", "to": "sign"}
+  ],
+  "groups": [{"id": "review", "label": "Field review"}]
+}

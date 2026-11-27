@@ -1,0 +1,41 @@
+:host, .pizza-editor-overlay, .pizza-editor-inspector { --pizza-edit-accent: #287cff; }
+.pizza-editor-overlay { position: fixed; inset: 0; z-index: 12; pointer-events: none; }
+.pizza-editor-selection, .pizza-editor-hover, .pizza-editor-drop { position: fixed; box-sizing: border-box; }
+.pizza-editor-selection { outline: 2px solid var(--pizza-edit-accent); outline-offset: -1px; }
+.pizza-editor-hover { outline: 1px solid #73aaff; }
+.pizza-editor-drop { background: var(--pizza-edit-accent); box-shadow: 0 0 0 1px white; }
+button.pizza-editor-grip { position: absolute; width: 12px; height: 12px; min-width: 0; min-height: 0; padding: 0; background: #fff; border: 2px solid var(--pizza-edit-accent); border-radius: 3px; pointer-events: auto; touch-action: none; }
+.pizza-editor-grip-x { right: -6px; top: calc(50% - 6px); cursor: ew-resize; }
+.pizza-editor-grip-y { bottom: -6px; left: calc(50% - 6px); cursor: ns-resize; }
+.pizza-editor-grip-xy { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.pizza-editor-toolbar, .pizza-editor-inspector { color: var(--ink, CanvasText); background: var(--surface, var(--panel, Canvas)); font: 12px/1.4 system-ui, sans-serif; }
+.pizza-editor-toolbar { position: fixed; border: 1px solid var(--line, #82828a); border-radius: 9px; box-shadow: 0 6px 22px #0004; padding: 4px; pointer-events: auto; }
+.pizza-editor-toolbar input[type=color] { width: 28px; height: 28px; padding: 3px; cursor: pointer; }
+.pizza-editor-toolbar nav, .pizza-editor-actions { display: flex; gap: 3px; flex-wrap: wrap; align-items: center; }
+.pizza-editor-toolbar nav { gap: 1px; max-height: 48px; overflow: auto; margin: 0 0 3px; }
+.pizza-editor-toolbar nav button { font-family: ui-monospace, monospace; padding: 1px 3px; }
+.pizza-editor-toolbar nav button + button::before { content: '› '; }
+.pizza-editor-toolbar button, .pizza-editor-toolbar select, .pizza-editor-toolbar summary { font-size: 11px; padding: 3px 6px; min-height: 24px; }
+.pizza-editor-toolbar summary { display: block; cursor: pointer; }
+.pizza-editor-toolbar details { position: relative; }
+.pizza-editor-menu { position: absolute; right: 0; top: calc(100% + 5px); min-width: 136px; max-height: min(65vh, 300px); overflow: auto; background: var(--surface, var(--panel, Canvas)); border: 1px solid var(--line, #82828a); box-shadow: 0 6px 22px #0004; border-radius: 9px; padding: 4px; }
+.pizza-editor-menu-up .pizza-editor-menu { top: auto; bottom: calc(100% + 5px); }
+.pizza-editor-menu > button { display: block; text-align: left; width: 100%; }
+.pizza-editor-history { display: flex; gap: 4px; padding-top: 3px; }
+.pizza-editor-inspector { box-sizing: border-box; width: min(246px, 84vw); flex: none; overflow: auto; min-height: 0; border-left: 1px solid var(--line, #82828a); }
+.pizza-editor-inspector header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 11px; }
+.pizza-editor-inspector h2 { margin:0; font-size:13px; }
+.pizza-editor-inspector details { border-top:1px solid var(--line, #82828a); }
+.pizza-editor-inspector summary { padding:8px 11px; font-weight:600; cursor:pointer; }
+.pizza-editor-inspector summary:hover { background:var(--select); }
+.pizza-property-fields { padding:0 11px 8px; }
+.pizza-property { display:grid; grid-template-columns:minmax(60px, 42%) minmax(0, 1fr); gap:6px; align-items:center; margin:4px 0; }
+.pizza-property-value { display:flex; align-items:center; min-width:0; gap:4px; }
+.pizza-property input, .pizza-property select { box-sizing:border-box; min-width:0; width:100%; color:inherit; font:inherit; padding:4px 5px; border:1px solid var(--line, #82828a); border-radius:5px; background:var(--control, var(--paper, Field)); }
+.pizza-property input { font-variant-numeric:tabular-nums; }
+.pizza-property-unit { color:var(--muted, GrayText); font-size:11px; }
+.pizza-property-swatch { flex:0 0 16px; height:16px; border:1px solid var(--line, #82828a); border-radius:4px; color:transparent; background:linear-gradient(currentColor,currentColor), repeating-conic-gradient(#999 0% 25%, #ddd 0% 50%) 0 0 / 8px 8px; }
+@media(max-width:900px) { .pizza-editor-inspector { position:absolute; inset:0 0 0 auto; z-index:3; box-shadow:var(--shadow); } }
+.pizza-editor-overlay [hidden], .pizza-editor-inspector[hidden], .pizza-property[hidden], .pizza-property-unit[hidden] { display: none !important; }
+.pizza-editor-status { font-size: 12px; white-space: nowrap; color: var(--muted, GrayText); }
+.pizza-editor-status[data-state=error] { color: light-dark(#a32121, #ffaaaa); }

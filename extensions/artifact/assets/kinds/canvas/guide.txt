@@ -1,0 +1,53 @@
+Use a canvas when the user wants several design alternatives to compare or revise.
+Write content.json and one self-contained HTML document per board. Publish with
+kind "canvas", file_path for content.json, and files mapping each boards/*.html.
+Use fixed viewport sizes for all boards being compared (e.g. 880×560 logical px).
+Design for those dimensions; put alternative boards side by side with 80–120 px
+between them. Title the boards with a number and what makes each one different.
+Use inline CSS/JS, inline SVG or data URLs; no external requests, fonts, images,
+stylesheets, scripts, or embedded pages. Board scripts run in sandboxed frames.
+
+```json
+{
+  "title": "Storage explorer concepts",
+  "pages": [{"id":"explore","name":"Explore"}],
+  "boards": [
+    {"file":"boards/a.html","title":"1 · Size heatmap","page":"explore","x":0,"y":0,"w":880,"h":560},
+    {"file":"boards/b.html","title":"2 · Ranked table","page":"explore","x":980,"y":0,"w":880,"h":560},
+    {"file":"boards/c.html","title":"3 · Folder map","page":"explore","x":1960,"y":0,"w":880,"h":560}
+  ],
+  "notes": [{"x":0,"y":-115,"text":"Three ways to find large files","kind":"title"}]
+}
+```
+
+Page ids and board files must be unique. Every board names an existing page.
+Use finite x/y, positive w/h. A note can specify a page; otherwise it is on the
+first page. Use title or sticky for text. User drawings are also in notes:
+rectangle adds w/h, and pen adds points ([[x,y], ...] relative to note x/y).
+Preserve user notes and board positions/sizes on subsequent publishes unless
+asked to change them. Use stable element ids for text and comment anchors.
+The user can pan, zoom or fit, switch pages, open/download a board, drag or
+resize boards, edit their text, add sticky notes and drawings, and pin comments.
+Edits save as user versions. Read the latest files before making a revision.
+
+Keep a set of alternatives as artboards in one artifact, not separate artifacts.
+Before republishing, read the current manifest and board files and the open
+comments. Build on the user's layout, notes, tweaks and HTML edits.
+Set "interactive":true on working prototypes. In Play, use sibling links like
+<a href="b.html"> to navigate to another interactive board in this artifact.
+The normal canvas is inert: use semantic HTML for the editable initial layout.
+
+Declare a few real design levers per board (density, colour, copy, count, etc.),
+not dummy controls. Include a script like this in the board's HTML:
+<script type="application/json" data-tweaks>
+{"accent":{"type":"color","default":"#d97757"},"dense":{"type":"boolean","default":false},
+ "count":{"type":"range","min":1,"max":12,"default":4},
+ "mode":{"type":"enum","options":["grid","list"],"default":"grid"},
+ "label":{"type":"text","default":"Go"}}
+</script>
+Read window.tweaks in scripts and listen to the window "tweaks" event to render
+again. Use var(--tweak-accent, #d97757) in CSS; all values are also exposed as
+--tweak-<name> on the root. Make the markup meaningful without scripts and always
+provide defaults for opening the raw board on disk. Preserve board.tweaks and
+board.guides when revising the content. Guides use {columns:{count,gutter,margin},
+rows:{count,gutter,margin},grid:24}, omitting any unwanted group.

@@ -1,0 +1,33 @@
+Write content.json as {title: string, updated: string, tiles: tile[]}; updated is a human-readable date/time.
+Each tile requires title: string, type: "number", "table", "bar", "line", or "text":
+- number: value: finite number, optional unit: string, delta: string or finite number.
+- table: columns: non-empty string[], rows: array of row arrays; one cell per column.
+  Cells can be strings, finite numbers, booleans or null.
+- bar or line: series: non-empty array of {label: non-empty string, value: finite number} in display order.
+- text: text: string, displayed as plain text.
+Tile live?: string names a source declared in publish capabilities.live. refreshSeconds?: positive
+number repeats the request; omit it for a single load. A live number, table or text tile can omit
+its static value/columns and rows/text. Live text is shown as plain text; a number source may return
+JSON number or {value, unit?, delta?}; a table source may return JSON {columns, rows}.
+Use non-empty titles, labels and source names. Do not use HTML, external URLs, scripts or secrets.
+
+Complete example:
+```json
+{
+  "title": "Trail conditions",
+  "updated": "22 November · 09:00",
+  "tiles": [
+    {"type": "number", "title": "Open routes", "value": 3, "unit": "routes", "delta": "+1 today"},
+    {"type": "table", "title": "Walking times", "columns": ["Leg", "Minutes"], "rows": [["Creek", 12], ["Ridge", 25]]},
+    {"type": "bar", "title": "Change in visitors", "series": [{"label": "Mon", "value": -5}, {"label": "Tue", "value": 3}, {"label": "Wed", "value": 9}]},
+    {"type": "line", "title": "Creek depth (cm)", "series": [{"label": "Mon", "value": 40}, {"label": "Tue", "value": 28}, {"label": "Wed", "value": 33}]},
+    {"type": "text", "title": "Field station", "text": "Closed Mondays. Check the notice board for updates."}
+  ]
+}
+```
+
+Each tile may have layout: {x,y,w,h}, integer grid units; x 0–11, y 0–999,
+w 1–12, h 1–20, x+w ≤ 12. Users drag and resize tiles, edit tiles and sources,
+and manually refresh live data. Live bar/line tiles also accept live series
+JSON (an array or {"series":[...]}), with optional static fallback data.
+Read the current content.json and the open comments before republishing.

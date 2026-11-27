@@ -1,0 +1,36 @@
+Write content.json as {title, direction, nodes, edges, groups}.
+- title: string; direction: "right" or "down".
+- nodes: array of {id: string, label: string, group?: string, kind?: string}.
+- edges: array of {from: string, to: string, label?: string}.
+- groups: array of {id: string, label: string}; use [] if there are no groups.
+All strings are non-empty. Node IDs and group IDs are unique within their own arrays.
+Edge endpoints refer to node IDs; a node's group refers to a group ID. kind is a short
+subtitle, not a layout instruction. Keep labels short. The page places boxes and routes arrows.
+Do not use HTML, coordinates, external URLs, scripts, or secrets.
+
+Complete example:
+```json
+{
+  "title": "Trail access review",
+  "direction": "right",
+  "nodes": [
+    {"id": "report", "label": "Collect field reports", "group": "review", "kind": "Input"},
+    {"id": "assess", "label": "Assess conditions", "group": "review", "kind": "Decision"},
+    {"id": "close", "label": "Keep trail closed"},
+    {"id": "open", "label": "Reopen trail"},
+    {"id": "sign", "label": "Update notice board"}
+  ],
+  "edges": [
+    {"from": "report", "to": "assess"},
+    {"from": "assess", "to": "close", "label": "Unsafe"},
+    {"from": "assess", "to": "open", "label": "Safe"},
+    {"from": "open", "to": "sign"},
+    {"from": "close", "to": "sign"}
+  ],
+  "groups": [{"id": "review", "label": "Field review"}]
+}
+```
+
+The user can pan, zoom, edit diagram text, and comment on elements.
+Read the current content.json and the open comments before republishing,
+and preserve user edits and stable IDs.

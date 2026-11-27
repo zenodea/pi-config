@@ -1,0 +1,27 @@
+Write content.json as {title, items}. Use stable unique IDs (letters, digits,
+- and _, at most 80 characters). Positions use world pixels, not screen pixels.
+- text, sticky, rectangle, oval, image and frame need finite x/y and positive w/h.
+  They accept text and color (#rrggbb). Images additionally need src (a relative
+  artifact asset in files); text supplies the alt text.
+- A connected line or arrow has from and to: the IDs of two distinct shapes.
+  It follows their boundaries when they move. A free line or arrow uses two
+  [x,y] pairs in points instead. Pen uses at least two [x,y] points.
+- Frames visually group items. Moving a frame also moves its contained shapes.
+Do not use external URLs, scripts or secrets.
+
+```json
+{
+  "title": "Planning board",
+  "items": [
+    {"id":"frame","type":"frame","x":0,"y":0,"w":640,"h":390,"text":"Project map"},
+    {"id":"idea","type":"sticky","x":55,"y":65,"w":165,"h":125,"text":"Investigate","color":"#ffd965"},
+    {"id":"result","type":"oval","x":385,"y":85,"w":175,"h":100,"text":"Decide","color":"#a2ddbb"},
+    {"id":"flow","type":"arrow","from":"idea","to":"result"},
+    {"id":"underline","type":"pen","points":[[52,237],[72,240],[90,235]]}
+  ]
+}
+```
+
+The user can pan and zoom, add and directly edit or resize items, draw and
+connect shapes, upload images, and comment. Before republishing, read the
+current version and the open comments; preserve the user's items, links and edits.

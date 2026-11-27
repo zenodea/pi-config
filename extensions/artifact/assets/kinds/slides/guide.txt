@@ -1,0 +1,33 @@
+Write content.json as a JSON object: {title: string, slides: slide[]} (at least one slide).
+Each slide requires title: string and layout: "title", "bullets", "code", "image", or
+"two-column", or "free". The layout-specific fields are:
+- title: no other required fields.
+- bullets: bullets: string[].
+- code: code: string, optional language: string.
+- image: image: string (relative asset path); the slide title is its alt text.
+- two-column: left and right, each a string or string[] (bullets).
+Any slide can have notes: string. Use \n for line breaks inside JSON strings.
+Keep slides short enough to print. Include images in publish files. Do not supply
+external URLs, absolute or parent paths, scripts, or secrets.
+
+Complete example:
+```json
+{
+  "title": "Cedar loop briefing",
+  "slides": [
+    {"layout": "title", "title": "The cedar loop", "notes": "Introduce the route and check everyone has water."},
+    {"layout": "bullets", "title": "Before you leave", "bullets": ["Check trail conditions", "Pack water", "Agree on a turnaround time"]},
+    {"layout": "code", "title": "Record the route", "language": "sh", "code": "printf '%s\\n' 'cedar-loop'"},
+    {"layout": "image", "title": "Route through three trail markers", "image": "route.svg"},
+    {"layout": "two-column", "title": "Creek or ridge?", "left": ["Creek", "12 minutes", "Shaded"], "right": "Ridge\n25 minutes\nExposed in wind"}
+  ]
+}
+```
+
+The user can edit text and notes in place, add/duplicate/reorder/delete slides,
+set theme tweaks, present full screen with a next-slide/notes view, and print
+to PDF. Read the current content.json and the open comments before republishing.
+Optional theme has background, foreground and accent colors (#rrggbb) and font
+(system-ui, serif, sans-serif or monospace). Free layout uses layout "free"
+and html: a local static HTML fragment with inline styles, no scripts or remote
+resources. User-edited text fields, including notes, may be empty.

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang=en>
+<head>
+  <meta charset="utf-8">
+  <title>Launch UI</title>
+  <style>
+    body { font: 16px system-ui; margin: 35px; min-height: 540px; color: #314260; background: #fafcff; }
+    .cards { display: flex; gap: 14px; background: #e8efff; padding: 12px; width: max-content; }
+    .card { background: white; padding: 8px 18px; min-width: 100px; border: 1px solid #837eff; border-radius: 6px; }
+    .marker { display:block; width: 84px; height: 54px; background: #ffe583; }
+  </style>
+</head>
+<body>
+  <!-- Keep this comment and the author’s formatting. -->
+  <header><h1 id='title' data-meta='a > b' STYLE='color: #314260;  margin: 0 0 16px;'>Launch &amp; learn</h1></header>
+  <main>
+    <div id="cards" class="cards">
+      <section class=card id=alpha><h2>Discover</h2><p>Explore ideas.</p></section>
+      <section class=card id=beta><h2>Build</h2><p>Make a draft.</p></section>
+      <section class=card id=gamma><h2>Test</h2><p>Collect feedback.</p></section>
+    </div>
+    <p id=caption>Q4 proof of concept</p>
+    <div class=marker id=marker role=img aria-label="Free shape"></div>
+    <svg viewBox="0 0 40 24" width="40" height="24"><circle id="dot" cx="12" cy="12" r="10" fill="#287cff" /></svg>
+  </main>
+  <script type="application/json" id="data">{"sample":"<section id='phantom'>not an element</section>"}</script>
+</body>
+</html>

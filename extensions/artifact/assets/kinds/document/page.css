@@ -1,0 +1,22 @@
+.doc-tabs, .doc-tools { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin: .7rem 0; }
+.doc-tabs [aria-current="page"] { border-color: var(--accent); font-weight: 700; }
+.doc-tools button, .doc-tabs button, .doc-margin button { padding: .3rem .65rem; }
+.doc-insert { position: relative; }
+.doc-insert[open] { z-index: 2; align-self: flex-start; }
+.doc-insert[open] button { display: block; width: 100%; }
+.document-grid { position: relative; grid-template-columns: minmax(9rem, 1fr) minmax(0, 4fr) minmax(0, 1.4fr); gap: 1rem; }
+.doc-margin { font-size: .9rem; }
+.thread { background: var(--paper); border: 1px solid var(--border); border-radius: .6rem; padding: .55rem; margin-bottom: .6rem; }
+.thread blockquote { margin: 0; opacity: .75; }
+.thread p { margin: .35rem 0; overflow-wrap: anywhere; }
+.thread button { margin-right: .25rem; }
+.block-grip { position: absolute; right: calc(100% - 1.6rem); z-index: 1; cursor: grab; }
+.prose[contenteditable="true"] { min-height: 18rem; padding: 0 .5rem .5rem; outline-offset: .15rem; overflow-wrap: anywhere; }
+.doc-chart { margin: 1rem 0; }
+.doc-chart svg { display: block; width: 100%; max-height: 14rem; }
+@media (max-width: 900px) { .document-grid { grid-template-columns: minmax(0, 1fr); } .toc { position: static; } .block-grip { right: 0; } }
+@media print {
+  .doc-tabs, .doc-tools, .doc-margin, .block-grip, .masthead .eyebrow, .ask { display: none !important; }
+  .document-grid { display: block; } .toc { position: static; break-after: avoid; } .prose { color: #000; border: none; }
+  .doc-chart, pre, table { break-inside: avoid; } .doc-chart details > :not(summary) { display: block !important; }
+}

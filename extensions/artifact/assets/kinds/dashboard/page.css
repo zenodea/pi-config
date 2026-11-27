@@ -1,0 +1,14 @@
+.dash-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 68px; gap: 8px; }
+.dash-grid .tile { position: relative; overflow: auto; padding: .9rem 1.1rem; }
+.dash-grid .tile h2 { margin: .2rem 0; }
+.tile-edit { font-size: .85rem; text-align: right; }
+.tile-edit[open] { text-align: left; }
+.tile-edit form { display: grid; gap: .35rem; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); }
+.tile-edit label { display: grid; gap: .15rem; }
+.tile-edit input, .tile-edit textarea, .tile-edit select { min-width: 0; width: 100%; }
+.tile-layout-tools { display: flex; flex-wrap: wrap; gap: .2rem; margin: .3rem 0; }
+.tile-layout-tools button { font-size: .78rem; padding: .2rem .45rem; }
+.tile-resize, .tile-move { position: absolute; touch-action: none; padding: .15rem .5rem; }
+.tile-resize { bottom: 0; right: 0; cursor: nwse-resize; }
+.tile-move { top: 0; left: 0; cursor: move; }
+@media (max-width: 650px) { .dash-grid { display: flex; flex-direction: column; } .tile-move, .tile-resize { display: none; } }
