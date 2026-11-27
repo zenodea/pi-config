@@ -73,6 +73,10 @@ test("grouped: what each kind of call is called", () => {
 	assert.equal(text([call("mcp__linear__list_issues", {})]), "● Called linear/list_issues ✓");
 	assert.equal(text([call("board", { action: "claim" }, { fallback: "Claimed the next task" })]), "● Claimed the next task ✓");
 	assert.equal(text([{ ...call("read", {}), kind: "thinking", values: [] }, call("ls", {})]), "● Listed a folder ✓\n├ Thought\n└ Listed .");
+	const published = { ...call("artifact", { action: "publish" }, { fallback: "Published Plan · v2" }), unmarked: true, address: "http://127.0.0.1:4100/a/x" };
+	assert.equal(text([published]), "● Published Plan · v2 · \x1b]8;;http://127.0.0.1:4100/a/x\x1b\\http://127.0.0.1:4100/a/x\x1b]8;;\x1b\\");
+	assert.equal(text([published], 40), "● Published Plan · v2");
+	assert.equal(text([call("artifact", { action: "list" }, { fallback: "Listed artifacts" }), call("subagent", {}, { fallback: "Messaged parser  fix it" })]), "● Used an artifact, used a subagent ✓\n├ Listed artifacts\n└ Messaged parser  fix it");
 	// Control sequences in an argument never reach the terminal.
 	assert.equal(text([call("grep", { pattern: "a\x1b[31mb\nc" })]), "● Searched ab c ✓");
 });

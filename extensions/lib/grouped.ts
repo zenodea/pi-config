@@ -4,7 +4,7 @@
 import { basename, dirname } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "board" | "thinking";
+export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "board" | "artifact" | "thinking";
 export type Color = "accent" | "success" | "error" | "dim" | "text";
 /** The two things the drawing needs from a theme. */
 export interface Paint {
@@ -25,6 +25,7 @@ const VERB: Record<Kind, string> = {
 	other: "",
 	subagent: "",
 	board: "",
+	artifact: "",
 	thinking: "",
 };
 
@@ -53,6 +54,8 @@ function summary(kind: Kind, count: number): string {
 			return one ? "Used a subagent" : "Used subagents";
 		case "board":
 			return "Used the board";
+		case "artifact":
+			return one ? "Used an artifact" : "Used artifacts";
 		case "thinking":
 			return "Thought";
 		default:
@@ -67,7 +70,7 @@ export function kindOf(name: string): Kind {
 	if (name === "grep" || name === "find") return "search";
 	if (name === "ls") return "list";
 	if (/^mcp__.+?__./.test(name)) return "mcp";
-	return ["read", "bash", "edit", "write", "web_search", "web_fetch", "subagent", "board"].includes(name) ? (name as Kind) : "other";
+	return ["read", "bash", "edit", "write", "web_search", "web_fetch", "subagent", "board", "artifact"].includes(name) ? (name as Kind) : "other";
 }
 
 export interface Call {
@@ -83,6 +86,10 @@ export interface Call {
 	/** Open: `body` is drawn under its line. */
 	open: boolean;
 	body: readonly string[];
+	/** A link shown after the line when it fits whole: a published artifact's address. */
+	address?: string;
+	/** A finished call that gets no success mark: a publication speaks for itself. */
+	unmarked?: boolean;
 }
 
 /** Untrusted text as one safe terminal line: no tool argument may bring its own control sequences. */
@@ -288,7 +295,11 @@ function runLine(paint: Paint, run: Run, width: number, spinner: string, suffix:
 		prefix = call.kind === "bash" && call.exitCode !== undefined ? `Exited ${call.exitCode}` : "Failed";
 	}
 	const style: Style = { paint, color: call.failed ? "error" : header && !call.done ? "text" : "dim", commandNames: call.kind === "bash" };
-	return spin + fitted(style, prefix ? `${prefix} ` : "", run.values, suffix, Math.max(0, width - visibleWidth(spin)));
+	const line = spin + fitted(style, prefix ? `${prefix} ` : "", run.values, suffix, Math.max(0, width - visibleWidth(spin)));
+	// Only a complete address is shown, as a link the terminal can open.
+	const url = call.address;
+	if (!url || /[\x00-\x1f\x7f]/.test(url) || visibleWidth(line) + 3 + visibleWidth(url) > width) return line;
+	return line + paint.fg("dim", " · ") + paint.fg("dim", `\x1b]8;;${url}\x1b\\${url}\x1b]8;;\x1b\\`);
 }
 
 export interface Row {
@@ -323,7 +334,7 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 			runs.push({ first: call, values: [...call.values], ids: [call.id] });
 		}
 	}
-	const status = failed ? ` · ${failed} failed` : pending ? "" : " ✓";
+	const status = failed ? ` · ${failed} failed` : pending || (calls.length === 1 && calls[0]!.unmarked) ? "" : " ✓";
 	const bullet = paint.fg(pending ? "accent" : failed ? "error" : "success", "● ");
 	const rows: Row[] = [];
 	if (runs.length === 1) {

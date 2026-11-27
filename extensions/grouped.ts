@@ -13,8 +13,8 @@
  * Click a line to open that entry: the call and its output as pi would have
  * drawn them (a thought: its text). ctrl+o opens every entry.
  *
- * todo, ask_user, figure, codemode and a published artifact keep their own
- * look and end a group. With thinking hidden, the thoughts between tools
+ * todo, ask_user, figure and codemode keep their own look and end a group. A
+ * published artifact is a line of its own, with its address as a link. With thinking hidden, the thoughts between tools
  * become lines of the tree, and pi's own "Thinking..." rows for those replies
  * are left out.
  *
@@ -34,7 +34,8 @@ const STANDALONE = new Set(["todo", "ask_user", "figure", "codemode"]);
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ORIGINAL_RENDER = Symbol.for("pi-config.grouped.render");
 
-const standalone = (name: string, args: any) => STANDALONE.has(name) || (name === "artifact" && args?.action === "publish");
+/** A published artifact is in the tree's style but stands alone: one line with its address. */
+const publishes = (name: string, args: any) => name === "artifact" && args?.action === "publish";
 
 /** What the transcript holds, in order: tool calls, thoughts, and the things that end a group. */
 type Item = { id: string; tool?: string; thought?: string } | "break";
@@ -79,23 +80,57 @@ function scan(content: unknown): Item[] {
 	let thoughts = 0;
 	for (const part of parts) {
 		if (part.type === "text" && part.text?.trim()) items.push("break");
-		else if (part.type === "toolCall" && part.id) items.push(standalone(part.name ?? "", part.arguments) ? "break" : { id: part.id, tool: part.name });
+		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
+		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
+		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
 		else if (part.type === "thinking" && quiet && part.thinking?.trim()) items.push({ id: `thought:${first}:${thoughts++}`, thought: part.thinking.trim() });
 	}
 	return items;
 }
 
-function subagentLabel(args: any): string {
-	const agent = typeof args?.agent === "string" ? ` ${args.agent}` : "";
-	const said = typeof args?.message === "string" ? `: ${args.message.trim().split("\n")[0]}` : "";
-	const verbs: Record<string, string> = { message: "Messaged", wait: "Waited for", status: "Checked", stop: "Stopped", close: "Closed" };
-	return `${verbs[args?.action] ?? "Used"} subagent${agent || (args?.action === "wait" || args?.action === "status" ? "s" : "")}${said}`;
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+function subagentLabel(args: any, details: any, done: boolean): string {
+	const name = text(args?.agent);
+	switch (args?.action) {
+		case "message":
+			return `Messaged ${name}  ${text(args.message).trim().split("\n")[0]}`;
+		case "wait": {
+			const agents = Array.isArray(details?.agents) ? details.agents.filter((agent: unknown) => typeof agent === "string") : [];
+			return `${done ? "Waited" : "Waiting"} for ${name || agents.join(", ") || "subagents"}`;
+		}
+		case "status":
+			return `Checked ${name || "subagents"}`;
+		case "stop":
+			return `Stopped ${name}`;
+		case "close":
+			return `Closed ${name}`;
+		default:
+			return "subagent";
+	}
 }
 
-/** A line for a tool this file has no words for: its name and its first short argument. */
-function fallback(name: string, args: any): string {
+function artifactLabel(args: any, details: any, finished: boolean): string {
+	const action = text(details?.action) || text(args?.action);
+	if (!finished) return `artifact ${action}`;
+	const title = text(details?.title) || text(args?.title);
+	const version = Number.isInteger(details?.version) ? details.version : Number.isInteger(args?.version) ? args.version : undefined;
+	const versioned = version === undefined ? "" : ` v${version}`;
+	if (action === "quickstart") return `Artifact quickstart (${text(args?.intent) || "other"})`;
+	if (action === "list") return "Listed artifacts";
+	if (action === "read") return `Read artifact ${title}${versioned}`;
+	if (action === "publish") return `Published ${title}${version === undefined ? "" : ` · v${version}`}`;
+	const verbs: Record<string, string> = { comments: "Read comments on", reply_comment: "Replied to a comment on", resolve_comment: "Resolved a comment on", pin: "Pinned artifact", unpin: "Unpinned artifact", delete: "Deleted artifact", open: "Opened artifact" };
+	return verbs[action] ? `${verbs[action]} ${title || "artifact"}` : `Artifact ${action}`;
+}
+
+/** A line for a tool the tree has no verb for. */
+function fallback(entry: Entry, done: boolean): string {
+	const { name, args } = entry;
+	const details = entry.result?.details as any;
 	if (name === "board") return boardLabel(args ?? {});
-	if (name === "subagent") return subagentLabel(args);
+	if (name === "subagent") return subagentLabel(args, details, done);
+	if (name === "artifact") return artifactLabel(args, details, done && !entry.isError);
 	const first = Object.values(args ?? {}).find((value) => typeof value === "string" && value.length > 0) as string | undefined;
 	return first ? `${name} ${first.split("\n")[0]}` : name;
 }
@@ -242,7 +277,8 @@ export default function (pi: ExtensionAPI) {
 					elapsedMs: entry.startedAt === undefined ? 0 : Date.now() - entry.startedAt,
 					open,
 					body: open ? body(item.id, entry, expanded, Math.max(10, width - 2)) : [],
-					...describe({ name: entry.name, args: entry.args, done, isError: entry.isError, details: entry.result?.details, output }, oneLine(fallback(entry.name, entry.args))),
+					...describe({ name: entry.name, args: entry.args, done, isError: entry.isError, details: entry.result?.details, output }, oneLine(fallback(entry, done))),
+					...(publishes(entry.name, entry.args) ? { unmarked: true, address: done && !entry.isError ? text((entry.result?.details as any)?.url) || undefined : undefined } : {}),
 				});
 			}
 			const paint = { fg: (color: Parameters<Theme["fg"]>[0], text: string) => this.theme.fg(color, text), bold: (text: string) => this.theme.bold(text) };
@@ -288,14 +324,11 @@ export default function (pi: ExtensionAPI) {
 			...inner,
 			renderShell: "self",
 			renderCall(args, theme, context) {
-				// A published artifact keeps pi's own row.
-				if (standalone(toolName, args) && inner?.renderCall) return inner.renderCall(args, theme, context);
 				note(context.toolCallId, args, theme, context);
 				animate();
 				return context.lastComponent instanceof GroupRow ? context.lastComponent : new GroupRow(context.toolCallId, theme);
 			},
 			renderResult(result, options, theme, context) {
-				if (standalone(toolName, context.args) && inner?.renderResult) return inner.renderResult(result, options, theme, context);
 				const entry = note(context.toolCallId, context.args, theme, context);
 				Object.assign(entry, { result, partial: options.isPartial, isError: context.isError === true });
 				return new Container();
@@ -314,7 +347,7 @@ export default function (pi: ExtensionAPI) {
 					thoughtsInTree = this.hideThinkingBlock === true;
 					const failed = message.stopReason === "error" || message.stopReason === "aborted";
 					const opened = [...(this.thinkingVisibilityOverrides?.values?.() ?? [])].some((hidden) => hidden === false);
-					const allGrouped = (message.content as Content[]).every((part) => part.type !== "toolCall" || !standalone(part.name ?? "", part.arguments));
+					const allGrouped = (message.content as Content[]).every((part) => part.type !== "toolCall" || !STANDALONE.has(part.name ?? ""));
 					if (thoughtsInTree && !failed && !opened && allGrouped && hasTools(message.content) && !hasText(message.content)) return [];
 				}
 			} catch {
