@@ -504,7 +504,7 @@ async function wait(file: string, me: Who, params: Params, signal: AbortSignal |
 }
 
 /** The transcript's one-line form of a board call. */
-function label(args: Partial<Params>): string {
+export function label(args: Partial<Params>): string {
 	const { action, id, title } = args;
 	if (action === "plan") return `Planned ${args.tasks?.length ?? 0} tasks on the board`;
 	if (action === "list") return "Read the board";
