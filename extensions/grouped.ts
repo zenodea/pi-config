@@ -33,6 +33,8 @@ const STATE_FILE = join(getAgentDir(), "grouped.json");
 const STANDALONE = new Set(["todo", "ask_user", "figure", "codemode"]);
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ORIGINAL_RENDER = Symbol.for("pi-config.grouped.render");
+// The marks pi puts before a row so a terminal knows where a reply starts and ends.
+const MARKS = /^(?:\x1b\]133;[A-Z][^\x07]*\x07)*/;
 
 /** A published artifact is in the tree's style but stands alone: one line with its address. */
 const publishes = (name: string, args: any) => name === "artifact" && args?.action === "publish";
@@ -281,7 +283,8 @@ export default function (pi: ExtensionAPI) {
 					...(publishes(entry.name, entry.args) ? { unmarked: true, address: done && !entry.isError ? text((entry.result?.details as any)?.url) || undefined : undefined } : {}),
 				});
 			}
-			const paint = { fg: (color: Parameters<Theme["fg"]>[0], text: string) => this.theme.fg(color, text), bold: (text: string) => this.theme.bold(text) };
+			// Colour only: the theme's italics for dim text stay out of the tree.
+			const paint = { fg: (color: Parameters<Theme["fg"]>[0], text: string) => this.theme.fg(color, text).replace(/\x1b\[2?3m/g, ""), bold: (text: string) => this.theme.bold(text) };
 			this.rows = draw(paint, calls, width, SPINNER[frame % SPINNER.length]!);
 			return this.rows.map((row) => row.text);
 		}
@@ -353,7 +356,12 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				// pi's internals changed: draw the reply as pi does.
 			}
-			return render.call(this, width);
+			if (!enabled || width < 4) return render.call(this, width);
+			// The agent's words sit one column further in, under the text of the tree's lines.
+			return render.call(this, width - 1).map((line: string) => {
+				const marks = MARKS.exec(line)![0];
+				return line.length > marks.length ? `${marks} ${line.slice(marks.length)}` : line;
+			});
 		};
 	}
 

@@ -17,6 +17,9 @@ const BACKGROUND = /\x1b\[48;[0-9;:]*m|\x1b\[49m/g;
 const STYLE = /\x1b\[[0-9;:]*m/g;
 const TRAILING = /(?:\s|\x1b\[[0-9;:]*m)+$/;
 
+/** The first of my messages drawn since the session started: the top of the transcript. */
+let top: unknown;
+
 function patch() {
 	const prototype = UserMessageComponent?.prototype as any;
 	if (typeof prototype?.render !== "function") return;
@@ -42,13 +45,16 @@ function patch() {
 		lines[0] = rows.slice(0, first + 1).map((row) => row.marks).join("") + lines[0];
 		if (last > first) lines[lines.length - 1] = rows[last]!.marks + lines[lines.length - 1];
 		lines[lines.length - 1] = rows.slice(last + 1).map((row) => row.marks).join("") + lines[lines.length - 1];
-		return ["", ...lines];
+		// A blank row sets a message apart from what came before; the first message has nothing before it.
+		top ??= this;
+		return top === this ? lines : ["", ...lines];
 	};
 }
 
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
+		top = undefined;
 		patch();
 	});
 }

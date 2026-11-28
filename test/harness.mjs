@@ -34,10 +34,14 @@ function fakeModel(brain) {
 				: { role: "assistant", content: reply.text ?? "" };
 			const chunk = (choice, usage) => `data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", created: 0, model: "fake", choices: choice ? [choice] : [], ...(usage ? { usage } : {}) })}\n\n`;
 			response.writeHead(200, { "content-type": "text/event-stream" });
-			response.write(chunk({ index: 0, delta, finish_reason: null }));
-			response.write(chunk({ index: 0, delta: {}, finish_reason: reply.tool ? "tool_calls" : "stop" }));
-			response.write(chunk(undefined, { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 }));
-			response.end("data: [DONE]\n\n");
+			// reply.thinking: the model's reasoning, sent first. reply.delay: milliseconds before the answer follows.
+			if (reply.thinking) response.write(chunk({ index: 0, delta: { role: "assistant", reasoning_content: reply.thinking }, finish_reason: null }));
+			setTimeout(() => {
+				response.write(chunk({ index: 0, delta, finish_reason: null }));
+				response.write(chunk({ index: 0, delta: {}, finish_reason: reply.tool ? "tool_calls" : "stop" }));
+				response.write(chunk(undefined, { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 }));
+				response.end("data: [DONE]\n\n");
+			}, reply.delay ?? 0);
 		});
 	});
 	return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
@@ -65,7 +69,7 @@ export async function startPi(brain, { settings = {}, files = {}, env = {} } = {
 					baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
 					api: "openai-completions",
 					apiKey: "test",
-					models: [{ id: "fake-model", name: "Fake", cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }],
+					models: [{ id: "fake-model", name: "Fake", reasoning: true, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }],
 				},
 			},
 		}),
