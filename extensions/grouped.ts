@@ -369,7 +369,8 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_event, ctx) => {
-		thoughtsInTree = (pi.getSettings() as { hideThinkingBlock?: boolean }).hideThinkingBlock === true;
+		// thinking.ts keeps thoughts closed by default; the reply's own rows correct this if I open them all.
+		thoughtsInTree = true;
 		entries.clear();
 		openThoughts.clear();
 		rebuild(ctx);

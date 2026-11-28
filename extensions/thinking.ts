@@ -4,6 +4,9 @@ import { liveTheme } from "./lib/live.ts";
 import { noteThinking, THOUGHT_MARK, thoughtLabel, thoughtMs } from "./lib/thoughts.ts";
 
 const ORIGINAL = Symbol.for("dotfiles.pi.thinking.original");
+const TOGGLE = Symbol.for("pi-config.thinking.toggle");
+/** Whether ctrl+t was pressed in this session, and what it left thoughts as. On globalThis: it outlives /reload. */
+const state: { toggled: boolean; hidden: boolean } = ((globalThis as any)[Symbol.for("pi-config.thinking.state")] ??= { toggled: false, hidden: true });
 const BAR = "▏";
 
 type Theme = { fg(color: string, text: string): string; italic(text: string): string };
@@ -104,8 +107,21 @@ function patch() {
 	if (typeof prototype?.updateContent !== "function") return;
 	const updateContent = (prototype[ORIGINAL] ??= prototype.updateContent);
 
+	// ctrl+t (pi's "show all thinking") still opens every thought, for this session only.
+	const setHidden = prototype.setHideThinkingBlock;
+	if (typeof setHidden === "function" && !prototype[TOGGLE]) {
+		prototype[TOGGLE] = true;
+		prototype.setHideThinkingBlock = function (this: any, hide: boolean) {
+			state.toggled = true;
+			state.hidden = hide;
+			return setHidden.call(this, hide);
+		};
+	}
+
 	prototype.updateContent = function (this: any, message: { content: Content[] }, isStreaming: boolean = this.isStreaming) {
 		const theme = liveTheme();
+		// Thoughts start closed whatever settings.json says: a saved "show thinking" does not outlive its session.
+		this.hideThinkingBlock = state.toggled ? state.hidden : true;
 		let runs: Run[] = [];
 		try {
 			runs = thinkingRuns(message.content);
@@ -121,4 +137,7 @@ function patch() {
 export default function (pi: ExtensionAPI) {
 	patch();
 	pi.on("message_update", (event) => noteThinking(event as any));
+	pi.on("session_start", (event) => {
+		if (event.reason !== "reload") state.toggled = false;
+	});
 }
