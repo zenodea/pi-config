@@ -3,6 +3,7 @@
 
 import { basename, dirname } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { thoughtLabel } from "./thoughts.ts";
 
 export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "board" | "artifact" | "thinking";
 export type Color = "accent" | "success" | "error" | "dim" | "text";
@@ -80,7 +81,7 @@ export interface Call {
 	values: string[];
 	done: boolean;
 	failed: boolean;
-	/** How long it has been running, for a call that is not done. */
+	/** How long it has been running, for a call that is not done; how long a thought took (-1: not known). */
 	elapsedMs: number;
 	exitCode?: number;
 	/** Open: `body` is drawn under its line. */
@@ -280,7 +281,7 @@ function runLine(paint: Paint, run: Run, width: number, spinner: string, suffix:
 	const call = run.first;
 	if (call.kind === "thinking") {
 		const spin = call.done ? "" : `${paint.fg("accent", spinner)} `;
-		return spin + paint.fg(call.done ? "dim" : "text", truncateToWidth(call.done ? "Thought" : "Thinking", Math.max(0, width - visibleWidth(spin)), "…"));
+		return spin + paint.fg(call.done ? "dim" : "text", truncateToWidth(thoughtLabel(!call.done, call.elapsedMs < 0 ? undefined : call.elapsedMs), Math.max(0, width - visibleWidth(spin)), "…"));
 	}
 	let prefix = VERB[call.kind];
 	let spin = "";

@@ -18,7 +18,7 @@
 
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Container, matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 type Status = "pending" | "in_progress" | "completed";
@@ -187,28 +187,14 @@ export default function (pi: ExtensionAPI) {
 			}
 		},
 
-		renderCall(args, theme) {
-			let text = theme.fg("toolTitle", theme.bold("todo ")) + theme.fg("muted", args.action);
-			if (args.id !== undefined) text += ` ${theme.fg("accent", `#${args.id}`)}`;
-			if (args.status) text += ` ${theme.fg("dim", args.status)}`;
-			const subjects = [args.subject, ...(Array.isArray(args.subjects) ? args.subjects : [])].filter(Boolean);
-			if (subjects.length) text += ` ${theme.fg("dim", subjects.map((s) => `"${s}"`).join(", "))}`;
-			return new Text(text, 0, 0);
+		// The panel above the prompt shows the list, so a todo call leaves no row in the transcript.
+		renderShell: "self",
+		renderCall() {
+			return new Container();
 		},
-
-		renderResult(result, { expanded }, theme) {
-			const details = result.details as TodoDetails | undefined;
-			if (!details) {
-				const first = result.content[0];
-				return new Text(first?.type === "text" ? first.text : "", 0, 0);
-			}
-			if (details.error) return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
-			if (!details.tasks.length) return new Text(theme.fg("dim", "No tasks"), 0, 0);
-			const shown = expanded ? details.tasks : details.tasks.slice(-5);
-			const more = details.tasks.length - shown.length;
-			const lines = shown.map((t) => taskLine(t, theme));
-			if (more > 0) lines.unshift(theme.fg("dim", `… ${more} earlier`));
-			return new Text(lines.join("\n"), 0, 0);
+		renderResult(result, _options, theme) {
+			const error = (result.details as TodoDetails | undefined)?.error;
+			return error ? new Text(theme.fg("error", `todo: ${error}`), 0, 0) : new Container();
 		},
 	});
 

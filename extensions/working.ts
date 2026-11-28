@@ -51,7 +51,10 @@ export default function (pi: ExtensionAPI) {
 		if (!ctx.hasUI || !startedAt) return;
 		const up = done.up + live.up;
 		const down = done.down + live.down;
-		ctx.ui.setWorkingMessage(ctx.ui.theme.italic(`${formatElapsed(Date.now() - startedAt)} · ↑${formatTokens(up)} · ↓${formatTokens(down)}`));
+		const { theme } = ctx.ui;
+		// An accent spinner and dim figures, whatever colour the border around them has.
+		ctx.ui.setWorkingIndicator({ frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"].map((frame) => theme.fg("accent", frame)), intervalMs: 80 });
+		ctx.ui.setWorkingMessage(theme.fg("dim", theme.italic(`${formatElapsed(Date.now() - startedAt)} · ↑${formatTokens(up)} · ↓${formatTokens(down)}`)));
 	};
 
 	const stop = (ctx: ExtensionContext) => {

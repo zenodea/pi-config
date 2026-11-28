@@ -72,7 +72,7 @@ test("grouped: what each kind of call is called", () => {
 	assert.equal(text([call("web_fetch", { url: "https://pi.dev/docs/x" })]), "● Fetched pi.dev ✓");
 	assert.equal(text([call("mcp__linear__list_issues", {})]), "● Called linear/list_issues ✓");
 	assert.equal(text([call("board", { action: "claim" }, { fallback: "Claimed the next task" })]), "● Claimed the next task ✓");
-	assert.equal(text([{ ...call("read", {}), kind: "thinking", values: [] }, call("ls", {})]), "● Listed a folder ✓\n├ Thought\n└ Listed .");
+	assert.equal(text([{ ...call("read", {}), kind: "thinking", values: [], elapsedMs: -1 }, { ...call("read", {}), kind: "thinking", values: [], elapsedMs: 65_000 }, call("ls", {})]), "● Listed a folder ✓\n├ Thought\n├ Thought (1m05s)\n└ Listed .");
 	const published = { ...call("artifact", { action: "publish" }, { fallback: "Published Plan · v2" }), unmarked: true, address: "http://127.0.0.1:4100/a/x" };
 	assert.equal(text([published]), "● Published Plan · v2 · \x1b]8;;http://127.0.0.1:4100/a/x\x1b\\http://127.0.0.1:4100/a/x\x1b]8;;\x1b\\");
 	assert.equal(text([published], 40), "● Published Plan · v2");

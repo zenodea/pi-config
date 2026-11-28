@@ -1,10 +1,10 @@
 import { AssistantMessageComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { MouseRegion, Text } from "@earendil-works/pi-tui";
 import { liveTheme } from "./lib/live.ts";
+import { noteThinking, THOUGHT_MARK, thoughtLabel, thoughtMs } from "./lib/thoughts.ts";
 
 const ORIGINAL = Symbol.for("dotfiles.pi.thinking.original");
 const BAR = "▏";
-const PREVIEW_CHARS = 40;
 
 type Theme = { fg(color: string, text: string): string; italic(text: string): string };
 
@@ -43,37 +43,33 @@ function accentLine(line: string, theme: Theme): string {
 }
 
 type Content = { type: string; text?: string; thinking?: string };
-type Run = { text: string; last: boolean };
+// first..end: the content blocks the run covers, for its timing.
+type Run = { text: string; last: boolean; first: number; end: number };
 
 function thinkingRuns(content: Content[]): Run[] {
 	const runs: Run[] = [];
 	for (let i = 0; i < content.length; i++) {
 		if (content[i]!.type !== "thinking") continue;
 		const parts: string[] = [];
+		const first = i;
 		for (; i < content.length && content[i]!.type === "thinking"; i++) {
 			const text = content[i]!.thinking?.trim();
 			if (text) parts.push(text);
 		}
-		if (parts.length) runs.push({ text: parts.join("\n\n"), last: i >= content.length });
+		if (parts.length) runs.push({ text: parts.join("\n\n"), last: i >= content.length, first, end: i - 1 });
 		i--;
 	}
 	return runs;
 }
 
-function words(text: string): string {
-	const count = text.split(/\s+/).filter(Boolean).length;
-	return count >= 1000 ? `${(count / 1000).toFixed(1)}k words` : `${count} words`;
-}
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const plainColor = (theme: Theme, color: string, text: string) => theme.fg(color, text).replace(/\x1b\[2?3m/g, "");
 
-function preview(text: string): string {
-	const plain = text
-		.replace(/[*_`#>]+/g, "")
-		.replace(/\s+/g, " ")
-		.trim();
-	return plain.length > PREVIEW_CHARS ? `${plain.slice(0, PREVIEW_CHARS).trimEnd()}…` : plain;
-}
-
-function decorate(component: any, runs: Run[], theme: Theme): void {
+/**
+ * A hidden thought is one line at the edge: "⠋ Thinking (2s)" while it runs, then
+ * "● Thought (3s)". An open one keeps its text, behind an accent bar.
+ */
+function decorate(component: any, runs: Run[], theme: Theme, timestamp: unknown, streaming: boolean): void {
 	const overrides: Map<number, boolean> = component.thinkingVisibilityOverrides;
 	const bar = `\x1b[2m${theme.fg("accent", BAR)}\x1b[22m`;
 	const regions = (component.contentContainer?.children ?? []).filter((child: unknown) => child instanceof MouseRegion);
@@ -82,21 +78,24 @@ function decorate(component: any, runs: Run[], theme: Theme): void {
 		const run = runs[index];
 		if (!run) return;
 		const hidden = overrides.get(index) ?? component.hideThinkingBlock;
-		if (hidden && region.child instanceof Text) {
-			const label = `Thinking · ${words(run.text)} · "${preview(run.text)}"`;
-			region.child.setText(theme.italic(theme.fg("thinkingText", label)));
-		}
 		const render = region.render.bind(region);
-		region.render = (width: number): string[] =>
-			width < 2
+		region.render = (width: number): string[] => {
+			if (hidden) {
+				const live = streaming && run.last;
+				const label = thoughtLabel(live, thoughtMs(timestamp, run.first, run.end));
+				const bullet = live ? plainColor(theme, "accent", SPINNER[Math.floor(Date.now() / 120) % SPINNER.length]!) : plainColor(theme, "success", "●");
+				return [`${THOUGHT_MARK}${bullet} ${plainColor(theme, live ? "text" : "dim", label)}`];
+			}
+			return width < 2
 				? render(width)
 				: render(width - 1).map((line: string) => {
 						try {
-							return bar + (hidden ? line : accentLine(line, theme));
+							return bar + accentLine(line, theme);
 						} catch {
 							return bar + line;
 						}
 					});
+		};
 	});
 }
 
@@ -113,12 +112,13 @@ function patch() {
 		} catch {}
 		const result = updateContent.call(this, message, isStreaming);
 		try {
-			if (theme && runs.length) decorate(this, runs, theme);
+			if (theme && runs.length) decorate(this, runs, theme, (message as { timestamp?: unknown }).timestamp, isStreaming);
 		} catch {}
 		return result;
 	};
 }
 
-export default function (_pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI) {
 	patch();
+	pi.on("message_update", (event) => noteThinking(event as any));
 }

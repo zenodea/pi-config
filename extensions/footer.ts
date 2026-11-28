@@ -61,7 +61,12 @@ export default function (pi: ExtensionAPI) {
 						}
 					}
 					cost = totals.cost;
-					if (!contextCache || Date.now() - contextCache.at > 1000) contextCache = { at: Date.now(), usage: ctx.getContextUsage() };
+					if (!contextCache || Date.now() - contextCache.at > 1000) {
+						// Before the model has answered once nothing was measured: "?" rather than an estimate.
+						const answered = ctx.sessionManager.getBranch().some((entry) => entry.type === "message" && entry.message.role === "assistant");
+						const measured = ctx.getContextUsage();
+						contextCache = { at: Date.now(), usage: measured && !answered ? { ...measured, percent: null } : measured };
+					}
 					usage = contextCache.usage;
 				}
 				const stats = [cost === undefined ? "$?" : `$${cost.toFixed(3)}`];

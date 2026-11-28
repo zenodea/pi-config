@@ -28,6 +28,7 @@ import { AssistantMessageComponent, type ExtensionAPI, type ExtensionContext, ge
 import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { label as boardLabel } from "./board.ts";
 import { type Call, describe, draw, oneLine, type Row } from "./lib/grouped.ts";
+import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
 const STATE_FILE = join(getAgentDir(), "grouped.json");
 const STANDALONE = new Set(["todo", "ask_user", "figure", "codemode"]);
@@ -40,7 +41,7 @@ const MARKS = /^(?:\x1b\]133;[A-Z][^\x07]*\x07)*/;
 const publishes = (name: string, args: any) => name === "artifact" && args?.action === "publish";
 
 /** What the transcript holds, in order: tool calls, thoughts, and the things that end a group. */
-type Item = { id: string; tool?: string; thought?: string } | "break";
+type Item = { id: string; tool?: string; thought?: string; ms?: () => number | undefined } | "break";
 
 /** What is known about one tool call's row. */
 interface Entry {
@@ -73,19 +74,19 @@ const hasText = (content: Content[]) => content.some((part) => part.type === "te
 const hasTools = (content: Content[]) => content.some((part) => part.type === "toolCall");
 
 /** One assistant reply as items. Its thoughts join the tree only when the reply says nothing itself. */
-function scan(content: unknown): Item[] {
+function scan(content: unknown, timestamp?: unknown): Item[] {
 	if (!Array.isArray(content)) return [];
 	const parts = content as Content[];
 	const quiet = hasTools(parts) && !hasText(parts);
 	const first = parts.find((part) => part.type === "toolCall")?.id ?? "";
 	const items: Item[] = [];
 	let thoughts = 0;
-	for (const part of parts) {
+	for (const [index, part] of parts.entries()) {
 		if (part.type === "text" && part.text?.trim()) items.push("break");
 		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
 		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
 		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
-		else if (part.type === "thinking" && quiet && part.thinking?.trim()) items.push({ id: `thought:${first}:${thoughts++}`, thought: part.thinking.trim() });
+		else if (part.type === "thinking" && quiet && part.thinking?.trim()) items.push({ id: `thought:${first}:${thoughts++}`, thought: part.thinking.trim(), ms: () => thoughtMs(timestamp, index, index) });
 	}
 	return items;
 }
@@ -185,7 +186,7 @@ export default function (pi: ExtensionAPI) {
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type === "message") {
 				const { message } = entry;
-				if (message.role === "assistant") committed.push(...scan(message.content));
+				if (message.role === "assistant") committed.push(...scan(message.content, message.timestamp));
 				else if (message.role !== "toolResult") committed.push("break");
 			} else if (entry.type === "custom_message" || entry.type === "compaction" || entry.type === "branch_summary") {
 				committed.push("break");
@@ -261,7 +262,7 @@ export default function (pi: ExtensionAPI) {
 				if (item.thought !== undefined) {
 					if (!thoughtsInTree) continue;
 					const open = openThoughts.has(item.id);
-					calls.push({ id: item.id, kind: "thinking", values: [], done: true, failed: false, elapsedMs: 0, open, body: open ? wrapTextWithAnsi(this.theme.fg("thinkingText", item.thought), Math.max(10, width - 2)) : [] });
+					calls.push({ id: item.id, kind: "thinking", values: [], done: true, failed: false, elapsedMs: item.ms?.() ?? -1, open, body: open ? wrapTextWithAnsi(this.theme.fg("thinkingText", item.thought), Math.max(10, width - 2)) : [] });
 					continue;
 				}
 				const entry = entries.get(item.id);
@@ -360,7 +361,9 @@ export default function (pi: ExtensionAPI) {
 			// The agent's words sit one column further in, under the text of the tree's lines.
 			return render.call(this, width - 1).map((line: string) => {
 				const marks = MARKS.exec(line)![0];
-				return line.length > marks.length ? `${marks} ${line.slice(marks.length)}` : line;
+				const rest = line.slice(marks.length);
+				// A thought line starts at the edge, like the tree's bullets.
+				return !rest || rest.startsWith(THOUGHT_MARK) ? line : `${marks} ${rest}`;
 			});
 		};
 	}
@@ -376,13 +379,13 @@ export default function (pi: ExtensionAPI) {
 	pi.on("message_update", (event) => {
 		if (event.message.role !== "assistant") return;
 		const before = streaming.length;
-		streaming = scan(event.message.content);
+		streaming = scan(event.message.content, event.message.timestamp);
 		if (streaming.length !== before) changed();
 	});
 	pi.on("message_end", (event) => {
 		const { message } = event;
 		if (message.role === "toolResult") return;
-		committed.push(...(message.role === "assistant" ? scan(message.content) : ["break" as const]));
+		committed.push(...(message.role === "assistant" ? scan(message.content, message.timestamp) : ["break" as const]));
 		streaming = [];
 		changed();
 	});

@@ -22,7 +22,6 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { highlightCommand } from "./bash-highlight.ts";
 
 const JUDGE = { provider: "openai", model: "gpt-6-luna", timeoutMs: 8000 };
 const STATE_FILE = join(getAgentDir(), "guard.json");
@@ -219,7 +218,7 @@ export default function (pi: ExtensionAPI) {
 			const command = input.command;
 			if (isSecret(command)) return { block: true, reason: "Blocked: the command touches secrets (.env, ~/.ssh, ~/.aws or ~/.gnupg)." };
 			if (isSafeBash(command)) return undefined;
-			return decide(ctx, command, "Run this command?", highlightCommand(command));
+			return decide(ctx, command, "Run this command?", command.split("\n"));
 		}
 
 		if (typeof input.path === "string") {
