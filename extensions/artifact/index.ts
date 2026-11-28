@@ -42,6 +42,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { BUILTIN, findKind, kindFiles, kindGuide } from "./kinds.ts";
 import { isSecret, openSource } from "./source.ts";
+import { palette, savePalette } from "./theme.ts";
 import { errorName, type InboxLine, KINDS, type Kind, type LiveSource, type Meta, serverUrl, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
 import { content as validateContent, documentTabs } from "./validate.ts";
 
@@ -416,7 +417,18 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
+	// The pages take pi's colours: the theme in use is saved for the server, again whenever it changes.
+	const shareTheme = (ctx: ExtensionContext) => {
+		if (ctx.mode !== "tui") return;
+		try {
+			savePalette(getAgentDir(), palette(ctx.ui.theme));
+		} catch {
+			// The pages keep the colours they had.
+		}
+	};
+	pi.on("turn_start", (_event, ctx) => shareTheme(ctx));
 	pi.on("session_start", (_event, ctx) => {
+		shareTheme(ctx);
 		session = ctx.sessionManager.getSessionId();
 		sizes.clear();
 		pending = [];

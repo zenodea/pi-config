@@ -31,6 +31,7 @@ import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { asset, BUILTIN, type KindFile, kindFiles } from "./kinds.ts";
 import { type Anchor, errorName, type Meta, readRegularAbsolute, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
+import { themeCss } from "./theme.ts";
 import { editedFile } from "./validate.ts";
 
 const BODY_LIMIT = 1024 * 1024;
@@ -298,6 +299,9 @@ async function main(): Promise<void> {
 			response.writeHead(status, headers(contentType));
 			response.end(body);
 		};
+		// pi's own stylesheets (the workspace, the kinds) end with pi's colours, so the pages follow its theme.
+		// A published artifact's own files are sent as they are.
+		const themed = (css: string | Buffer) => Buffer.concat([Buffer.from(css), Buffer.from(themeCss(agentDir))]);
 		const sendJson = (data: unknown) => respond(200, JSON_TYPE, JSON.stringify(data));
 		const noContent = () => respond(204, "application/json", "");
 		const only = (...methods: string[]) => {
@@ -360,7 +364,7 @@ async function main(): Promise<void> {
 		}
 		if (rawPath === "/_shell.js" || rawPath === "/_shell.css") {
 			only("GET");
-			return rawPath === "/_shell.js" ? respond(200, "text/javascript; charset=utf-8", shell) : respond(200, "text/css; charset=utf-8", shellCss);
+			return rawPath === "/_shell.js" ? respond(200, "text/javascript; charset=utf-8", shell) : respond(200, "text/css; charset=utf-8", themed(shellCss));
 		}
 		if (rawPath === "/") {
 			only("GET");
@@ -373,7 +377,7 @@ async function main(): Promise<void> {
 			const slash = path.indexOf("/");
 			if (slash === -1) fail("FileNotFound");
 			const file = kindFile(path.slice(0, slash), path.slice(slash + 1)) ?? fail("FileNotFound");
-			return respond(200, file.contentType, file.bytes);
+			return respond(200, file.contentType, file.contentType.startsWith("text/css") ? themed(file.bytes) : file.bytes);
 		}
 		if (!rawPath.startsWith("/a/")) fail("FileNotFound");
 		const rest = rawPath.slice(3);
@@ -573,7 +577,7 @@ async function main(): Promise<void> {
 						`<li data-id="${entry.id}" data-pinned="${entry.pinned}"><a href="/a/${entry.id}/?t=${token}"><span class="kind">${entry.kind}</span><span class="title">${escape(entry.title)}</span><span class="meta">${entry.pinned ? '<span class="pin" aria-label="Pinned">Pinned · </span>' : ""}<time>${entry.updatedAt}</time></span></a><details><summary aria-label="Artifact actions" title="Artifact actions">⋯</summary><div class="menu"></div></details></li>`,
 				)
 				.join("");
-			return gallery.slice(0, icon) + FAVICON + gallery.slice(icon + "<!--favicon-->".length, items) + cards + gallery.slice(items + "<!--items-->".length);
+			return (gallery.slice(0, icon) + FAVICON + gallery.slice(icon + "<!--favicon-->".length, items) + cards + gallery.slice(items + "<!--items-->".length)).replace("</style></head>", `${themeCss(agentDir)}</style></head>`);
 		}
 
 		/** Keep a stream of events open; `tick` runs four times a second until it throws or the page leaves. */

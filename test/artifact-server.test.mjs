@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Store, validateId } from "../extensions/artifact/store.ts";
+import { palette, savePalette } from "../extensions/artifact/theme.ts";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -227,6 +228,12 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 			assert.ok(shell.includes(readFileSync(new URL(`../extensions/artifact/assets/kinds/shared/${name}`, import.meta.url), "utf8")), name);
 		}
 		assert.match((await c.ask(200, "GET", "/_shell.css")).headers["content-type"], /^text\/css/);
+		// The built-in stylesheets take pi's colours once a theme is saved; a published file never does.
+		assert.doesNotMatch((await c.ask(200, "GET", "/_shell.css")).text, /--paper:#2f312c/);
+		savePalette(f.dir, { bg: "#252623", surface: "#2f312c", alt: "#383b35", border: "#5b5e5a", muted: "#918d80", text: "#f1e9d2", accent: "#8fb573", danger: "#e75a7c" });
+		assert.match((await c.ask(200, "GET", "/_shell.css")).text, /:root,:host,\.kind-canvas\{.*--paper:#2f312c;.*--accent:#8fb573;.*\}\n$/);
+		assert.match((await c.ask(200, "GET", "/_kinds/document/style.css")).text, /--bg:#252623;/);
+		assert.match((await c.ask(200, "GET", "/")).text, /--card:#2f312c;[^<]*<\/style><\/head>/);
 		const gallery = (await c.ask(200, "GET", "/")).text;
 		assert.ok(gallery.includes(tokenized));
 		assert.ok(gallery.indexOf("A &lt;Pinned&gt; page") < gallery.indexOf("Other page"));
@@ -474,4 +481,13 @@ test("artifact server: rename, pin, duplicate, delete, and images added in the p
 	} finally {
 		await f.done();
 	}
+});
+
+test("artifact theme: a pi theme becomes a palette, from true colours or the 256-colour table", () => {
+	const fg = { border: "\x1b[38;2;91;94;90m", dim: "\x1b[38;5;244m", text: "\x1b[38;2;241;233;210m", accent: "\x1b[38;2;143;181;115m", error: "\x1b[38;5;196m" };
+	const bg = { toolPendingBg: "\x1b[48;2;47;49;44m", userMessageBg: "\x1b[48;2;56;59;53m" };
+	const theme = { getFgAnsi: (color) => fg[color] ?? "", getBgAnsi: (color) => bg[color] ?? "" };
+	assert.deepEqual(palette(theme), { bg: "#2f312c", surface: "#2f312c", alt: "#383b35", border: "#5b5e5a", muted: "#808080", text: "#f1e9d2", accent: "#8fb573", danger: "#ff0000" });
+	// A theme that leaves colours to the terminal gives no palette: the pages keep their own.
+	assert.equal(palette({ getFgAnsi: () => "\x1b[39m", getBgAnsi: () => "\x1b[49m" }), undefined);
 });
