@@ -47,6 +47,8 @@ How pi looks:
 | `modal-editor.ts` | Vim keys in the prompt, and a reading cursor for the transcript. |
 | `footer.ts`, `working.ts` | A one-line footer; the working line shows time, tokens and cost. |
 | `grouped.ts` | Consecutive tool calls as one tree: a summary line, one line per call, click a line to open it. `/grouped` |
+| `welcome.ts` | The picture an empty session opens with: a turning pizza behind the name and version. |
+| `hints.ts` | Dialogs and pickers without their rows of key hints; the slash list as "/name  what it does". |
 | `preview.ts`, `thinking.ts` | Short tool output and folded thinking; ctrl+o opens them. |
 | `bash-highlight.ts`, `diff-highlight.ts`, `script.ts`, `user-message.ts`, `pinned-prompt.ts` | Colour and layout of the transcript. |
 | `fidget.ts` | Letter rain, ember and Tetris while waiting. `/fidget`, `/tetris` |
