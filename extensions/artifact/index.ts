@@ -43,6 +43,7 @@ import { type Static, Type } from "typebox";
 import { BUILTIN, findKind, kindFiles, kindGuide } from "./kinds.ts";
 import { isSecret, openSource } from "./source.ts";
 import { palette, savePalette } from "./theme.ts";
+import { shortcut } from "../lib/shortcuts.ts";
 import { errorName, type InboxLine, KINDS, type Kind, type LiveSource, type Meta, serverUrl, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
 import { content as validateContent, documentTabs } from "./validate.ts";
 
@@ -678,6 +679,25 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// ── /artifacts ──────────────────────────────────────────────────────────
+
+	// One key for the page I most likely want: this project's most recently changed artifact.
+	const latestKey = shortcut("artifact", "alt+o");
+	if (latestKey) {
+		pi.registerShortcut(latestKey, {
+			description: "Open this project's latest artifact in the browser",
+			handler: async (ctx) => {
+				const latest = store.list().filter((meta) => meta.cwd === ctx.cwd).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+				if (!latest) return ctx.ui.notify("This project has no artifacts.", "info");
+				try {
+					const url = serverUrl(await store.ensureServer(), latest.id);
+					await openBrowser(url);
+					ctx.ui.notify(`Opened ${latest.title} · ${url}`, "info");
+				} catch (error) {
+					ctx.ui.notify(`Could not open ${latest.title}: ${errorName(error)}`, "error");
+				}
+			},
+		});
+	}
 
 	pi.registerCommand("artifacts", {
 		description: "The artifacts, pinned first: open one in the browser, pin or unpin it, delete it. /artifacts gallery opens them all; /artifacts stop ends the server",

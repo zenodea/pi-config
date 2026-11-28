@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, type Focusable, fuzzyFilter, Input, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { liveTheme } from "./lib/live.ts";
+import { shortcut } from "./lib/shortcuts.ts";
 
 const FILE = join(getAgentDir(), "vocab.json");
-const SHORTCUT = "alt+w";
+const SHORTCUT = shortcut("vocab", "alt+w");
 const WIDTH = 48;
 const LIST_ROWS = 6;
 const MEANING_ROWS = 4;
@@ -250,7 +251,7 @@ class Dictionary implements Component, Focusable {
 	}
 
 	handleInput(data: string): void {
-		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || matchesKey(data, SHORTCUT)) {
+		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || (SHORTCUT !== undefined && matchesKey(data, SHORTCUT))) {
 			this.close();
 			return;
 		}
@@ -343,9 +344,9 @@ export default function (pi: ExtensionAPI) {
 		openAt = (term) => void show(ctx, term);
 	});
 
-	pi.registerShortcut(SHORTCUT, { description: "Open or close the vocab dictionary", handler: async (ctx) => show(ctx) });
+	if (SHORTCUT) pi.registerShortcut(SHORTCUT, { description: "Open or close the vocab dictionary", handler: async (ctx) => show(ctx) });
 	pi.registerCommand("vocab", {
-		description: "Open the vocab dictionary (alt+w)",
+		description: "Open the vocab dictionary",
 		handler: async (_args, ctx) => show(ctx),
 	});
 

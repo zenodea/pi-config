@@ -55,6 +55,19 @@ How pi looks:
 
 `extensions/lib/` holds what several of them share.
 
+## Keys
+
+- `keybindings.json`: pi's own keys (moving in lists with ctrl+j/k, folding the session tree).
+- `shortcuts.json`: the keys of my extensions. An empty value means no key.
+
+| Name | Default | What it does |
+|---|---|---|
+| `fidget` | alt+r | Open and close the toys. |
+| `tetris` | none | Open the toys on Tetris. |
+| `vocab` | alt+w | Open and close the dictionary. |
+| `todo` | alt+t | Open and close the todo panel. |
+| `artifact` | alt+o | Open this project's latest artifact in the browser. |
+
 ## Settings this config reads
 
 In pi's `settings.json`:

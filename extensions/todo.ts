@@ -20,6 +20,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Container, matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { shortcut } from "./lib/shortcuts.ts";
 
 type Status = "pending" | "in_progress" | "completed";
 
@@ -39,7 +40,7 @@ interface TodoDetails {
 
 const PANEL = "todo-panel";
 const PANEL_ROWS = 8;
-const TOGGLE = "alt+t";
+const TOGGLE = shortcut("todo", "alt+t");
 
 const TodoParams = Type.Object({
 	action: StringEnum(["create", "update", "delete", "list", "clear"] as const),
@@ -120,7 +121,7 @@ export default function (pi: ExtensionAPI) {
 		showPanel(ctx);
 	}
 
-	pi.registerShortcut(TOGGLE, { description: "Open or close the todo panel", handler: async (ctx) => toggle(ctx) });
+	if (TOGGLE) pi.registerShortcut(TOGGLE, { description: "Open or close the todo panel", handler: async (ctx) => toggle(ctx) });
 
 	function reconstruct(ctx: ExtensionContext) {
 		tasks = [];

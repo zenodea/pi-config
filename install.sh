@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Point pi's agent folder at this repo: every extension, the rules, the theme,
-# keybindings.json and models.json become links into here, so an edit here is
+# keybindings.json, shortcuts.json and models.json become links into here, so an edit here is
 # live after /reload in pi. Safe to run again.
 #
 #   ./install.sh               # into ~/.pi/agent (or $PI_CODING_AGENT_DIR)
@@ -46,6 +46,7 @@ mkdir -p "$agent/extensions" "$agent/themes"
 link "$repo/rules" "$agent/rules"
 link "$repo/keybindings.json" "$agent/keybindings.json"
 link "$repo/models.json" "$agent/models.json"
+link "$repo/shortcuts.json" "$agent/shortcuts.json"
 for item in "$repo"/extensions/*; do
   link "$item" "$agent/extensions/$(basename "$item")"
 done

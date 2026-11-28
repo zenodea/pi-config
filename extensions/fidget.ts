@@ -18,8 +18,10 @@ import { join } from "node:path";
 import { type ExtensionAPI, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { decodeKittyPrintable, isKeyRelease, isKeyRepeat, matchesKey, parseKey } from "@earendil-works/pi-tui";
 import { type Bests, type Handling, type KeyEvent, Tetris } from "./lib/tetris.ts";
+import { shortcut } from "./lib/shortcuts.ts";
 
-const SHORTCUT = "alt+r";
+const SHORTCUT = shortcut("fidget", "alt+r");
+const TETRIS_SHORTCUT = shortcut("tetris");
 const COLS = 15; // rain's letter columns, one every other cell
 const ROWS = 9;
 const INNER = COLS * 2 + 1;
@@ -479,7 +481,7 @@ class Fidget {
 			return;
 		}
 		const fresh = !isKeyRepeat(data);
-		if (fresh && (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || matchesKey(data, SHORTCUT))) {
+		if (fresh && (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || (SHORTCUT !== undefined && matchesKey(data, SHORTCUT)))) {
 			this.quit();
 			return;
 		}
@@ -531,7 +533,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("fidget", {
-		description: "Fidget toys: letter rain, ember and Tetris (alt+r)",
+		description: "Fidget toys: letter rain, ember and Tetris",
 		handler: async (_args, ctx) => play(ctx),
 	});
 	pi.registerCommand("tetris", {
@@ -543,8 +545,16 @@ export default function (pi: ExtensionAPI) {
 			await play(ctx);
 		},
 	});
-	pi.registerShortcut(SHORTCUT, {
-		description: "Fidget toys: letter rain, ember and Tetris",
-		handler: play,
-	});
+	if (SHORTCUT) pi.registerShortcut(SHORTCUT, { description: "Fidget toys: letter rain, ember and Tetris", handler: play });
+	if (TETRIS_SHORTCUT) {
+		pi.registerShortcut(TETRIS_SHORTCUT, {
+			description: "Play Tetris in the fidget overlay",
+			handler: async (ctx) => {
+				if (open || ctx.mode !== "tui") return;
+				mode = "tetris";
+				writeState({ mode });
+				await play(ctx);
+			},
+		});
+	}
 }
