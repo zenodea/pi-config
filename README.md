@@ -38,6 +38,7 @@ How pi behaves:
 | `guard.ts` | Permissions: secrets are denied, risky calls go to a judge model and then to me. `/yolo` |
 | `adhd.ts` | Reply rules from `rules/adhd.md`: result first, one next step. `/adhd` |
 | `vocab.ts` | Collects the jargon a reply defines into a dictionary. `/vocab` |
+| `option.ts` | On a Mac whose terminal sends Option+r as "®": turns that back into alt+r, for the keys a shortcut uses. |
 | `rex.ts` | Tells pi which Rex terminal pane it runs in. |
 
 How pi looks:
