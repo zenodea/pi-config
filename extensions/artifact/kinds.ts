@@ -24,6 +24,8 @@ export interface BuiltinKind {
 	/** What the person sees, in the words the agent is told. */
 	description: string;
 	contentFile: string;
+	/** Not one the agent publishes with the artifact tool: it has an extension of its own. */
+	own?: boolean;
 }
 
 export const BUILTIN: BuiltinKind[] = [
@@ -33,6 +35,7 @@ export const BUILTIN: BuiltinKind[] = [
 	{ name: "diagram", title: "Diagram", description: "A layered graph with groups, labeled connections, zoom, and editable labels.", contentFile: "content.json" },
 	{ name: "canvas", title: "Canvas", description: "Side-by-side design boards with editable text, annotations, and layout.", contentFile: "content.json" },
 	{ name: "whiteboard", title: "Whiteboard", description: "An infinite board of editable shapes, notes, drawings, and attached connectors.", contentFile: "content.json" },
+	{ name: "graph", title: "Graph", description: "A bare board of boxes and arrows the user draws; changed with the graph tool (graph.ts).", contentFile: "content.json", own: true },
 ];
 
 export function findKind(name: string): BuiltinKind | undefined {
@@ -68,10 +71,12 @@ export function kindFiles(name: string): KindFile[] | undefined {
 	const cached = cache.get(name);
 	if (cached) return cached;
 	const fixed = `/_kinds/${name}/`;
-	// The canvas and the diagram draw their own page; the others share the kind editor.
-	const structured = name !== "canvas" && name !== "diagram";
-	const styled = structured || name === "canvas";
-	let index = replaceCount(asset("kinds", name, "index.html").toString("utf8"), "../shared/", fixed, structured ? 3 : 2);
+	// The canvas, the diagram and the graph draw their own page; the others share the kind editor.
+	// The graph is a bare board: it takes nothing from the shared files.
+	const bare = name === "graph";
+	const structured = name !== "canvas" && name !== "diagram" && !bare;
+	const styled = structured || name === "canvas" || bare;
+	let index = replaceCount(asset("kinds", name, "index.html").toString("utf8"), "../shared/", fixed, bare ? 0 : structured ? 3 : 2);
 	index = replaceCount(index, "./page.js", `${fixed}page.js`, 1);
 	if (styled) index = replaceCount(index, "./page.css", `${fixed}page.css`, 1);
 	const files: KindFile[] = [

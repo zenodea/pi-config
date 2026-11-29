@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Graph · Pi artifacts</title>
+  <link rel="stylesheet" href="./page.css">
+  <script defer src="./page.js"></script>
+</head>
+<body class="kind-graph">
+  <svg id="board" tabindex="0" role="application" aria-label="Graph board"></svg>
+  <header id="bar" aria-label="Artifact controls">
+    <a class="brand" href="/" aria-label="All artifacts" title="All artifacts"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12a9 9 0 0 1 18 0Z"/></svg></a>
+    <span id="title"></span>
+  </header>
+  <p id="hint" hidden>Double-click to add a box. Drag from a dot on a box to connect it. Press Enter twice to ask pi to check.</p>
+  <div id="talk">
+    <p id="reply" hidden></p>
+    <input id="ask" type="text" autocomplete="off" spellcheck="false" placeholder="Ask pi, or press Enter to check" aria-label="Ask pi">
+  </div>
+  <noscript>This board needs JavaScript.</noscript>
+</body>
+</html>

@@ -1,0 +1,66 @@
+/* The graph board: nothing but the drawing and one line to talk to pi. The server adds pi's
+   colours after this file, under the same names. */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f4ef; --paper: #fffefa; --ink: #202722; --quiet: #526057; --border: #d5dcd4; --accent: #145f51; --danger: #922d2d; --wash: #e6f0eb;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #171a18; --paper: #202522; --ink: #e8ece8; --quiet: #9aa69e; --border: #3a423d; --accent: #7fc8b4; --danger: #e58a8a; --wash: #26302b; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 15px/1.4 ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
+#board { position: fixed; inset: 0; width: 100vw; height: 100vh; outline: none; cursor: default; user-select: none; touch-action: none; }
+#board.panning { cursor: grabbing; }
+#board text { fill: var(--ink); font: inherit; pointer-events: none; }
+
+.node .pad { fill: transparent; }
+.node .box { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; }
+.node .port { fill: var(--bg); stroke: var(--accent); stroke-width: 1.5; opacity: 0; cursor: crosshair; transition: opacity .12s; }
+.node:hover .port, .node.selected .port { opacity: 1; }
+.node .box, .node .label { cursor: grab; }
+.edge .line, .link { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.edge .hit { fill: none; stroke: transparent; stroke-width: 16; cursor: pointer; }
+.edge .label, .note, .tip { paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+#board .note, #board .tip { font-size: 12px; fill: var(--quiet); }
+.link { stroke: var(--accent); stroke-dasharray: 4 4; pointer-events: none; }
+
+/* Pi's colour is on what pi made, part by part: the outline of a box or the line of an arrow
+   it drew, and the words it wrote, also inside something of mine. A suggestion is dashed
+   until I keep it; a mark is red. */
+.by-pi .box, .by-pi .line { stroke: var(--accent); }
+#board .pi-text { fill: var(--accent); }
+.state-new .box, .state-new .line { stroke-dasharray: 6 5; }
+.state-wrong .box, .state-wrong .line { stroke: var(--danger); stroke-width: 2; }
+#board .state-wrong .label, #board .state-wrong .note { fill: var(--danger); }
+.selected .box, .selected .line { stroke-width: 3; }
+/* Words with no outline: only a faint frame while selected, so there is something to hold. */
+.shape-text .box { fill: transparent; stroke: none; }
+.shape-text.selected .box { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
+
+/* A selected box: its shapes above it, and the corner it is resized by. */
+.pick { cursor: pointer; }
+.pick-pad { fill: transparent; }
+.pick:hover .pick-pad, .pick.on .pick-pad { fill: var(--wash); }
+.pick-shape { fill: none; stroke: var(--quiet); stroke-width: 1.5; }
+#board .pick text { fill: var(--quiet); font-size: 13px; }
+.pick.on .pick-shape { stroke: var(--accent); }
+#board .pick.on text { fill: var(--accent); }
+.grip { fill: var(--bg); stroke: var(--accent); stroke-width: 1.5; cursor: nwse-resize; }
+
+/* The bar of every artifact page, cut down to what a board needs: the way back to the list
+   of artifacts, and the board's name. The same mark and measures as the workspace's bar. */
+#bar { position: fixed; inset: 0 0 auto; z-index: 3; display: flex; align-items: center; gap: 7px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--paper); }
+#bar .brand { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; color: var(--accent); text-decoration: none; }
+#bar .brand:hover { background: var(--wash); }
+#bar .brand svg { width: 24px; height: 24px; }
+#title { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#hint { position: fixed; inset: 40% 0 auto; margin: 0; padding: 0 2rem; text-align: center; color: var(--quiet); pointer-events: none; }
+#talk { position: fixed; left: 50%; bottom: 20px; width: min(640px, calc(100vw - 32px)); transform: translateX(-50%); display: grid; gap: 8px; }
+#ask { width: 100%; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; outline: none; }
+#ask:focus { border-color: var(--accent); }
+#ask::placeholder { color: var(--quiet); }
+#reply { margin: 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--paper); white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; cursor: pointer; }
+#reply[hidden] { display: none; }
+#reply.status { color: var(--quiet); border-left-color: var(--border); }
+.edit { position: fixed; z-index: 2; padding: 0 8px; border: 2px solid var(--accent); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; text-align: center; outline: none; }

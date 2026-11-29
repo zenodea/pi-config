@@ -5,7 +5,7 @@ import { basename, dirname } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { thoughtLabel } from "./thoughts.ts";
 
-export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "board" | "artifact" | "thinking";
+export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "board" | "artifact" | "thinking" | "said";
 export type Color = "accent" | "success" | "error" | "dim" | "text";
 /** The two things the drawing needs from a theme. */
 export interface Paint {
@@ -28,6 +28,7 @@ const VERB: Record<Kind, string> = {
 	board: "",
 	artifact: "",
 	thinking: "",
+	said: "",
 };
 
 function summary(kind: Kind, count: number): string {
@@ -320,7 +321,7 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 	let pending = false;
 	let failed = 0;
 	for (const call of calls) {
-		if (call.kind !== "thinking") {
+		if (call.kind !== "thinking" && call.kind !== "said") {
 			if (!counts.has(call.kind)) order.push(call.kind);
 			counts.set(call.kind, (counts.get(call.kind) ?? 0) + 1);
 		}
@@ -357,4 +358,126 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 		if (run.first.open) for (const line of run.first.body) rows.push({ text: pad + line, ids: run.ids });
 	}
 	return rows;
+}
+
+// --- What belongs to a group -------------------------------------------------------------
+// One group holds everything the agent does in a turn, in order: its tool calls, its thoughts,
+// and what it says between tool calls. The answer itself, and my messages, end the group.
+
+/** Tools that keep their own look and end a group. */
+export const STANDALONE = new Set(["todo", "ask_user", "figure", "codemode"]);
+
+/** A published artifact is in the tree's style but stands alone: one line with its address. */
+export const publishes = (name: string, args: any) => name === "artifact" && args?.action === "publish";
+
+export interface Part {
+	type: string;
+	text?: string;
+	thinking?: string;
+	id?: string;
+	name?: string;
+	arguments?: unknown;
+}
+
+export interface Reply {
+	content?: unknown;
+	timestamp?: unknown;
+	stopReason?: string;
+}
+
+/** What the transcript holds, in order: tool calls, thoughts, remarks, and the things that end a group. */
+export type Item = { id: string; tool?: string; thought?: string; said?: string; /** A thought's reply and place in it, for its timing. */ at?: unknown; index?: number; live?: boolean } | "break";
+
+/**
+ * A reply whose words are remarks, not the answer: it goes on to call tools, all of them lines
+ * of the tree. Such a reply draws nothing itself. A failed reply is drawn as pi draws it.
+ */
+export function folds(reply: Reply): boolean {
+	if (!Array.isArray(reply.content) || reply.stopReason === "error" || reply.stopReason === "aborted") return false;
+	const tools = (reply.content as Part[]).filter((part) => part.type === "toolCall");
+	return tools.length > 0 && tools.every((part) => !STANDALONE.has(part.name ?? "") && !publishes(part.name ?? "", part.arguments));
+}
+
+/** One assistant reply as items. `streaming`: its last thought is still being written. */
+export function scan(reply: Reply, streaming = false): Item[] {
+	if (!Array.isArray(reply.content)) return [];
+	const parts = reply.content as Part[];
+	const failed = reply.stopReason === "error" || reply.stopReason === "aborted";
+	const folded = folds(reply);
+	const items: Item[] = [];
+	for (const [index, part] of parts.entries()) {
+		if (part.type === "text" && part.text?.trim()) items.push(folded ? { id: `said:${reply.timestamp}:${index}`, said: part.text.trim() } : "break");
+		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
+		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
+		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
+		else if (part.type === "thinking" && !failed && part.thinking?.trim()) items.push({ id: `thought:${reply.timestamp}:${index}`, thought: part.thinking.trim(), at: reply.timestamp, index, live: streaming && index === parts.length - 1 });
+	}
+	return items;
+}
+
+export interface Groups {
+	/** id of every grouped tool call -> its group. */
+	byTool: Map<string, Item[]>;
+	/** The thoughts and remarks that are lines of some tree, so nothing else draws them. */
+	inTree: Set<string>;
+	/** The first tool call of the group whose last thought is still being written. */
+	liveHead?: string;
+}
+
+/** Cuts the items into groups. Without `thoughtsInTree` (thinking shown in full) a remark ends a group, as the answer does. */
+export function groupItems(items: readonly Item[], thoughtsInTree: boolean): Groups {
+	const groups: Groups = { byTool: new Map(), inTree: new Set() };
+	let current: Exclude<Item, "break">[] = [];
+	const close = () => {
+		const head = current.find((item) => item.tool);
+		if (head) {
+			for (const item of current) {
+				if (item.tool) groups.byTool.set(item.id, current);
+				else if (thoughtsInTree) groups.inTree.add(item.id);
+				if (item.live && thoughtsInTree) groups.liveHead = head.id;
+			}
+		}
+		current = [];
+	};
+	for (const item of items) {
+		if (item === "break" || (!thoughtsInTree && item.said !== undefined)) close();
+		else current.push(item);
+	}
+	close();
+	return groups;
+}
+
+/** The ids of a reply's thought rows as pi draws them: neighbouring thinking parts are one row. */
+export function thoughtRows(reply: Reply): string[][] {
+	const rows: string[][] = [];
+	let run: string[] | undefined;
+	for (const [index, part] of (Array.isArray(reply.content) ? (reply.content as Part[]) : []).entries()) {
+		if (part.type !== "thinking") {
+			run = undefined;
+			continue;
+		}
+		if (!part.thinking?.trim()) continue;
+		if (!run) rows.push((run = []));
+		run.push(`thought:${reply.timestamp}:${index}`);
+	}
+	return rows;
+}
+
+/**
+ * A reply's rows without the thought rows the tree already shows. `isThought` finds a thought
+ * row; `hide[n]` says whether the n-th one goes, along with the blank row that set it apart.
+ * Null when the rows do not match what was expected: the caller then leaves them alone.
+ */
+export function withoutThoughts(rows: readonly string[], isThought: (row: string) => boolean, isBlank: (row: string) => boolean, hide: readonly boolean[]): number[] | null {
+	const at = rows.flatMap((row, index) => (isThought(row) ? [index] : []));
+	if (at.length !== hide.length) return null;
+	const gone = new Set<number>();
+	for (const [n, index] of at.entries()) {
+		if (!hide[n]) continue;
+		gone.add(index);
+		if (index + 1 < rows.length && isBlank(rows[index + 1]!)) gone.add(index + 1);
+		else if (index > 0 && isBlank(rows[index - 1]!)) gone.add(index - 1);
+	}
+	const kept = rows.flatMap((_row, index) => (gone.has(index) ? [] : [index]));
+	return kept.every((index) => isBlank(rows[index]!)) ? [] : kept;
 }

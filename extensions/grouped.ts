@@ -8,15 +8,17 @@
  *   ├ Edited src/session.zig +58 / -18
  *   └ Exited 1 zig fmt, zig build test
  *
- * A group runs until the agent says something or I do. Neighbouring calls of
- * one kind share a line. A running call spins and says how long it has run.
- * Click a line to open that entry: the call and its output as pi would have
- * drawn them (a thought: its text). ctrl+o opens every entry.
+ * A turn is one group: everything the agent does between my message and its
+ * answer, in order. Its thoughts are lines of the tree, and so is what it says
+ * on the way to a tool call; pi's own rows for those are left out. Neighbouring
+ * calls of one kind share a line. A running call spins and says how long it has
+ * run. Click a line to open that entry: the call and its output as pi would
+ * have drawn them (a thought or a remark: its text). ctrl+o opens every entry.
  *
  * todo, ask_user, figure and codemode keep their own look and end a group. A
- * published artifact is a line of its own, with its address as a link. With thinking hidden, the thoughts between tools
- * become lines of the tree, and pi's own "Thinking..." rows for those replies
- * are left out.
+ * published artifact is a line of its own, with its address as a link. With
+ * every thought shown in full (ctrl+t), thoughts and remarks stay where pi
+ * draws them and a remark ends a group.
  *
  * /grouped turns it off and on (remembered in <agent dir>/grouped.json); the
  * calls already on screen keep the look they were drawn with.
@@ -27,21 +29,14 @@ import { join } from "node:path";
 import { AssistantMessageComponent, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { label as boardLabel } from "./board.ts";
-import { type Call, describe, draw, oneLine, type Row } from "./lib/grouped.ts";
+import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, withoutThoughts } from "./lib/grouped.ts";
 import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
 const STATE_FILE = join(getAgentDir(), "grouped.json");
-const STANDALONE = new Set(["todo", "ask_user", "figure", "codemode"]);
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ORIGINAL_RENDER = Symbol.for("pi-config.grouped.render");
 // The marks pi puts before a row so a terminal knows where a reply starts and ends.
 const MARKS = /^(?:\x1b\]133;[A-Z][^\x07]*\x07)*/;
-
-/** A published artifact is in the tree's style but stands alone: one line with its address. */
-const publishes = (name: string, args: any) => name === "artifact" && args?.action === "publish";
-
-/** What the transcript holds, in order: tool calls, thoughts, and the things that end a group. */
-type Item = { id: string; tool?: string; thought?: string; ms?: () => number | undefined } | "break";
 
 /** What is known about one tool call's row. */
 interface Entry {
@@ -59,36 +54,6 @@ interface Entry {
 	context?: any;
 	innerCall?: Component;
 	innerResult?: Component;
-}
-
-interface Content {
-	type: string;
-	text?: string;
-	thinking?: string;
-	id?: string;
-	name?: string;
-	arguments?: unknown;
-}
-
-const hasText = (content: Content[]) => content.some((part) => part.type === "text" && part.text?.trim());
-const hasTools = (content: Content[]) => content.some((part) => part.type === "toolCall");
-
-/** One assistant reply as items. Its thoughts join the tree only when the reply says nothing itself. */
-function scan(content: unknown, timestamp?: unknown): Item[] {
-	if (!Array.isArray(content)) return [];
-	const parts = content as Content[];
-	const quiet = hasTools(parts) && !hasText(parts);
-	const first = parts.find((part) => part.type === "toolCall")?.id ?? "";
-	const items: Item[] = [];
-	let thoughts = 0;
-	for (const [index, part] of parts.entries()) {
-		if (part.type === "text" && part.text?.trim()) items.push("break");
-		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
-		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
-		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
-		else if (part.type === "thinking" && quiet && part.thinking?.trim()) items.push({ id: `thought:${first}:${thoughts++}`, thought: part.thinking.trim(), ms: () => thoughtMs(timestamp, index, index) });
-	}
-	return items;
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -153,8 +118,8 @@ export default function (pi: ExtensionAPI) {
 	let streaming: Item[] = [];
 	/** Thoughts are lines of the tree while pi hides thinking blocks. */
 	let thoughtsInTree = false;
-	/** id of every grouped tool call -> its group, rebuilt when the items change. */
-	let groups: Map<string, Item[]> | undefined;
+	/** Which items share a tree, rebuilt when the items change. */
+	let groups: Groups | undefined;
 	let frame = 0;
 	let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -163,21 +128,8 @@ export default function (pi: ExtensionAPI) {
 		for (const entry of entries.values()) entry.context?.invalidate?.();
 	};
 
-	const groupOf = (id: string): Item[] | undefined => {
-		if (!groups) {
-			groups = new Map();
-			let current: Item[] = [];
-			for (const item of [...committed, ...streaming, "break" as const]) {
-				if (item !== "break") {
-					current.push(item);
-					continue;
-				}
-				for (const member of current) if (typeof member !== "string" && member.tool) groups.set(member.id, current);
-				current = [];
-			}
-		}
-		return groups.get(id);
-	};
+	const grouping = (): Groups => (groups ??= groupItems([...committed, ...streaming], thoughtsInTree));
+	const groupOf = (id: string): Item[] | undefined => grouping().byTool.get(id);
 
 	/** The transcript as it is stored: after a resume, a fork, or a jump in the tree. */
 	const rebuild = (ctx: ExtensionContext) => {
@@ -186,7 +138,7 @@ export default function (pi: ExtensionAPI) {
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type === "message") {
 				const { message } = entry;
-				if (message.role === "assistant") committed.push(...scan(message.content, message.timestamp));
+				if (message.role === "assistant") committed.push(...scan(message));
 				else if (message.role !== "toolResult") committed.push("break");
 			} else if (entry.type === "custom_message" || entry.type === "compaction" || entry.type === "branch_summary") {
 				committed.push("break");
@@ -195,13 +147,15 @@ export default function (pi: ExtensionAPI) {
 		changed();
 	};
 
-	// Running calls animate: the head row of their group is asked to draw again.
+	// Running calls animate, and so does a thought being written: the head row of their group is asked to draw again.
 	const animate = () => {
 		const running = [...entries.values()].some((entry) => entry.startedAt !== undefined && (!entry.result || entry.partial));
-		if (running && !timer) {
+		if ((running || grouping().liveHead) && !timer) {
 			timer = setInterval(() => {
 				frame++;
-				let any = false;
+				const thinking = grouping().liveHead;
+				if (thinking) entries.get(thinking)?.context?.invalidate?.();
+				let any = thinking !== undefined;
 				for (const entry of entries.values()) {
 					if (entry.result && !entry.partial) continue;
 					any = true;
@@ -262,7 +216,13 @@ export default function (pi: ExtensionAPI) {
 				if (item.thought !== undefined) {
 					if (!thoughtsInTree) continue;
 					const open = openThoughts.has(item.id);
-					calls.push({ id: item.id, kind: "thinking", values: [], done: true, failed: false, elapsedMs: item.ms?.() ?? -1, open, body: open ? wrapTextWithAnsi(this.theme.fg("thinkingText", item.thought), Math.max(10, width - 2)) : [] });
+					const ms = thoughtMs(item.at, item.index ?? 0, item.index ?? 0);
+					calls.push({ id: item.id, kind: "thinking", values: [], done: !item.live, failed: false, elapsedMs: ms ?? -1, open, body: open ? wrapTextWithAnsi(this.theme.fg("thinkingText", item.thought), Math.max(10, width - 2)) : [] });
+					continue;
+				}
+				if (item.said !== undefined) {
+					const open = openThoughts.has(item.id);
+					calls.push({ id: item.id, kind: "said", values: [oneLine(item.said)], done: true, failed: false, elapsedMs: 0, open, body: open ? wrapTextWithAnsi(this.theme.fg("text", item.said), Math.max(10, width - 2)) : [] });
 					continue;
 				}
 				const entry = entries.get(item.id);
@@ -340,31 +300,55 @@ export default function (pi: ExtensionAPI) {
 		};
 	});
 
-	// With thinking hidden, a reply that only calls tools draws nothing itself: its thoughts are in the tree.
+	// With thinking hidden, a reply on its way to a tool call draws nothing itself: its thoughts and
+	// remarks are in the tree. Any other reply loses only the thought rows the tree already shows.
 	const prototype = (AssistantMessageComponent as any)?.prototype;
 	if (typeof prototype?.render === "function") {
 		const render: (width: number) => readonly string[] = (prototype[ORIGINAL_RENDER] ??= prototype.render);
 		prototype.render = function (this: any, width: number): readonly string[] {
+			let hide: boolean[] = [];
 			try {
 				const message = this.lastMessage;
 				if (enabled && message && Array.isArray(message.content)) {
-					thoughtsInTree = this.hideThinkingBlock === true;
-					const failed = message.stopReason === "error" || message.stopReason === "aborted";
+					if (thoughtsInTree !== (this.hideThinkingBlock === true)) {
+						thoughtsInTree = !thoughtsInTree;
+						groups = undefined;
+					}
 					const opened = [...(this.thinkingVisibilityOverrides?.values?.() ?? [])].some((hidden) => hidden === false);
-					const allGrouped = (message.content as Content[]).every((part) => part.type !== "toolCall" || !STANDALONE.has(part.name ?? ""));
-					if (thoughtsInTree && !failed && !opened && allGrouped && hasTools(message.content) && !hasText(message.content)) return [];
+					if (thoughtsInTree && !opened) {
+						if (folds(message)) return [];
+						const { inTree } = grouping();
+						hide = thoughtRows(message).map((ids) => ids.every((id) => inTree.has(id)));
+					}
 				}
 			} catch {
 				// pi's internals changed: draw the reply as pi does.
+				hide = [];
 			}
 			if (!enabled || width < 4) return render.call(this, width);
 			// The agent's words sit one column further in, under the text of the tree's lines.
-			return render.call(this, width - 1).map((line: string) => {
+			const rows = render.call(this, width - 1).map((line: string) => {
 				const marks = MARKS.exec(line)![0];
-				const rest = line.slice(marks.length);
-				// A thought line starts at the edge, like the tree's bullets.
-				return !rest || rest.startsWith(THOUGHT_MARK) ? line : `${marks} ${rest}`;
+				return { marks, rest: line.slice(marks.length) };
 			});
+			const kept = hide.some(Boolean)
+				? withoutThoughts(
+						rows.map((row) => row.rest),
+						(rest) => rest.startsWith(THOUGHT_MARK),
+						(rest) => !rest.trim(),
+						hide,
+					)
+				: null;
+			const shown = kept ? kept.map((index) => ({ ...rows[index]! })) : rows;
+			if (kept?.length) {
+				// The marks of a row that went stay: the reply still starts and ends where it did.
+				const first = kept[0]!;
+				const last = kept.at(-1)!;
+				shown[0]!.marks = rows.slice(0, first).map((row) => row.marks).join("") + shown[0]!.marks;
+				shown.at(-1)!.marks = rows.slice(last + 1).map((row) => row.marks).join("") + shown.at(-1)!.marks;
+			}
+			// A thought line starts at the edge, like the tree's bullets.
+			return shown.map(({ marks, rest }) => (!rest || rest.startsWith(THOUGHT_MARK) ? marks + rest : `${marks} ${rest}`));
 		};
 	}
 
@@ -379,14 +363,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_compact", (_event, ctx) => rebuild(ctx));
 	pi.on("message_update", (event) => {
 		if (event.message.role !== "assistant") return;
-		const before = streaming.length;
-		streaming = scan(event.message.content, event.message.timestamp);
-		if (streaming.length !== before) changed();
+		const shape = (items: Item[]) => items.map((item) => (item === "break" ? "|" : `${item.id}${item.live ? "*" : ""}`)).join(" ");
+		const before = shape(streaming);
+		streaming = scan(event.message, true);
+		if (shape(streaming) !== before) changed();
+		animate();
 	});
 	pi.on("message_end", (event) => {
 		const { message } = event;
 		if (message.role === "toolResult") return;
-		committed.push(...(message.role === "assistant" ? scan(message.content, message.timestamp) : ["break" as const]));
+		committed.push(...(message.role === "assistant" ? scan(message) : ["break" as const]));
 		streaming = [];
 		changed();
 	});

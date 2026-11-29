@@ -43,6 +43,7 @@ import { type Static, Type } from "typebox";
 import { BUILTIN, findKind, kindFiles, kindGuide } from "./kinds.ts";
 import { isSecret, openSource } from "./source.ts";
 import { palette, savePalette } from "./theme.ts";
+import { boardMessage, parseGraph } from "../lib/graph.ts";
 import { shortcut } from "../lib/shortcuts.ts";
 import { errorName, type InboxLine, KINDS, type Kind, type LiveSource, type Meta, serverUrl, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
 import { content as validateContent, documentTabs } from "./validate.ts";
@@ -152,7 +153,7 @@ function quickstart(params: Params): Result {
 		text += `\n${recommended.title}\n${kindGuide(recommended.name)}`;
 	} else {
 		text += HTML_GUIDE;
-		for (const kind of BUILTIN) text += `- ${kind.name}: ${kind.description} (${kind.contentFile})\n`;
+		for (const kind of BUILTIN) if (!kind.own) text += `- ${kind.name}: ${kind.description} (${kind.contentFile})\n`;
 	}
 	return { text, details: { action: "quickstart", kind: selected } };
 }
@@ -292,6 +293,8 @@ interface MessageDetails {
 	id: string;
 	title: string;
 	type: string;
+	/** A graph board's message: what I typed. The drawing that goes with it is for the agent. */
+	typed?: string;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -335,7 +338,7 @@ export default function (pi: ExtensionAPI) {
 				if (message.role === "assistant") break;
 				if (message.role !== "user" && message.role !== "custom") continue;
 				const text = textOf(message.content).trim();
-				if (!text.startsWith('[artifact "')) continue;
+				if (!text.startsWith('[artifact "') && !text.startsWith('[graph "')) continue;
 				const at = pending.findIndex((target) => target.prompt === text);
 				if (at === -1) continue;
 				const [target] = pending.splice(at, 1);
@@ -408,11 +411,23 @@ export default function (pi: ExtensionAPI) {
 					if (ctx.mode === "tui") focus(ctx, meta.title);
 					continue;
 				}
+				// A graph board is saved at every stroke: only what I type on it reaches the agent,
+				// and that goes with the drawing as it is (lib/graph.ts).
+				if (meta.kind === "graph" && line.type === "edit") continue;
 				let prompt = inboxPrompt(meta.title, line);
+				let typed: string | undefined;
+				if (meta.kind === "graph" && line.type === "chat") {
+					try {
+						prompt = boardMessage(meta.title, line.text, parseGraph(store.readFile(meta.id, undefined, "content.json")));
+						typed = line.text.trim();
+					} catch {
+						// A board that cannot be read speaks as any page does.
+					}
+				}
 				// Two artifacts of one title: the id says which page spoke.
 				if (mine.some((other) => other.id !== meta.id && other.title === meta.title)) prompt += `\nArtifact ID: ${meta.id}`;
 				pending.push({ id: meta.id, prompt: prompt.trim() });
-				const details: MessageDetails = { id: meta.id, title: meta.title, type: line.type };
+				const details: MessageDetails = { id: meta.id, title: meta.title, type: line.type, ...(typed === undefined ? {} : { typed }) };
 				pi.sendMessage({ customType: MESSAGE, content: prompt, display: true, details }, { deliverAs: "followUp", triggerTurn: true });
 			}
 		}
@@ -452,6 +467,12 @@ export default function (pi: ExtensionAPI) {
 	// A page message in the transcript: whose page and what, then the first lines; ctrl+o shows it all.
 	pi.registerMessageRenderer<MessageDetails>(MESSAGE, (message, { expanded }, theme: Theme) => {
 		const details = message.details;
+		if (details?.typed !== undefined && !expanded) {
+			// From a graph board: what I typed there, in one or two lines. The drawing it carries is for the agent.
+			const check = details.typed.toLowerCase() === "check";
+			const head = `${theme.fg("accent", "◈")} ${theme.bold(`${check ? "check of" : "from"} ${details.title}`)}`;
+			return new Text(check ? head : `${head}\n${details.typed}`, 1, 0);
+		}
 		const body = (typeof message.content === "string" ? message.content : "").split("\n").slice(1);
 		const what = { message: "message from", comment: "comment on", action: "action in", chat: "chat from", edit: "edit of" }[details?.type ?? ""] ?? "from";
 		const head = `${theme.fg("accent", "◈")} ${theme.bold(`${what} artifact ${details?.title ?? ""}`)}`;
@@ -473,6 +494,7 @@ export default function (pi: ExtensionAPI) {
 		if (prev && previous !== prev.current) stale(prev, previous);
 		const kind: Kind = params.kind ?? prev?.kind ?? "html";
 		if (!KINDS.includes(kind)) refuse("Unknown artifact kind; use quickstart for the available kinds.");
+		if (findKind(kind)?.own) refuse("A graph board is the user's drawing: read and change it with the graph tool.");
 		if (prev && prev.kind !== kind) refuse("An existing artifact cannot change kind; publish a new artifact instead.");
 		const title = params.title ?? prev?.title ?? refuse("A new artifact needs a title.");
 		if (title.trim().length === 0 || /[\r\n]/.test(title)) refuse("Use a non-empty, single-line title.");

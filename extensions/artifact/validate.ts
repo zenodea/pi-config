@@ -180,6 +180,33 @@ function validate(kind: Kind, value: Json): void {
 	else if (kind === "diagram") diagram(value);
 	else if (kind === "canvas") canvas(value);
 	else if (kind === "whiteboard") whiteboard(value);
+	else if (kind === "graph") graph(value);
+}
+
+/** A graph board: boxes with a place, and arrows between two of them. */
+function graph(value: Json): void {
+	const ids = new Set<string>();
+	const named = (item: Json, p: string) => {
+		object(item, p);
+		const id = field(item, "id");
+		expect(typeof id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(id) && !ids.has(id), key(p, "id"), "a unique alphanumeric id (also - or _)");
+		ids.add(id as string);
+		for (const name of ["text", "note"]) if (field(item, name) !== undefined) text(field(item, name), key(p, name), "plain");
+	};
+	const boxes = new Set<string>();
+	array(field(value, "nodes"), "nodes").forEach((node, i) => {
+		const p = idx("nodes", i);
+		named(node, p);
+		boxes.add(field(node, "id") as string);
+		for (const name of ["x", "y"]) expect(Number.isFinite(field(node, name)), key(p, name), "a finite number");
+		for (const name of ["w", "h"]) if (field(node, name) !== undefined) expect(Number.isFinite(field(node, name)) && (field(node, name) as number) > 0, key(p, name), "a positive number");
+		if (field(node, "shape") !== undefined) choice(field(node, "shape"), key(p, "shape"), ["rect", "oval", "diamond", "cylinder", "text"]);
+	});
+	array(field(value, "edges"), "edges").forEach((edge, i) => {
+		const p = idx("edges", i);
+		named(edge, p);
+		for (const name of ["from", "to"]) expect(boxes.has(field(edge, name) as string), key(p, name), "the id of a box");
+	});
 }
 
 function slides(value: Json): void {

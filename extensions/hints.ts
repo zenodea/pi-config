@@ -34,8 +34,20 @@ import { liveTheme } from "./lib/live.ts";
 const ORIGINAL = Symbol.for("pi-config.hints.render");
 const TRIMMED = Symbol.for("pi-config.hints.trimmed");
 
-/** The thinking level, for the colour of the borders. */
-let level: () => string = () => "off";
+const LEVEL = Symbol.for("pi-config.hints.level");
+
+/**
+ * The thinking level, for the colour of the borders. Asked through globalThis: the dialogs are
+ * patched once, by the first copy of this file, and after a /reload that copy's `pi` is dead.
+ * Each new copy leaves its own way to ask here, and a border never brings pi down over a colour.
+ */
+function level(): string {
+	try {
+		return (globalThis as any)[LEVEL]?.() ?? "off";
+	} catch {
+		return "off";
+	}
+}
 
 /** The hint row is the last text of the dialog, with only a blank row and the border after it. */
 function trim(dialog: any): void {
@@ -101,7 +113,7 @@ function patchSlashRows(): void {
 }
 
 export default function (pi: ExtensionAPI) {
-	level = () => pi.getThinkingLevel();
+	(globalThis as any)[LEVEL] = () => pi.getThinkingLevel();
 	for (const picker of [ModelSelectorComponent, SettingsSelectorComponent, ThinkingSelectorComponent, SessionSelectorComponent, TreeSelectorComponent, ThemeSelectorComponent, OAuthSelectorComponent, ShowImagesSelectorComponent, UserMessageSelectorComponent]) {
 		patchPicker(picker);
 	}

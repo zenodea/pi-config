@@ -51,7 +51,7 @@ const PRIVATE_DIR = 0o700;
 const JSON_LIMIT = 16 * 1024 * 1024;
 const ASSET_LIMIT = 64 * 1024 * 1024;
 
-export const KINDS = ["html", "document", "slides", "dashboard", "diagram", "canvas", "whiteboard"] as const;
+export const KINDS = ["html", "document", "slides", "dashboard", "diagram", "canvas", "whiteboard", "graph"] as const;
 export type Kind = (typeof KINDS)[number];
 
 export interface Meta {

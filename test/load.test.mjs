@@ -7,7 +7,7 @@ test("every extension loads, and its commands are there", async () => {
 	try {
 		const { commands } = await pi.request({ type: "get_commands" });
 		const names = commands.filter((command) => command.source === "extension").map((command) => command.name);
-		for (const name of ["adhd", "agents", "artifacts", "boards", "browser", "fidget", "grouped", "todos", "vocab", "yolo"]) assert.ok(names.includes(name), `/${name} is missing; got ${names.join(", ")}`);
+		for (const name of ["adhd", "agents", "artifacts", "boards", "browser", "fidget", "graph", "grouped", "todos", "vocab", "yolo"]) assert.ok(names.includes(name), `/${name} is missing; got ${names.join(", ")}`);
 		const errors = pi.events.filter((event) => event.type === "extension_error");
 		assert.deepEqual(errors, []);
 	} finally {

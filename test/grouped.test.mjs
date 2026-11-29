@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commands, describe, draw } from "../extensions/lib/grouped.ts";
+import { commands, describe, draw, folds, groupItems, scan, thoughtRows, withoutThoughts } from "../extensions/lib/grouped.ts";
 
 const plain = { fg: (_color, text) => text, bold: (text) => text };
 const marked = { fg: (color, text) => `<${color}>${text}</>`, bold: (text) => `*${text}*` };
@@ -85,4 +85,65 @@ test("grouped: commands names the programs, not their arguments or quoted separa
 	assert.deepEqual(commands("FOO=1 env git -C x status | head -3 && echo 'a; b' 2>&1"), ["git", "head", "echo"]);
 	assert.deepEqual(commands("cd /tmp; npm run check"), ["cd", "npm run"]);
 	assert.deepEqual(commands(""), ["…"]);
+});
+
+// A turn as pi stores it: replies in order, my message between turns.
+const think = (thinking) => ({ type: "thinking", thinking });
+const say = (text) => ({ type: "text", text });
+const tool = (id, name = "read", args = {}) => ({ type: "toolCall", id, name, arguments: args });
+const reply = (timestamp, ...content) => ({ timestamp, content });
+const itemsOf = (...replies) => replies.flatMap((one) => (one === "me" ? ["break"] : scan(one)));
+const kinds = (group) => group.map((item) => (item.tool ? `tool ${item.id}` : item.thought !== undefined ? `thought ${item.thought}` : `said ${item.said}`));
+
+test("grouped: a turn is one group, with its thoughts and remarks in order", () => {
+	const turn = [
+		reply(1, tool("a")),
+		reply(2, think("which file"), say("I will check the installer first."), tool("b", "bash")),
+		reply(3, think("so that is why"), say("The installers fight over the links.")),
+	];
+	const groups = groupItems(itemsOf("me", ...turn, "me", reply(4, tool("c"))), true);
+	assert.deepEqual(kinds(groups.byTool.get("a")), ["tool a", "thought which file", "said I will check the installer first.", "tool b", "thought so that is why"]);
+	assert.equal(groups.byTool.get("b"), groups.byTool.get("a"));
+	// My message ends the group: the next turn has its own.
+	assert.deepEqual(kinds(groups.byTool.get("c")), ["tool c"]);
+	// The remark's reply draws nothing; the answer keeps its words and loses its thought row.
+	assert.deepEqual(turn.map(folds), [true, true, false]);
+	assert.deepEqual(thoughtRows(turn[2]).map((ids) => ids.every((id) => groups.inTree.has(id))), [true]);
+});
+
+test("grouped: what stays out of the tree", () => {
+	// A thought with no tool call around it has no tree to join: pi draws it.
+	const alone = reply(1, think("easy"), say("Four."));
+	assert.equal(groupItems(itemsOf("me", alone), true).inTree.size, 0);
+	// Words before a figure are part of the answer; the thought before them joins the tree above.
+	const shown = reply(2, think("a picture helps"), say("Here is the idea."), tool("f", "figure"));
+	const withFigure = groupItems(itemsOf("me", reply(1, tool("a")), shown), true);
+	assert.equal(folds(shown), false);
+	assert.deepEqual(kinds(withFigure.byTool.get("a")), ["tool a", "thought a picture helps"]);
+	assert.equal(withFigure.byTool.has("f"), false);
+	// A failed reply is drawn as pi draws it, and with thinking shown in full a remark ends the group.
+	assert.equal(folds({ ...reply(3, say("x"), tool("b")), stopReason: "error" }), false);
+	const open = groupItems(itemsOf("me", reply(1, tool("a")), reply(2, think("t"), say("next"), tool("b"))), false);
+	assert.notEqual(open.byTool.get("a"), open.byTool.get("b"));
+	assert.equal(open.inTree.size, 0);
+	// A thought still being written marks its group as live, so the tree keeps drawing.
+	const live = groupItems([...itemsOf("me", reply(1, tool("a"))), ...scan(reply(2, think("hm")), true)], true);
+	assert.equal(live.liveHead, "a");
+});
+
+test("grouped: a reply's rows without the thought rows the tree shows", () => {
+	const strip = (rows, hide) => withoutThoughts(rows, (row) => row.startsWith("T"), (row) => row === "", hide)?.map((index) => rows[index]);
+	assert.deepEqual(strip(["", "T1", "", "answer"], [true]), ["", "answer"]);
+	assert.deepEqual(strip(["", "T1"], [true]), []);
+	assert.deepEqual(strip(["", "answer", "", "T1"], [true]), ["", "answer"]);
+	assert.deepEqual(strip(["", "T1", "", "answer", "", "T2"], [false, true]), ["", "T1", "", "answer"]);
+	// Rows that do not match the reply are left alone.
+	assert.equal(strip(["", "answer"], [true]), undefined);
+});
+
+test("grouped: a remark and a thought being written are lines of the tree", () => {
+	const remark = { id: "s", kind: "said", values: ["I will check the installer first."], done: true, failed: false, elapsedMs: 0, open: false, body: [] };
+	const thinking = { id: "t", kind: "thinking", values: [], done: false, failed: false, elapsedMs: 2000, open: false, body: [] };
+	assert.equal(text([call("read", { path: "a.ts" }), remark, call("bash", { command: "ls" }), thinking]), "● Read a file, ran a command\n├ Read a.ts\n├ I will check the installer first.\n├ Ran ls\n└ ⠋ Thinking (2s)");
+	assert.equal(text([call("read", { path: "a.ts" }), { ...remark, open: true, body: ["I will check", "the installer first."] }]), "● Read a file ✓\n├ Read a.ts\n└ I will check the installer first.\n  I will check\n  the installer first.");
 });

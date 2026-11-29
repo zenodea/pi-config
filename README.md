@@ -28,6 +28,7 @@ Tools the agent gets:
 | `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
 | `web.ts` | `web_search` and `web_fetch`. |
 | `figure.ts` | Draws HTML as a picture in the transcript. |
+| `graph.ts` | A bare board in the browser where I draw how I think something works. pi answers YES or NO, marks what is wrong on the board and adds what is missing; the line at the bottom talks to the session. `/graph <topic>`, `/graph check` |
 | `todo.ts` | The agent's task list, in a panel above the prompt. `/todos` |
 | `ask.ts` | Lets the agent ask me a question with options. |
 
@@ -47,7 +48,7 @@ How pi looks:
 |---|---|
 | `modal-editor.ts` | Vim keys in the prompt, and a reading cursor for the transcript. |
 | `footer.ts`, `working.ts` | A one-line footer; the working line shows time, tokens and cost. |
-| `grouped.ts` | Consecutive tool calls as one tree: a summary line, one line per call, click a line to open it. `/grouped` |
+| `grouped.ts` | A turn as one tree: a summary line, then a line per tool call, thought and remark, in order. Click a line to open it. `/grouped` |
 | `welcome.ts` | The picture an empty session opens with: a turning pizza behind the name and version. |
 | `hints.ts` | Dialogs and pickers without their rows of key hints; the slash list as "/name  what it does". |
 | `preview.ts`, `thinking.ts` | Short tool output and folded thinking; ctrl+o opens them. |

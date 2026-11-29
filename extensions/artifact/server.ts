@@ -535,7 +535,8 @@ async function main(): Promise<void> {
 		only("GET");
 		const board = parameter(query, "b") === "1";
 		const inner = frame || parameter(query, "p") === "1";
-		return serveFile(path, { board, inner, workspace: navigation && !inner && !board, navigation: navigation && !inner });
+		// A graph board is its own bare page: no workspace around it.
+		return serveFile(path, { board, inner, workspace: navigation && !inner && !board && meta.kind !== "graph", navigation: navigation && !inner });
 
 		/** A file of the artifact, or the page that shows it. */
 		function serveFile(raw: string, as: { board: boolean; inner: boolean; workspace: boolean; navigation: boolean }): void {
