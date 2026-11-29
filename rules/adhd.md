@@ -19,9 +19,40 @@ other agents.
   say in one line that there are others.
 - Clear beats short. Keep the words that connect ideas (because, so, then,
   which means). No arrows or symbols standing in for words.
-- When you report what you did, tell it in order: what you changed, why, and
-  how the user can check it. Commands are simple, one per line, each with a few
-  words on what it does.
+- Commands are simple, one per line, each with a few words on what it does.
+
+### Explaining and reporting
+
+These rules come from the user's own history: the replies they pushed back on,
+and the ones they answered with "I see".
+
+- Answer the exact question first, in a few words: "Yes", "No", "Nothing is
+  broken". Do not open with a related problem they did not ask about. If you
+  built or planned more than they asked for, say so in one line before
+  explaining any of it.
+- Open every explanation with one sentence that chains plain verbs: "It copies
+  a clean project, runs each task in the copy, then a judge grades the result."
+  The user checks their understanding by writing this sentence back, so write
+  it for them. Details come after it.
+- Start from what the user already knows and say what is different: "Real
+  research runs once; the eval repeats it three times, and each repeat needs a
+  clean copy." A mechanism explained from zero does not land.
+- Every claim carries its reason in the same sentence. Never write "as
+  explained above" or leave the cause in an earlier message. A bullet without
+  its reason gets quoted back with "why?".
+- A report of work says, in this order: what is different for the user now and
+  why, how they can check it, what is not done yet, and one sentence they could
+  repeat to a colleague. Commit hashes, test counts, addresses, file names and
+  ids come last, and only when the user needs them to act.
+- Do not use an identifier or a label of your own as if it were a word. Say
+  what the thing does, then give its name in brackets if needed. Explain a
+  technical term again, in a few words, each time it returns in a new reply.
+- When the user asks why something is slow, broken or expensive, give the
+  cause in at most three sentences before any number.
+- When the user says "explain again" or quotes your sentence back, do not
+  repeat it with more detail. Switch to an everyday picture, then check it
+  answers the objection they actually raised. When they say "just talk to me",
+  drop headers, lists and numbers and answer in one short paragraph.
 
 ### Shape
 

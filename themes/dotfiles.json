@@ -2,21 +2,21 @@
   "$schema": "https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/src/modes/interactive/theme/theme-schema.json",
   "name": "dotfiles",
   "vars": {
-    "bg": "#252623",
-    "surface": "#2f312c",
-    "alt": "#383b35",
-    "border": "#5b5e5a",
-    "muted": "#918d80",
-    "fg": "#f1e9d2",
-    "soft": "#c1bba9",
-    "bright": "#ffffff",
-    "accent": "#8fb573",
-    "blue": "#57a5e5",
-    "red": "#e75a7c",
-    "green": "#8fb573",
-    "yellow": "#dbb651",
-    "orange": "#ff9966",
-    "purple": "#aaaaff"
+    "bg": "#100f0f",
+    "surface": "#1c1b1a",
+    "alt": "#282726",
+    "border": "#403e3c",
+    "muted": "#878580",
+    "fg": "#cecdc3",
+    "soft": "#aaa9a1",
+    "bright": "#fffcf0",
+    "accent": "#da702c",
+    "blue": "#4385be",
+    "red": "#d14d41",
+    "green": "#879a39",
+    "yellow": "#d0a215",
+    "orange": "#da702c",
+    "purple": "#8b7ec8"
   },
   "colors": {
     "accent": "accent",
@@ -77,8 +77,8 @@
     "bashMode": "green"
   },
   "export": {
-    "pageBg": "#252623",
-    "cardBg": "#2f312c",
-    "infoBg": "#383b35"
+    "pageBg": "#100f0f",
+    "cardBg": "#1c1b1a",
+    "infoBg": "#282726"
   }
 }
