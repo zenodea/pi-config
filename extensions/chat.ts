@@ -25,7 +25,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } fro
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, wait } from "./lib/chat-act.ts";
-import { acknowledge, Chat, type ChatEvent, chatFile, isFor, nameOf, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
+import { acknowledge, Chat, type ChatEvent, chatFile, EVERYONE, isFor, MAIN, nameOf, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen } from "./lib/chat-screen.ts";
 
 const MESSAGE = "chat";
@@ -201,6 +201,13 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerCommand("chat", {
 		description: "The project's chat: its channels, what agents say and the tasks they share. /chat text says something in #main (/chat #channel text elsewhere), and @name or @everyone in it decides who is told; without text: the chat as a screen",
+		// "/chat @par" offers the names a tag at the end of the message can become.
+		getArgumentCompletions: (prefix: string) => {
+			const tag = /(?:^|\s)@([a-z0-9_-]*)$/i.exec(prefix)?.[1]?.toLowerCase();
+			if (tag === undefined) return null;
+			const names = [EVERYONE, ...chat.members(MAIN), ...chat.channels.keys()].filter((name, i, all) => name.startsWith(tag) && all.indexOf(name) === i);
+			return names.length ? names.map((name) => ({ value: `${prefix.slice(0, prefix.lastIndexOf("@"))}@${name} `, label: `@${name}` })) : null;
+		},
 		handler: async (args, ctx) => {
 			const said = args.trim();
 			if (said) {

@@ -81,6 +81,8 @@ export interface Thread {
 	id: number;
 	/** Its place in the chat: the count of events up to it. */
 	seq: number;
+	/** When it was written. */
+	at: number;
 	task: boolean;
 	/** The channel it is in; empty for a direct message. */
 	channel: string;
@@ -116,6 +118,7 @@ export interface Reply {
 	text: string;
 	/** Its place in the chat, which a receipt names. */
 	seq: number;
+	at: number;
 	to: string[];
 }
 
@@ -263,6 +266,7 @@ export class Chat {
 			this.threads.push({
 				id,
 				seq: this.seq,
+				at: numberOf(event, "at") ?? 0,
 				task: kind === "task",
 				channel: event.dm === true ? "" : (textOf(event, "channel") ?? MAIN),
 				title: textOf(event, "title") ?? "",
@@ -335,7 +339,7 @@ export class Chat {
 		if (!thread) return;
 		const epoch = numberOf(event, "epoch") ?? 0;
 		if (kind === "reply") {
-			thread.replies.push({ by, text: textOf(event, "text") ?? "", seq: this.seq, to: namesOf(event, "to") });
+			thread.replies.push({ by, text: textOf(event, "text") ?? "", seq: this.seq, at: numberOf(event, "at") ?? 0, to: namesOf(event, "to") });
 		} else if (kind === "claim") {
 			thread.base = "claimed";
 			thread.holder = by;
