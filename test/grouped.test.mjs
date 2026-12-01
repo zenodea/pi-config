@@ -30,7 +30,7 @@ test("grouped: neighbouring runs merge, edits stay apart, a failure is counted",
 	assert.equal(
 		text(calls),
 		[
-			"● Searched, read files, edited files, and more · 1 failed",
+			"● 17 tool calls · 1 failed",
 			"├ Searched cache_warm",
 			"├ Read interactive-mode.js, fork_picker.zig, sessions.zig, session.zig",
 			"├ Searched thinking, normalizeName(, seedBranchCopy +5 more",
@@ -40,13 +40,13 @@ test("grouped: neighbouring runs merge, edits stay apart, a failure is counted",
 			"└ Exited 1 zig fmt, zig build test",
 		].join("\n"),
 	);
-	assert.equal(text([edit("src/session_report.zig", 1, 0)]), "● Edited src/session_report.zig +1 ✓");
+	assert.equal(text([edit("src/session_report.zig", 1, 0)]), "● Edited src/session_report.zig +1");
 });
 
 test("grouped: a running call spins, says how long, and has no success mark", () => {
 	const running = { ...call("bash", { command: "npm test" }, { done: false }), elapsedMs: 65_000 };
 	assert.equal(text([running]), "● ⠋ Running npm test (1m5s)");
-	assert.equal(text([call("read", { path: "a.ts" }), running]), "● Read a file, ran a command\n├ Read a.ts\n└ ⠋ Running npm test (1m5s)");
+	assert.equal(text([call("read", { path: "a.ts" }), running]), "● 2 tool calls\n├ Read a.ts\n└ ⠋ Running npm test (1m5s)");
 	assert.equal(text([running], 75, marked), "<accent>● </><accent>⠋</> <text>Running </><text>*npm*</><dim> test</><dim> (1m5s)</>");
 });
 
@@ -57,28 +57,28 @@ test("grouped: an open entry shows its body, stops merging, and its rows name wh
 	const rows = draw(plain, [first, second, third], 60, "⠋");
 	assert.deepEqual(
 		rows.map((row) => row.text),
-		["● Read files ✓", "├ Read a.ts", "├ Read b.ts", "│ line one", "│ line two", "└ Read c.ts"],
+		["● 3 tool calls", "├ Read a.ts", "├ Read b.ts", "│ line one", "│ line two", "└ Read c.ts"],
 	);
 	assert.deepEqual(rows.map((row) => row.ids), [[], [first.id], [second.id], [second.id], [second.id], [third.id]]);
 	// Closed, the three share a line, and a click on it opens all three.
-	assert.deepEqual(draw(plain, [first, { ...second, open: false }, third], 60, "⠋")[0], { text: "● Read a.ts, b.ts, c.ts ✓", ids: [first.id, second.id, third.id] });
+	assert.deepEqual(draw(plain, [first, { ...second, open: false }, third], 60, "⠋")[0], { text: "● Read a.ts, b.ts, c.ts", ids: [first.id, second.id, third.id] });
 });
 
 test("grouped: what each kind of call is called", () => {
-	assert.equal(text([call("read", { path: "/x/skills/rex/SKILL.md" })]), "● Read skill rex ✓");
-	assert.equal(text([call("read", { path: "a.ts", offset: 10, limit: 5 })]), "● Read a.ts L10-14 ✓");
-	assert.equal(text([call("write", { path: "a.ts", content: "one\ntwo\n" })]), "● Wrote a.ts +2 ✓");
+	assert.equal(text([call("read", { path: "/x/skills/rex/SKILL.md" })]), "● Read skill rex");
+	assert.equal(text([call("read", { path: "a.ts", offset: 10, limit: 5 })]), "● Read a.ts L10-14");
+	assert.equal(text([call("write", { path: "a.ts", content: "one\ntwo\n" })]), "● Wrote a.ts +2");
 	assert.equal(text([call("write", { path: "a.ts", content: "x" }, { isError: true })]), "● Failed a.ts · 1 failed");
-	assert.equal(text([call("web_fetch", { url: "https://pi.dev/docs/x" })]), "● Fetched pi.dev ✓");
-	assert.equal(text([call("mcp__linear__list_issues", {})]), "● Called linear/list_issues ✓");
-	assert.equal(text([call("board", { action: "claim" }, { fallback: "Claimed the next task" })]), "● Claimed the next task ✓");
-	assert.equal(text([{ ...call("read", {}), kind: "thinking", values: [], elapsedMs: -1 }, { ...call("read", {}), kind: "thinking", values: [], elapsedMs: 65_000 }, call("ls", {})]), "● Listed a folder ✓\n├ Thought\n├ Thought (1m05s)\n└ Listed .");
-	const published = { ...call("artifact", { action: "publish" }, { fallback: "Published Plan · v2" }), unmarked: true, address: "http://127.0.0.1:4100/a/x" };
+	assert.equal(text([call("web_fetch", { url: "https://pi.dev/docs/x" })]), "● Fetched pi.dev");
+	assert.equal(text([call("mcp__linear__list_issues", {})]), "● Called linear/list_issues");
+	assert.equal(text([call("chat", { action: "claim" }, { fallback: "Claimed the next task" })]), "● Claimed the next task");
+	assert.equal(text([{ ...call("read", {}), kind: "thinking", values: [], elapsedMs: -1 }, { ...call("read", {}), kind: "thinking", values: [], elapsedMs: 65_000 }, call("ls", {})]), "● 1 tool call\n├ Thought\n├ Thought (1m05s)\n└ Listed .");
+	const published = { ...call("artifact", { action: "publish" }, { fallback: "Published Plan · v2" }), address: "http://127.0.0.1:4100/a/x" };
 	assert.equal(text([published]), "● Published Plan · v2 · \x1b]8;;http://127.0.0.1:4100/a/x\x1b\\http://127.0.0.1:4100/a/x\x1b]8;;\x1b\\");
 	assert.equal(text([published], 40), "● Published Plan · v2");
-	assert.equal(text([call("artifact", { action: "list" }, { fallback: "Listed artifacts" }), call("subagent", {}, { fallback: "Messaged parser  fix it" })]), "● Used an artifact, used a subagent ✓\n├ Listed artifacts\n└ Messaged parser  fix it");
+	assert.equal(text([call("artifact", { action: "list" }, { fallback: "Listed artifacts" }), call("subagent", {}, { fallback: "Messaged parser  fix it" })]), "● 2 tool calls\n├ Listed artifacts\n└ Messaged parser  fix it");
 	// Control sequences in an argument never reach the terminal.
-	assert.equal(text([call("grep", { pattern: "a\x1b[31mb\nc" })]), "● Searched ab c ✓");
+	assert.equal(text([call("grep", { pattern: "a\x1b[31mb\nc" })]), "● Searched ab c");
 });
 
 test("grouped: commands names the programs, not their arguments or quoted separators", () => {
@@ -144,6 +144,6 @@ test("grouped: a reply's rows without the thought rows the tree shows", () => {
 test("grouped: a remark and a thought being written are lines of the tree", () => {
 	const remark = { id: "s", kind: "said", values: ["I will check the installer first."], done: true, failed: false, elapsedMs: 0, open: false, body: [] };
 	const thinking = { id: "t", kind: "thinking", values: [], done: false, failed: false, elapsedMs: 2000, open: false, body: [] };
-	assert.equal(text([call("read", { path: "a.ts" }), remark, call("bash", { command: "ls" }), thinking]), "● Read a file, ran a command\n├ Read a.ts\n├ I will check the installer first.\n├ Ran ls\n└ ⠋ Thinking (2s)");
-	assert.equal(text([call("read", { path: "a.ts" }), { ...remark, open: true, body: ["I will check", "the installer first."] }]), "● Read a file ✓\n├ Read a.ts\n└ I will check the installer first.\n  I will check\n  the installer first.");
+	assert.equal(text([call("read", { path: "a.ts" }), remark, call("bash", { command: "ls" }), thinking]), "● 2 tool calls\n├ Read a.ts\n├ I will check the installer first.\n├ Ran ls\n└ ⠋ Thinking (2s)");
+	assert.equal(text([call("read", { path: "a.ts" }), { ...remark, open: true, body: ["I will check", "the installer first."] }]), "● 1 tool call\n├ Read a.ts\n└ I will check the installer first.\n  I will check\n  the installer first.");
 });

@@ -9,7 +9,8 @@
  * The agent uses the `artifact` tool:
  *
  *   quickstart   how to write one, and the guide of the kind that fits
- *   publish      a file on disk becomes version 1, or the next version
+ *   publish      a file on disk becomes version 1, or the next version;
+ *                with `edits`, a few replacements in the current version do
  *   read         a file of the current (or an older) version
  *   list, open, pin, unpin, delete
  *   comments, reply_comment, resolve_comment
@@ -24,6 +25,10 @@
  * What I do in a page comes back to the session that owns the artifact: an
  * edit, a comment, a chat message arrives as a message that starts with
  * [artifact "title" ...], and what the agent then says is shown in the page.
+ *
+ * A free-form page starts from pi's own stylesheet (/_base.css, in pi's colours)
+ * and the design guide the quickstart gives (assets/design.txt). What fails in it
+ * in my browser (a script error, a blocked request) is told to the session too.
  *
  * A page gets no network and runs nothing here unless the agent asks for it
  * when publishing (capabilities.network, capabilities.live), and I say yes.
@@ -40,22 +45,23 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, truncateHead } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
-import { BUILTIN, findKind, kindFiles, kindGuide } from "./kinds.ts";
+import { asset, BUILTIN, findKind, kindFiles, kindGuide } from "./kinds.ts";
 import { isSecret, openSource } from "./source.ts";
 import { palette, savePalette } from "./theme.ts";
 import { boardMessage, parseGraph } from "../lib/graph.ts";
 import { shortcut } from "../lib/shortcuts.ts";
 import { errorName, type InboxLine, KINDS, type Kind, type LiveSource, type Meta, serverUrl, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
-import { content as validateContent, documentTabs } from "./validate.ts";
+import { content as validateContent, documentTabs, editedFile } from "./validate.ts";
 
 const MESSAGE = "artifact-message";
 const HTML_VIEW = "The free-form page in the artifact workspace, with element editing and comments.";
 
 const DESCRIPTION =
-	"Make an artifact when a page would be clearer than terminal text: something the user will look at, keep, or use rather than read once, such as a plan to approve or a dashboard. Don't make one for a short answer or when the user asked for a file. Start with quickstart; write files to disk before publishing. Use quickstart intent document, slides, design, or other. Put every design alternative on a board of one canvas. Users can edit and comment in the page; they talk to you here, in pi. Before republishing, read the current version (including the user's edits) and open comments.";
+	"Make an artifact when a page would be clearer than terminal text: something the user will look at, keep, or use rather than read once, such as a plan to approve or a dashboard. Don't make one for a short answer or when the user asked for a file. Start with quickstart; write files to disk before publishing. Use quickstart intent document, slides, design, or other. Put every design alternative on a board of one canvas. Users can edit and comment in the page; they talk to you here, in pi. Before republishing, read the current version (including the user's edits) and open comments. For a small change to an artifact, publish with url and edits instead of rewriting the file.";
 
 const QUICKSTART = `Write source files to disk in the working or system temp folder. Publish with file_path, title, and kind. Use files for local assets; set a mapped path to null to omit it. For built-in kinds, unmentioned files from the current version are preserved.
 Before republishing to the same url, use read on the current version and its relevant source files, and use the comments action to read open comments. Build on the user's edits. Use reply_comment with url, id and text; use resolve_comment with url and id.
+Small change: publish with url and edits [{old_str, new_str}], and path for a file other than the main one. Each old_str is copied exactly from the current version and occurs in it once; all edits apply or none. The edits are made to the artifact, not to your files on disk: after them, read the artifact before you publish that file from disk again.
 List uses scope project (default) or all, with gallery ordering: pinned first, then most recent. Publish returns the local url and the workspace the user will see.
 `;
 
@@ -68,8 +74,8 @@ The runtime provides window.pi (do not include it yourself):
 - pi.versions.list()/restore(n), pi.focusPi(), pi.onVersion(fn).
 - pi.data.get(key)/set(key, value)/remove(key)/all()/onChange(fn).
 - pi.live(name) resolves {ok, text, at}. Declare sources under capabilities.live and get approval at publish.
-Choose a specialized kind below if it suits the task better; call quickstart with that intent for the guide:
 `;
+const KIND_LIST = "Choose a specialized kind below if it suits the task better; call quickstart with that intent for the guide:\n";
 
 const ACTIONS = ["quickstart", "publish", "read", "list", "open", "delete", "pin", "unpin", "comments", "reply_comment", "resolve_comment"] as const;
 type Action = (typeof ACTIONS)[number];
@@ -100,7 +106,14 @@ const PARAMETERS = Type.Object({
 	force: Type.Optional(Type.Boolean({ description: "Does not override read-then-publish or permissions." })),
 	id: Type.Optional(Type.String({ description: "Comment ID returned by comments." })),
 	text: Type.Optional(Type.String({ description: "Reply body." })),
-	path: Type.Optional(Type.String()),
+	path: Type.Optional(Type.String({ description: "A file of the artifact: the one to read, or the one edits change (default: the main file)." })),
+	edits: Type.Optional(
+		Type.Array(Type.Object({ old_str: Type.String({ description: "Text copied exactly from the current version; must occur once." }), new_str: Type.String({ description: "Its replacement; empty deletes old_str." }) }), {
+			minItems: 1,
+			maxItems: 64,
+			description: "publish with url: replacements made in the current version instead of publishing a file. Not with file_path or files.",
+		}),
+	),
 	version: Type.Optional(Type.Integer({ minimum: 1 })),
 	scope: Type.Optional(StringEnum(["project", "all"] as const)),
 });
@@ -152,7 +165,7 @@ function quickstart(params: Params): Result {
 		if (recommended.name === "canvas") text += "Use one canvas with each alternative as an artboard, never separate artifacts.\n";
 		text += `\n${recommended.title}\n${kindGuide(recommended.name)}`;
 	} else {
-		text += HTML_GUIDE;
+		text += `${HTML_GUIDE}\n${asset("design.txt").toString("utf8")}\n${KIND_LIST}`;
 		for (const kind of BUILTIN) if (!kind.own) text += `- ${kind.name}: ${kind.description} (${kind.contentFile})\n`;
 	}
 	return { text, details: { action: "quickstart", kind: selected } };
@@ -196,6 +209,10 @@ function inboxPrompt(title: string, line: InboxLine): string {
 	if (line.type === "edit") {
 		const path = editPath(line);
 		return `[artifact ${quoted} edited by the user]\n${path ? `${path}\n` : ""}Version ${editVersion(line)}. Read the current artifact before changing it again.`;
+	}
+	if (line.type === "error") {
+		const errors = line.text.split("\n").map((error) => `- ${error}`).join("\n");
+		return `[artifact ${quoted} page error]\nVersion ${line.version} failed in the user's browser:\n${errors}\nFix the page and publish it again. If an error is still there after two fixes, stop and tell the user.`;
 	}
 	const head = line.type === "action" ? `[artifact ${quoted} action ${JSON.stringify(line.text)}]` : `[artifact ${quoted} ${line.type}]`;
 	return `${head}\n${line.text}${line.data !== null && line.data !== undefined ? `\n${JSON.stringify(line.data)}` : ""}`;
@@ -270,6 +287,28 @@ function checkDocumentFiles(files: VersionFile[]): void {
 	}
 }
 
+/**
+ * A file with a few replacements made in it, one after the other. Each old_str must be there
+ * exactly once at its turn, so the model changes the place it means and no other; a miss
+ * refuses the whole call, and nothing is published.
+ */
+function applyEdits(bytes: Buffer, edits: { old_str: string; new_str: string }[], path: string): Buffer {
+	if (!isUtf8(bytes)) refuse(`${path} is not text: publish it as a file instead.`);
+	let text = bytes.toString("utf8");
+	edits.forEach((edit, index) => {
+		const nth = `edits[${index}]`;
+		if (typeof edit?.old_str !== "string" || typeof edit.new_str !== "string") return refuse(`${nth} needs old_str and new_str.`);
+		if (edit.old_str === "") refuse(`${nth}: old_str is empty.`);
+		if (edit.old_str === edit.new_str) refuse(`${nth}: old_str and new_str are the same.`);
+		const at = text.indexOf(edit.old_str);
+		if (at === -1) refuse(`${nth}: old_str is not in ${path}${index > 0 ? " after the edits before it" : ""}. Nothing was published. Read the artifact and copy the text exactly.`);
+		const times = text.split(edit.old_str).length - 1;
+		if (times > 1) refuse(`${nth}: old_str occurs ${times} times in ${path}. Nothing was published. Include more of the surrounding text so that it occurs once.`);
+		text = text.slice(0, at) + edit.new_str + text.slice(at + edit.old_str.length);
+	});
+	return Buffer.from(text);
+}
+
 /** Show an address in the browser. PI_ARTIFACT_NO_OPEN leaves the browser alone (tests). */
 function openBrowser(url: string): Promise<void> {
 	if (process.env.PI_ARTIFACT_NO_OPEN) return Promise.resolve();
@@ -284,7 +323,7 @@ function openBrowser(url: string): Promise<void> {
 function label(args: Partial<Params>): string {
 	const { action } = args;
 	if (action === "quickstart") return `quickstart (${args.intent ?? "other"})`;
-	if (action === "publish") return `publish ${args.title ?? args.file_path ?? ""}`;
+	if (action === "publish") return args.edits ? `edit ${args.path ?? args.title ?? ""}`.trimEnd() : `publish ${args.title ?? args.file_path ?? ""}`;
 	if (action === "list") return `list (${args.scope ?? "project"})`;
 	return action ?? "";
 }
@@ -474,7 +513,7 @@ export default function (pi: ExtensionAPI) {
 			return new Text(check ? head : `${head}\n${details.typed}`, 1, 0);
 		}
 		const body = (typeof message.content === "string" ? message.content : "").split("\n").slice(1);
-		const what = { message: "message from", comment: "comment on", action: "action in", chat: "chat from", edit: "edit of" }[details?.type ?? ""] ?? "from";
+		const what = { message: "message from", comment: "comment on", action: "action in", chat: "chat from", edit: "edit of", error: "error in" }[details?.type ?? ""] ?? "from";
 		const head = `${theme.fg("accent", "◈")} ${theme.bold(`${what} artifact ${details?.title ?? ""}`)}`;
 		const shown = expanded || body.length <= 5 ? body : [...body.slice(0, 4), theme.fg("muted", `… ${body.length - 4} more lines`)];
 		return new Text([head, ...shown].join("\n"), 1, 0);
@@ -488,6 +527,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	async function publish(params: Params, ctx: ExtensionContext): Promise<Result> {
+		if (params.edits !== undefined && params.url === undefined) refuse("edits change an existing artifact: give its url.");
 		const id = params.url === undefined ? undefined : idFromUrl(params.url);
 		const prev = id === undefined ? undefined : store.readMeta(id);
 		const previous = prev ? seen.get(seenKey(prev.id)) : undefined;
@@ -498,31 +538,48 @@ export default function (pi: ExtensionAPI) {
 		if (prev && prev.kind !== kind) refuse("An existing artifact cannot change kind; publish a new artifact instead.");
 		const title = params.title ?? prev?.title ?? refuse("A new artifact needs a title.");
 		if (title.trim().length === 0 || /[\r\n]/.test(title)) refuse("Use a non-empty, single-line title.");
-		const path = params.file_path ?? refuse("publish needs file_path, not inline content.");
-		if (kind === "html" && extname(path).toLowerCase() !== ".html") refuse("An html artifact needs an .html file_path.");
 		const source = openSource(ctx.cwd, store.agentDir, params.root);
-		const bytes = source.read(path);
-		const problem = validateContent(kind, bytes);
-		if (problem) refuse(problem);
-
 		const entry = findKind(kind)?.contentFile ?? "index.html";
-		const files: VersionFile[] = [{ path: entry, bytes }];
-		const mapping = params.files ?? {};
-		for (const [served, from] of Object.entries(mapping)) {
-			validatePath(served);
-			if (from === null) continue;
-			const first = served.split("/")[0];
-			if (first[0] === "_" || first === "v" || ["version.json", "index.html", entry].includes(first.toLowerCase())) refuse(`Reserved served path: ${served}`);
-			if (typeof from !== "string") return refuse("files must map served paths to source paths or null.");
-			files.push({ path: served, bytes: source.read(from) });
-		}
-		// A built-in kind keeps the files of its last version that this call does not mention.
-		if (prev && kind !== "html") {
-			for (const file of store.versionFiles(prev.id, prev.current)) {
-				if (file === entry || Object.hasOwn(mapping, file)) continue;
-				files.push({ path: file, bytes: store.readFile(prev.id, prev.current, file) });
+		const files: VersionFile[] = [];
+		let edited: string | undefined;
+		if (params.edits !== undefined) {
+			// A few replacements in the current version: every other file stays as it is.
+			const current = prev!;
+			if (params.file_path !== undefined || params.files !== undefined) refuse("Use edits alone, or publish a file with file_path and files: not both.");
+			edited = params.path ?? entry;
+			validatePath(edited);
+			const names = store.versionFiles(current.id, current.current);
+			if (!names.includes(edited)) refuse(`This artifact has no file ${edited}. Its files: ${names.join(", ")}.`);
+			const changed = applyEdits(store.readFile(current.id, current.current, edited), params.edits, edited);
+			const problem = edited === entry ? validateContent(kind, changed) : editedFile(kind, edited, changed);
+			if (problem) refuse(problem);
+			// The main file comes first, as in a publish from disk.
+			for (const name of [entry, ...names.filter((name) => name !== entry)]) files.push({ path: name, bytes: name === edited ? changed : store.readFile(current.id, current.current, name) });
+		} else {
+			const path = params.file_path ?? refuse("publish needs file_path, not inline content.");
+			if (kind === "html" && extname(path).toLowerCase() !== ".html") refuse("An html artifact needs an .html file_path.");
+			const bytes = source.read(path);
+			const problem = validateContent(kind, bytes);
+			if (problem) refuse(problem);
+			files.push({ path: entry, bytes });
+			const mapping = params.files ?? {};
+			for (const [served, from] of Object.entries(mapping)) {
+				validatePath(served);
+				if (from === null) continue;
+				const first = served.split("/")[0];
+				if (first[0] === "_" || first === "v" || ["version.json", "index.html", entry].includes(first.toLowerCase())) refuse(`Reserved served path: ${served}`);
+				if (typeof from !== "string") return refuse("files must map served paths to source paths or null.");
+				files.push({ path: served, bytes: source.read(from) });
+			}
+			// A built-in kind keeps the files of its last version that this call does not mention.
+			if (prev && kind !== "html") {
+				for (const file of store.versionFiles(prev.id, prev.current)) {
+					if (file === entry || Object.hasOwn(mapping, file)) continue;
+					files.push({ path: file, bytes: store.readFile(prev.id, prev.current, file) });
+				}
 			}
 		}
+		const bytes = files[0].bytes;
 		if (kind === "canvas") checkCanvasFiles(bytes, files);
 		if (kind === "document") checkDocumentFiles(files);
 
@@ -563,7 +620,13 @@ export default function (pi: ExtensionAPI) {
 			throw error;
 		}
 		seen.set(seenKey(target), version);
-		return singleResult("publish", store.readMeta(target), serverUrl(server, target));
+		const result = singleResult("publish", store.readMeta(target), serverUrl(server, target));
+		if (edited === undefined) return result;
+		const count = params.edits!.length;
+		return {
+			text: `${result.text}\nMade ${count} edit${count === 1 ? "" : "s"} in ${edited}. Your files on disk are unchanged: read the artifact before you publish ${edited} from disk again.`,
+			details: { ...result.details, editedPath: edited, edits: count },
+		};
 	}
 
 	function read(params: Params, meta: Meta): Result {
@@ -680,7 +743,7 @@ export default function (pi: ExtensionAPI) {
 		description: DESCRIPTION,
 		promptSnippet: "Publish a local web page (document, slides, dashboard, diagram, canvas, whiteboard or free HTML) for the user to look at, edit and comment on",
 		promptGuidelines: [
-			'A message that starts with [artifact "title" ...] comes from the user through that artifact\'s page: a message, a comment, an action, or an edit they made there. Your answer is shown in the page.',
+			'A message that starts with [artifact "title" ...] comes from the user through that artifact\'s page: a message, a comment, an action, or an edit they made there. Your answer is shown in the page. One that says "page error" comes from the page itself: what failed in it in the user\'s browser.',
 		],
 		// One call at a time: publish checks the version it read, then writes the next.
 		executionMode: "sequential",

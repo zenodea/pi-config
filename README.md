@@ -22,9 +22,9 @@ Tools the agent gets:
 
 | Extension | What it adds |
 |---|---|
-| `subagent.ts` | Named child agents, each its own pi process: message, wait, status, stop, close. Optional git worktree per child, model tiers, profiles from `agents/*.md`. `/agents` lists them. |
-| `board.ts` | A task board shared by every session and subagent in a project: plan, claim, complete, block for a person. `/boards` is my side of it. |
-| `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. `/artifacts` lists them. |
+| `subagent.ts` | Named child agents, each a pi in its own Rex tab that I can watch and type into: message, wait, status, stop, close. Optional git worktree per child, model tiers, profiles from `agents/*.md`. `/agents` lists them and goes to one's tab. With `harness: "claude"` the child is Claude Code on my Claude login instead of pi: it gets a `pi-chat` command and hooks that tie it into the chat, so it hears what it is told, reports, and is woken while idle, the same as a pi child. Needs Rex. |
+| `chat.ts` | The room every session and subagent in a project shares, one file per project: say something in the room, where `@name` or `@everyone` in the text decides who is told now and a message without a tag tells nobody, send a direct message that only its members find and write in, reply, and plan, claim, complete or block tasks. What a session is told arrives in its conversation by itself. `/chat` is my side of it, a screen of its own inside pi: the threads on the left, the open one on the right, a line to write in. `/chat @name text` says something without opening it. |
+| `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. A free page gets a design guide and pi's stylesheet (`/_base.css`), a small change is a few `edits` instead of a rewrite, and what fails in a page in my browser is told to the session. `/artifacts` lists them. |
 | `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
 | `web.ts` | `web_search` and `web_fetch`. |
 | `figure.ts` | Draws HTML as a picture in the transcript. |
@@ -98,12 +98,17 @@ in a trusted project):
     npm test         # run the real pi against a scripted stand-in model
 
 The tests start pi in RPC mode with a temporary agent folder
-(`test/harness.mjs`), so they never touch `~/.pi` and cost nothing. After a pi
+(`test/harness.mjs`), so they never touch `~/.pi` and cost nothing. The
+subagent tests open real children in a Rex session of their own, which
+nobody is shown and which is removed afterwards; without the `rex` command
+they are skipped. One test starts a real Claude Code child, which spends real
+tokens, so it runs only when asked for: `PI_TEST_CLAUDE=1 node --test test/claude.test.mjs`. After a pi
 update, run both: `check` finds API changes, `test` finds changed behaviour.
 
 ## Where this came from
 
 The extensions started in my dotfiles. I then rewrote pi in Zig as "pizza",
 with these extensions compiled in and three new features: subagents, the
-project board and artifacts. This repo brings those three back to pi as
+project board and artifacts. The board has since become the chat, and a
+subagent a tab in Rex. This repo brings those three back to pi as
 extensions, so pi stays the thing someone else maintains.

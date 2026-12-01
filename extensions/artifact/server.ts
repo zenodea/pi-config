@@ -244,6 +244,8 @@ async function main(): Promise<void> {
 	// Everything the pages are made of is read now: the server goes on serving
 	// the same files whatever happens to the folder it was started from.
 	const runtime = asset("runtime.js");
+	const pageErrors = asset("page-errors.js");
+	const baseCss = asset("base.css");
 	const shell = Buffer.from(["html-source.js", "history.js", "toolbar.js", "properties.js", "editor.js", "shell.js"].map((name) => asset("kinds", "shared", name).toString("utf8")).join("\n"));
 	const shellCss = Buffer.from(["shell.css", "editor.css"].map((name) => asset("kinds", "shared", name).toString("utf8")).join("\n"));
 	const gallery = asset("gallery.html").toString("utf8");
@@ -361,6 +363,15 @@ async function main(): Promise<void> {
 		if (rawPath === "/_runtime.js") {
 			only("GET");
 			return respond(200, "text/javascript; charset=utf-8", runtime);
+		}
+		if (rawPath === "/_errors.js") {
+			only("GET");
+			return respond(200, "text/javascript; charset=utf-8", pageErrors);
+		}
+		// The stylesheet a free-form page may link, so it has pi's colours as the kinds do.
+		if (rawPath === "/_base.css") {
+			only("GET");
+			return respond(200, "text/css; charset=utf-8", themed(baseCss));
 		}
 		if (rawPath === "/_shell.js" || rawPath === "/_shell.css") {
 			only("GET");
@@ -526,6 +537,17 @@ async function main(): Promise<void> {
 			}
 			return sendJson({ seq: line.seq });
 		}
+		if (path === "_error") {
+			// What the page's own script reports (assets/page-errors.js): short lines of text, a few at a time.
+			only("POST");
+			const shown = expectedVersion() ?? fail("BadRequest");
+			const body = await readJson(request);
+			const errors = isObject(body) ? body.errors : undefined;
+			if (!Array.isArray(errors) || errors.length === 0 || errors.length > 8) return fail("BadRequest");
+			const lines = errors.map((error) => (typeof error === "string" && error.trim().length > 0 ? error.replace(/\s+/g, " ").trim().slice(0, 400) : fail("BadRequest")));
+			store.reportErrors(id, shown, lines);
+			return noContent();
+		}
 		if (path.startsWith("_live/")) {
 			only("POST");
 			const source = store.readLive(id, decode(path.slice(6))) ?? fail("FileNotFound");
@@ -565,7 +587,9 @@ async function main(): Promise<void> {
 			}
 			csp = as.inner ? (meta.capabilities.network ? NETWORK_FRAME_CSP : FRAME_CSP) : meta.capabilities.network ? NETWORK_CSP : LOCKED_CSP;
 			const note = !as.inner && historical ? `<template id="pi-read-only"><aside>Read-only version ${n}</aside></template>` : "";
-			return respond(200, file.contentType, Buffer.concat([before, Buffer.from(note + FAVICON + pageRuntime(meta, n, historical, filePath, "page")), after]));
+			// The agent's own HTML tells its session what fails in it; a kind's page is pi's, and an old version is past mending.
+			const errors = meta.kind === "html" && !historical ? '<script src="/_errors.js"></script>' : "";
+			return respond(200, file.contentType, Buffer.concat([before, Buffer.from(note + FAVICON + pageRuntime(meta, n, historical, filePath, "page") + errors), after]));
 		}
 
 		function galleryPage(): string {

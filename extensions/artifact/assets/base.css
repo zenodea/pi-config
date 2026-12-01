@@ -1,0 +1,110 @@
+/*
+ * The base stylesheet a free-form HTML artifact may link: <link rel="stylesheet" href="/_base.css">.
+ * The colour names are the ones the built-in kinds use (kinds/shared/style.css), so the server can
+ * put pi's theme over them (theme.ts) and a free page matches the documents and dashboards beside it.
+ */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f4ef;
+  --paper: #fffefa;
+  --ink: #202722;
+  --quiet: #526057;
+  --border: #d5dcd4;
+  --accent: #145f51;
+  --accent-ink: #fff;
+  --wash: #e6f0eb;
+  --code: #eceee8;
+  --danger: #922d2d;
+  --danger-bg: #fbeceb;
+  --shadow: 0 .4rem 1.8rem #252d2313;
+  /* Mid tones that read on a light and on a dark page alike: pi's theme may be either. */
+  --good: #2f9e6e;
+  --warn: #c7811f;
+  --data-1: #3b82c4;
+  --data-2: #d9772b;
+  --data-3: #2f9e6e;
+  --data-4: #9b6bd1;
+  --data-5: #d4577b;
+  --space: 1rem;
+  --radius: .65rem;
+  font: 100%/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171c19;
+    --paper: #202723;
+    --ink: #f1f4ed;
+    --quiet: #b3c0b8;
+    --border: #414e46;
+    --accent: #8ed8bd;
+    --accent-ink: #12261d;
+    --wash: #2b4037;
+    --code: #2a312b;
+    --danger: #ffc0b9;
+    --danger-bg: #4a2b2a;
+    --shadow: 0 .4rem 1.8rem #0003;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+h1, h2, h3, h4, h5, h6 { line-height: 1.16; overflow-wrap: anywhere; }
+h1 { margin: 0 0 .4em; font-size: clamp(1.8rem, 4vw, 2.8rem); letter-spacing: -.035em; }
+h2 { margin: 1.6em 0 .5em; font-size: clamp(1.25rem, 2.6vw, 1.7rem); letter-spacing: -.02em; }
+h3 { margin: 1.4em 0 .4em; font-size: 1.1rem; }
+p, li { overflow-wrap: anywhere; }
+a { color: var(--accent); text-underline-offset: .18em; }
+a:hover { text-decoration-thickness: .16em; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+img, svg, video { max-width: 100%; height: auto; }
+hr { border: 0; border-top: 1px solid var(--border); margin: 2rem 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { border: 1px solid var(--border); border-radius: .5rem; padding: .35em .8em; background: var(--paper); cursor: pointer; }
+button:hover:not(:disabled), button[aria-pressed="true"] { background: var(--wash); }
+button:disabled { opacity: .55; cursor: default; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+button.primary:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+input:not([type]), input[type="text"], input[type="search"], input[type="number"], select, textarea {
+  border: 1px solid var(--border); border-radius: .4rem; background: var(--paper); padding: .35em .55em;
+}
+code { font: .93em ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; background: var(--code); border-radius: .25em; padding: .15em .3em; }
+pre { margin: 1em 0; padding: 1rem; background: var(--code); border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; tab-size: 4; }
+pre code { background: none; padding: 0; }
+table { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+th, td { padding: .55em .8em; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { background: var(--wash); font-weight: 650; }
+td.num, th.num { text-align: right; }
+blockquote, .callout { margin: 1rem 0; border-inline-start: .22rem solid var(--accent); padding: .7rem 1rem; background: var(--wash); border-radius: 0 .5rem .5rem 0; }
+blockquote > :first-child, .callout > :first-child { margin-block-start: 0; }
+blockquote > :last-child, .callout > :last-child { margin-block-end: 0; }
+.callout.warn { border-color: var(--warn); }
+.callout.danger { border-color: var(--danger); background: var(--danger-bg); }
+
+/* Layout: one centred page; prose kept to a readable line; cards in a grid that wraps by itself. */
+.page { width: min(100% - 2rem, 70rem); margin-inline: auto; padding: clamp(1.5rem, 5vw, 3.5rem) 0 5rem; }
+.page.narrow { width: min(100% - 2rem, 46rem); }
+.prose { max-width: 70ch; }
+.lead { font-size: 1.15rem; color: var(--quiet); margin: 0 0 1.5rem; max-width: 60ch; }
+.eyebrow { color: var(--quiet); text-transform: uppercase; letter-spacing: .12em; font-size: .73rem; font-weight: 700; margin: 0 0 .45rem; }
+.muted { color: var(--quiet); font-size: .88rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space); }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
+.stack > * + * { margin-block-start: var(--space); }
+.card { background: var(--paper); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.15rem; min-width: 0; }
+.card > :first-child { margin-block-start: 0; }
+.card > :last-child { margin-block-end: 0; }
+.card h2, .card h3 { font-size: 1.05rem; letter-spacing: 0; }
+.stat { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums; }
+.badge { display: inline-block; padding: .1em .55em; border-radius: 999px; border: 1px solid var(--border); background: var(--wash); font-size: .8rem; font-weight: 600; white-space: nowrap; }
+.badge.good { border-color: var(--good); color: var(--good); background: none; }
+.badge.warn { border-color: var(--warn); color: var(--warn); background: none; }
+.badge.danger { border-color: var(--danger); color: var(--danger); background: var(--danger-bg); }
+.table-scroll { overflow: auto; }
+
+@media print {
+  :root { color-scheme: light; --bg: #fff; --paper: #fff; --ink: #111; --quiet: #444; --border: #bbb; --accent: #145f51; --wash: #f1f4f0; --code: #f2f2f2; }
+  .page { width: 100%; padding: 0; }
+  pre { white-space: pre-wrap; }
+  pre, blockquote, img, .card, tr { break-inside: avoid; }
+  button, .no-print { display: none !important; }
+}

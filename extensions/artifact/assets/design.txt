@@ -1,0 +1,63 @@
+Design guide: how the page should look and read. Follow it for every free-form page.
+
+Start from the base stylesheet: put <link rel="stylesheet" href="/_base.css"> in <head>, before
+your own <style>. It carries the user's pi theme in light and dark, so the page matches their
+other artifacts. Take every colour from its variables and never write a hex colour for text,
+backgrounds or borders:
+  --bg page, --paper cards, --ink text, --quiet secondary text, --border lines, --wash tinted
+  fill, --code code background, --accent the one emphasis colour, --accent-ink text on accent,
+  --danger and --danger-bg, --good, --warn, --data-1 to --data-5 for chart series.
+It styles plain elements (headings, links, buttons, inputs, tables, code, pre, blockquote), and
+gives these classes: .page (centred column; add .narrow for reading), .prose (70-character
+lines), .lead, .eyebrow, .muted, .grid (cards that wrap by themselves), .row, .stack, .card,
+.stat (a big number), .badge (.good .warn .danger), .callout (.warn .danger), .table-scroll,
+button.primary, td.num. Use them before writing new CSS. /_base.css exists only on the
+artifact server; a page that must also open straight from disk needs its own fallback colours.
+
+Structure
+- Wrap the page in <main class="page">. One <h1> that says what the page is; an optional
+  .lead sentence under it that gives the conclusion or the decision needed.
+- The most important thing comes first and is the biggest. A reader who stops after the first
+  screen should have the answer.
+- Group related things in .card or under an <h2>. No card inside a card.
+- Keep running text in .prose; let tables, charts and grids use the full width.
+- Cut what does not help: no decorative icons, no filler paragraphs, no "Overview" heading
+  above a single paragraph.
+
+Type and colour
+- At most three text sizes besides the h1, and two weights. Size in rem, never px.
+- --accent marks one kind of thing (the primary action, or the current item), not decoration.
+- Never say something with colour alone: add a word, an icon or a shape (a .badge with text).
+- Numbers go in tables with class "num", right-aligned, with units in the header.
+- Check both themes: no white or black backgrounds of your own, no images with a baked-in
+  background, and SVG that uses currentColor or the variables for strokes, fills and text.
+
+Layout
+- The page must work from 360px wide to a full desktop without a horizontal scrollbar. Use
+  .grid, flex-wrap and min(), not fixed widths. Wrap wide tables in .table-scroll.
+- Space with the same few steps (.5rem, 1rem, 2rem). Align to a common left edge.
+- Long words, URLs and paths must wrap; an empty list shows a sentence, not a blank box.
+
+Interaction
+- Use real <button>, <a>, <input>, <label> and <details>, so the keyboard and focus work.
+- A choice the user makes for you goes back with pi.action(name, data); say so on the button
+  ("Approve plan"), and show that it was sent. Keep state that should survive a reload in
+  pi.data.
+- No hover-only information, no animation longer than 200ms, none that loops.
+
+Diagrams and charts
+- A structure with boxes and arrows the user will edit is the diagram kind; a grid of metrics
+  is the dashboard kind. Draw your own only inside a page that needs the surrounding text.
+- Draw with inline <svg viewBox="..."> and no fixed width; text at least 12px in the viewBox's
+  units; every arrow labelled; a line of caption underneath that says what to notice.
+- A chart starts its value axis at zero, labels its axes and series directly, and uses
+  --data-1 to --data-5 in order.
+
+Self-contained
+- No CDN scripts, web fonts, remote images or frames: the page's security policy blocks them
+  unless capabilities.network was approved. Inline what you need or map local files in `files`.
+- Errors the page throws in the user's browser (script errors, blocked requests, files that do
+  not load) are sent back to you as a message that starts with [artifact "title" page error].
+
+Before you publish, read your HTML once as the user: is the answer on the first screen, does
+every heading earn its place, would it read well in the other theme and on a narrow window?

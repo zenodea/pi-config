@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const repo = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -47,14 +47,20 @@ function fakeModel(brain) {
 	return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
+/** Whether the rex command is here: the subagent tests open their children as tabs in a Rex session of their own. */
+export const hasRex = spawnSync("rex", ["version"], { encoding: "utf8" }).status === 0;
+
 /**
  * Start pi with this repo's extensions and the scripted model.
+ * `rex: true` gives it a Rex session of its own to open subagents in; nobody is shown that session,
+ * and close() removes it. Without it pi is told it is not in Rex, so no test opens a tab in mine.
+ * `cwd` runs pi in a folder that exists already, in place of a new empty one.
  * Returns { run(prompt), events, agentDir, cwd, close() }.
  */
-export async function startPi(brain, { settings = {}, files = {}, env = {} } = {}) {
+export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false, cwd: given } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "pi-config-test-"));
 	const agentDir = join(base, "agent");
-	const cwd = join(base, "project");
+	const cwd = given ?? join(base, "project");
 	mkdirSync(cwd, { recursive: true });
 	const installed = spawnSync(join(repo, "install.sh"), { env: { ...process.env, PI_CODING_AGENT_DIR: agentDir }, encoding: "utf8" });
 	if (installed.status !== 0) throw new Error(`install.sh failed: ${installed.stderr}`);
@@ -81,9 +87,19 @@ export async function startPi(brain, { settings = {}, files = {}, env = {} } = {
 		writeFileSync(target, content);
 	}
 
+	let rexSession;
+	const rexEnv = { REX_BLOCK: undefined, REX_SESSION: undefined };
+	if (rex) {
+		const made = spawnSync("rex", ["new", basename(base), "-c", cwd, "--json"], { encoding: "utf8" });
+		if (made.status !== 0) throw new Error(`rex new failed: ${made.stderr}`);
+		const session = JSON.parse(made.stdout);
+		rexSession = session.session_id;
+		rexEnv.REX_BLOCK = session.initial_windows[0].block_ids[0];
+	}
+
 	const proc = spawn(process.execPath, [piCli, "--mode", "rpc", "--no-session"], {
 		cwd,
-		env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env },
+		env: { ...process.env, ...rexEnv, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env },
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 	const events = [];
@@ -149,6 +165,7 @@ export async function startPi(brain, { settings = {}, files = {}, env = {} } = {
 		},
 		async close() {
 			proc.kill();
+			if (rexSession) spawnSync("rex", ["kill", rexSession]);
 			server.close();
 			server.closeAllConnections();
 			rmSync(base, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 /**
  * Grouped - consecutive tool calls drawn as one tree instead of one box each.
  *
- *   ● Searched, read files, edited files, and more · 1 failed
+ *   ● 6 tool calls · 1 failed
  *   ├ Searched cache_warm
  *   ├ Read interactive-mode.js, fork_picker.zig, sessions.zig
  *   ├ Thought
@@ -28,7 +28,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AssistantMessageComponent, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { label as boardLabel } from "./board.ts";
+import { label as chatLabel } from "./lib/chat-act.ts";
 import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, withoutThoughts } from "./lib/grouped.ts";
 import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
@@ -96,7 +96,7 @@ function artifactLabel(args: any, details: any, finished: boolean): string {
 function fallback(entry: Entry, done: boolean): string {
 	const { name, args } = entry;
 	const details = entry.result?.details as any;
-	if (name === "board") return boardLabel(args ?? {});
+	if (name === "chat") return chatLabel(args ?? {});
 	if (name === "subagent") return subagentLabel(args, details, done);
 	if (name === "artifact") return artifactLabel(args, details, done && !entry.isError);
 	const first = Object.values(args ?? {}).find((value) => typeof value === "string" && value.length > 0) as string | undefined;
@@ -241,7 +241,7 @@ export default function (pi: ExtensionAPI) {
 					open,
 					body: open ? body(item.id, entry, expanded, Math.max(10, width - 2)) : [],
 					...describe({ name: entry.name, args: entry.args, done, isError: entry.isError, details: entry.result?.details, output }, oneLine(fallback(entry, done))),
-					...(publishes(entry.name, entry.args) ? { unmarked: true, address: done && !entry.isError ? text((entry.result?.details as any)?.url) || undefined : undefined } : {}),
+					address: done && !entry.isError && publishes(entry.name, entry.args) ? text((entry.result?.details as any)?.url) || undefined : undefined,
 				});
 			}
 			// Colour only: the theme's italics for dim text stay out of the tree.

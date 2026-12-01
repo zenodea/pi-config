@@ -135,7 +135,9 @@ export interface Anchor {
 	y: number | null;
 }
 
-export type InboxType = "message" | "comment" | "action" | "chat" | "edit" | "focus";
+export type InboxType = "message" | "comment" | "action" | "chat" | "edit" | "focus" | "error";
+/** How many reports of page errors one version may send to its session. */
+const ERROR_REPORTS = 3;
 export interface InboxEntry {
 	type: InboxType;
 	text?: string;
@@ -840,6 +842,24 @@ export class Store {
 			if (meta.current === 0) throw new StoreError("FileNotFound");
 			if (expected !== undefined && (expected === 0 || expected > meta.current)) throw new StoreError("FileNotFound");
 			return this.appendInboxIn(dir, expected ?? meta.current, entry);
+		});
+	}
+
+	/**
+	 * What went wrong in the current version's page, for the owning session: the errors it has
+	 * not been told of yet for this version, in one line. Nothing is added when they are all
+	 * known, when the page shows an older version, or after three reports for one version, so a
+	 * page that is reloaded, or that fails again and again, does not keep the agent busy.
+	 */
+	reportErrors(id: string, shown: number, errors: string[]): InboxLine | undefined {
+		return this.lockedArtifact(id, (dir) => {
+			if (shown !== this.meta(dir).current) return undefined;
+			const before = this.inboxIn(dir, 0).filter((line) => line.type === "error" && line.version === shown);
+			if (before.length >= ERROR_REPORTS) return undefined;
+			const known = new Set(before.flatMap((line) => line.text.split("\n")));
+			const fresh = [...new Set(errors)].filter((error) => !known.has(error));
+			if (fresh.length === 0) return undefined;
+			return this.appendInboxIn(dir, shown, { type: "error", text: fresh.join("\n"), data: { version: shown } });
 		});
 	}
 

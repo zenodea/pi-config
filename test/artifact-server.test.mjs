@@ -153,6 +153,16 @@ test("artifact store: the inbox cursor advances, a torn line is dropped, data ro
 		assert.equal(s.readInbox(id).length, 3);
 		assert.deepEqual(s.takeInbox(id, "someone-else"), []);
 
+		// Page errors: only what is new for the current version, and no more than three reports of it.
+		assert.equal(s.reportErrors(id, 1, ["a", "b", "a"]).text, "a\nb");
+		assert.equal(s.reportErrors(id, 1, ["b", "a"]), undefined);
+		assert.equal(s.reportErrors(id, 1, ["b", "c"]).text, "c");
+		assert.equal(s.reportErrors(id, 1, ["d"]).type, "error");
+		assert.equal(s.reportErrors(id, 1, ["e"]), undefined);
+		s.addVersion(id, [{ path: "index.html", bytes: Buffer.from("page two") }]);
+		assert.equal(s.reportErrors(id, 1, ["f"]), undefined);
+		assert.deepEqual([s.reportErrors(id, 2, ["a"]).version, s.takeInbox(id).length], [2, 4]);
+
 		s.dataSet(id, "choices", [null, { n: 12 }, true]);
 		s.dataSet(id, "empty", null);
 		assert.equal(s.dataGet(id, "empty"), null);
@@ -201,7 +211,7 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 		const tokenized = `${path}?t=${daemon.token}`;
 		const first = await c.ask(200, "GET", tokenized);
 		assert.match(first.text, /Second version/);
-		assert.match(first.text, /<head><link rel="icon"[^>]*><meta name="pi-artifact" data-id="[A-Za-z0-9]{22}" data-kind="html" data-version="2" data-historical="false" data-mode="page" data-path="index.html" data-title="A &lt;Pinned&gt; page"><script src="\/_runtime.js"><\/script><title>/);
+		assert.match(first.text, /<head><link rel="icon"[^>]*><meta name="pi-artifact" data-id="[A-Za-z0-9]{22}" data-kind="html" data-version="2" data-historical="false" data-mode="page" data-path="index.html" data-title="A &lt;Pinned&gt; page"><script src="\/_runtime.js"><\/script><script src="\/_errors.js"><\/script><title>/);
 		assert.match(first.headers["content-security-policy"], /^default-src 'self'.*frame-ancestors 'none'/);
 		assert.equal(first.headers["cache-control"], "no-store");
 		assert.equal(first.headers["x-content-type-options"], "nosniff");

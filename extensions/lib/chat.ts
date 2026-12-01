@@ -1,0 +1,410 @@
+// The project's chat: the file and its rules, shared by chat.ts (the tool and the
+// delivery) and subagent.ts (the agents in their Rex tabs).
+//
+// Every pi session and subagent working in one project appends to one file,
+// <agent dir>/chats/--<project>--.jsonl, one JSON line per event. A change holds a
+// lock while it reads the chat and appends to it, so of two sessions claiming the
+// same task, one lands. The file is the only thing the sessions share.
+//
+// Who is told about a message is decided by the tags in its text: @parser tells the
+// agent parser, @everyone tells every session. A message or reply without a tag is
+// in the chat for whoever reads it, and nobody is told. The tags are read once, when
+// the message is written, and kept as its `to`.
+//
+// A thread is a message or a task, with an id (#3) and replies. A direct message is a
+// thread between the agents it names: only they find it in a listing and only they
+// write in it, and everything two of them say to each other is one thread. It is
+// private in where it goes, not locked: another agent can still read it by its id.
+// A task is waiting
+// (on tasks it needs), ready, claimed, blocked (for a person), completed, failed or
+// canceled. A claim is a lease of 30 minutes: it runs out unless renewed, so a
+// session that died gives its task back. Each claim raises the task's epoch, and
+// only the holder of the current epoch may settle it.
+//
+// The events:
+//   message  id, text, to (the names it tags; none tells nobody), report (a subagent's result),
+//            dm (a direct message: `to` are its other members)
+//   task     id, title, text, needs, to
+//   reply    on (thread id), text, to
+//   claim    task, epoch, until        renew  task, epoch, until
+//   settle   task, epoch, state (completed, failed, released, blocked), text, options
+//   set      task, state (open, canceled), choice
+//   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files
+//   idle     name: the agent's run ended with nothing to report
+//   gone     name: its tab is closed
+//   stop     name: end your current run
+// Each also carries `by` (the session that wrote it, as name@abcd) and `at`.
+
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, rmdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+/** How long a claim lasts without a renewal; any chat action renews it. */
+export const LEASE_MS = 30 * 60 * 1000;
+/** Failures after which an agent may not reopen a task: it should be rewritten instead. */
+export const RETRY_LIMIT = 3;
+
+export type State = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+type Base = "open" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+const BASES: readonly string[] = ["open", "claimed", "blocked", "completed", "failed", "canceled"];
+export const isOpen = (state: State) => state === "waiting" || state === "ready" || state === "claimed" || state === "blocked";
+
+/** Who acts: `id` is unique per session (main@a1b2), `name` is what a message or task is addressed to. */
+export interface Who {
+	id: string;
+	name: string;
+}
+/** The person, acting through /chat. */
+export const YOU: Who = { id: "you", name: "you" };
+export const nameOf = (id: string) => id.split("@")[0] ?? id;
+/** The tag that tells every session. */
+export const EVERYONE = "everyone";
+export const isFor = (who: Who, addressed: string[]) => addressed.includes(who.name) || addressed.includes(who.id) || addressed.includes(EVERYONE);
+
+/** The names a text tags: "@parser look at this" tags parser. An address like a@b.c tags nobody. */
+export function tagsIn(text: string): string[] {
+	return [...new Set([...text.matchAll(/(?:^|[\s(])@([a-z0-9_-]+)/gi)].map((match) => match[1]!.toLowerCase()))];
+}
+
+export interface Thread {
+	id: number;
+	/** Its place in the chat: the count of events up to it. */
+	seq: number;
+	task: boolean;
+	/** A task's title; empty for a message. */
+	title: string;
+	text: string;
+	by: string;
+	/** The agent names it tags, is a direct message to, or (a task) is meant for; empty for nobody in particular. */
+	to: string[];
+	/** A subagent's result, sent when its run ended. */
+	report: boolean;
+	/** A direct message: its author and `to` are its members. */
+	dm: boolean;
+	needs: number[];
+	base: Base;
+	holder?: string;
+	/** Who blocked it for a person, and so who goes on once it is decided. */
+	blocker?: string;
+	epoch: number;
+	until: number;
+	/** The result, the reason it failed, or what it is blocked on. */
+	outcome: string;
+	/** What a person may pick from to unblock it; empty for a plain approval. */
+	options: string[];
+	/** The option picked when it was unblocked. */
+	choice?: string;
+	failures: number;
+	replies: { by: string; text: string }[];
+}
+
+export interface Worktree {
+	root: string;
+	path: string;
+	branch: string;
+	cwd: string;
+}
+
+/** A subagent: a pi in its own Rex tab. */
+export interface Agent {
+	name: string;
+	/** The name of the agent that started it; its reports go there. */
+	parent: string;
+	/** The Rex pane it runs in. */
+	block: string;
+	/** The program it is: pi, or claude for Claude Code. */
+	harness: string;
+	purpose: string;
+	model: string;
+	thinking: string;
+	worktree?: Worktree;
+	/** The folder that holds what it was started with (its role prompt, a Claude Code child's launcher and hooks); removed when it is closed. */
+	files: string;
+	startedAt: number;
+	/** Where in the chat it was last given something to do, and where it last said its run ended. */
+	told: number;
+	reported: number;
+	gone: boolean;
+}
+/** The names of a direct message's members: who wrote it and who it is to. */
+export const membersOf = (thread: Thread) => [...new Set([nameOf(thread.by), ...thread.to.map(nameOf)])];
+export const isMember = (who: Who, thread: Thread) => membersOf(thread).includes(who.name);
+
+export const isWorking = (agent: Agent) => !agent.gone && agent.told > agent.reported;
+
+export type ChatEvent = Record<string, unknown>;
+
+const textOf = (event: ChatEvent, key: string) => (typeof event[key] === "string" ? (event[key] as string) : undefined);
+const numberOf = (event: ChatEvent, key: string) => (typeof event[key] === "number" ? (event[key] as number) : undefined);
+const namesOf = (event: ChatEvent, key: string) => (Array.isArray(event[key]) ? (event[key] as unknown[]).filter((name): name is string => typeof name === "string") : []);
+
+export class Chat {
+	threads: Thread[] = [];
+	agents = new Map<string, Agent>();
+	/** How many events have been applied: a place in the chat. */
+	seq = 0;
+
+	find(id: number): Thread | undefined {
+		return this.threads.find((thread) => thread.id === id);
+	}
+
+	nextId(): number {
+		return Math.max(0, ...this.threads.map((thread) => thread.id)) + 1;
+	}
+
+	state(thread: Thread, now: number): State {
+		if (thread.base === "claimed" && thread.until > now) return "claimed";
+		if (thread.base !== "open" && thread.base !== "claimed") return thread.base;
+		return thread.needs.some((need) => {
+			const other = this.find(need);
+			return other && other.base !== "completed";
+		})
+			? "waiting"
+			: "ready";
+	}
+
+	private thread(event: ChatEvent): Thread | undefined {
+		return this.find(numberOf(event, "task") ?? numberOf(event, "on") ?? -1);
+	}
+
+	/**
+	 * Who an event is for: the names or session ids whose run it starts. Asked before the event
+	 * is applied, because a settle clears the holder it speaks of.
+	 */
+	wakes(event: ChatEvent): string[] {
+		const kind = textOf(event, "type");
+		if (kind === "message" || kind === "task") return namesOf(event, "to");
+		const thread = this.thread(event);
+		if (!thread) return [];
+		// What is said in a direct message goes to its members.
+		if (kind === "reply" && thread.dm) return membersOf(thread);
+		// A reply goes to who it tags, and to nobody else.
+		if (kind === "reply") return namesOf(event, "to");
+		// How a task ended goes to who made it.
+		if (kind === "settle") return numberOf(event, "epoch") === thread.epoch && textOf(event, "state") !== "released" ? [thread.by] : [];
+		if (kind === "set") {
+			// A decision goes to who asked for it; a cancel to who is working on it.
+			if (thread.base === "blocked" && thread.blocker) return [thread.blocker];
+			if (textOf(event, "state") === "canceled" && thread.base === "claimed" && thread.holder) return [thread.holder];
+		}
+		return [];
+	}
+
+	apply(event: ChatEvent): void {
+		const woken = this.wakes(event);
+		this.seq++;
+		const kind = textOf(event, "type");
+		const by = textOf(event, "by") ?? "";
+		for (const agent of this.agents.values()) {
+			if (agent.name !== nameOf(by) && woken.some((who) => who === EVERYONE || nameOf(who) === agent.name)) agent.told = this.seq;
+		}
+		if (kind === "message" || kind === "task") {
+			const id = numberOf(event, "id");
+			if (id === undefined) return;
+			this.threads.push({
+				id,
+				seq: this.seq,
+				task: kind === "task",
+				title: textOf(event, "title") ?? "",
+				text: textOf(event, "text") ?? "",
+				by,
+				to: namesOf(event, "to"),
+				report: event.report === true,
+				dm: event.dm === true,
+				needs: Array.isArray(event.needs) ? event.needs.filter((need): need is number => typeof need === "number") : [],
+				base: "open",
+				epoch: 0,
+				until: 0,
+				outcome: "",
+				options: [],
+				failures: 0,
+				replies: [],
+			});
+			const reporter = event.report === true ? this.agents.get(nameOf(by)) : undefined;
+			if (reporter) reporter.reported = this.seq;
+			return;
+		}
+		if (kind === "agent") {
+			const name = textOf(event, "name");
+			if (!name) return;
+			const tree = event.worktree as Partial<Worktree> | undefined;
+			this.agents.set(name, {
+				name,
+				parent: textOf(event, "parent") ?? nameOf(by),
+				block: textOf(event, "block") ?? "",
+				harness: textOf(event, "harness") ?? "pi",
+				purpose: textOf(event, "purpose") ?? "",
+				model: textOf(event, "model") ?? "",
+				thinking: textOf(event, "thinking") ?? "",
+				worktree: tree && typeof tree.root === "string" && typeof tree.path === "string" && typeof tree.branch === "string" && typeof tree.cwd === "string" ? { root: tree.root, path: tree.path, branch: tree.branch, cwd: tree.cwd } : undefined,
+				files: textOf(event, "files") ?? "",
+				startedAt: numberOf(event, "at") ?? 0,
+				told: this.seq,
+				reported: 0,
+				gone: false,
+			});
+			return;
+		}
+		if (kind === "idle" || kind === "gone") {
+			const agent = this.agents.get(textOf(event, "name") ?? "");
+			if (agent && kind === "idle") agent.reported = this.seq;
+			if (agent && kind === "gone") agent.gone = true;
+			return;
+		}
+		const thread = this.thread(event);
+		if (!thread) return;
+		const epoch = numberOf(event, "epoch") ?? 0;
+		if (kind === "reply") {
+			thread.replies.push({ by, text: textOf(event, "text") ?? "" });
+		} else if (kind === "claim") {
+			thread.base = "claimed";
+			thread.holder = by;
+			thread.epoch = epoch;
+			thread.until = numberOf(event, "until") ?? 0;
+		} else if (kind === "renew") {
+			if (epoch === thread.epoch && thread.base === "claimed") thread.until = numberOf(event, "until") ?? thread.until;
+		} else if (kind === "settle") {
+			if (epoch !== thread.epoch) return;
+			const to = textOf(event, "state") === "released" ? "open" : textOf(event, "state");
+			if (!to || !BASES.includes(to)) return;
+			thread.base = to as Base;
+			thread.blocker = thread.base === "blocked" ? thread.holder : undefined;
+			thread.holder = undefined;
+			thread.outcome = textOf(event, "text") ?? "";
+			if (thread.base === "failed") thread.failures++;
+			if (thread.base === "blocked") {
+				thread.options = namesOf(event, "options");
+				thread.choice = undefined;
+			}
+		} else if (kind === "set") {
+			const to = textOf(event, "state");
+			if (!to || !BASES.includes(to)) return;
+			const wasBlocked = thread.base === "blocked";
+			thread.base = to as Base;
+			thread.holder = undefined;
+			thread.blocker = undefined;
+			if (wasBlocked && thread.base === "open") thread.choice = textOf(event, "choice");
+			if (thread.base === "open" && !wasBlocked) thread.outcome = "";
+		}
+	}
+}
+
+const ORDER: State[] = ["blocked", "claimed", "ready", "waiting", "completed", "failed", "canceled"];
+
+/** The tasks in the order they are listed: what waits for a person first, then open ones by state, then finished ones. */
+export function orderedTasks(chat: Chat, now: number): Thread[] {
+	return ORDER.flatMap((state) => chat.threads.filter((thread) => thread.task && chat.state(thread, now) === state));
+}
+
+// ── the file ────────────────────────────────────────────────────────────────
+
+/** The project a session chats in: a subagent shares its parent's, also from a worktree of its own. */
+export const projectOf = (ctx: { cwd: string }) => process.env.PI_CHAT_PROJECT || ctx.cwd;
+
+/** The chat file of a project, in pi's agent folder. */
+export function chatFile(agentDir: string, project: string): string {
+	return join(agentDir, "chats", `--${project.replace(/^\//, "").replace(/[/\\:]/g, "-")}--.jsonl`);
+}
+
+export function whoAmI(ctx: { sessionManager: { getSessionId(): string } }): Who {
+	const name = process.env.PI_SUBAGENT || "main";
+	return { id: `${name}@${ctx.sessionManager.getSessionId().slice(-4)}`, name };
+}
+
+export function sizeOf(file: string): number {
+	try {
+		return statSync(file).size;
+	} catch {
+		return 0;
+	}
+}
+
+/** The events in the file's bytes from `start` to `end` (its end by default), and where the last whole line stops. */
+export function readEvents(file: string, start: number, end = sizeOf(file)): { events: ChatEvent[]; offset: number } {
+	if (end <= start) return { events: [], offset: start };
+	const bytes = Buffer.alloc(end - start);
+	let fd: number;
+	try {
+		fd = openSync(file, "r");
+	} catch {
+		return { events: [], offset: start };
+	}
+	let got: number;
+	try {
+		got = readSync(fd, bytes, 0, bytes.length, start);
+	} finally {
+		closeSync(fd);
+	}
+	const whole = bytes.subarray(0, bytes.lastIndexOf(0x0a, got - 1) + 1);
+	const events: ChatEvent[] = [];
+	for (const line of whole.toString("utf8").split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			events.push(JSON.parse(line));
+		} catch {
+			// A line that does not parse is skipped.
+		}
+	}
+	return { events, offset: start + whole.length };
+}
+
+export function readChat(file: string): Chat {
+	const chat = new Chat();
+	for (const event of readEvents(file, 0).events) chat.apply(event);
+	return chat;
+}
+
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * One change to the chat. `act` sees the chat as it is now and records events with `add`;
+ * they reach the file only if `act` returns. The lock is a folder next to the file: making a
+ * folder either succeeds or fails as a whole, on every file system.
+ */
+export function change<T>(file: string, act: (chat: Chat, add: (event: ChatEvent) => void, now: number) => T): T {
+	mkdirSync(dirname(file), { recursive: true });
+	const lock = `${file}.lock`;
+	for (let tries = 0; ; tries++) {
+		try {
+			mkdirSync(lock);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			try {
+				// A change takes milliseconds: a lock this old was left by a session that died.
+				if (Date.now() - statSync(lock).mtimeMs > 10_000) rmdirSync(lock);
+			} catch {
+				// Someone else just removed it.
+			}
+			if (tries > 400) throw new Error("The chat is locked by another session.");
+			pause(25);
+		}
+	}
+	try {
+		const chat = readChat(file);
+		const pending: string[] = [];
+		const result = act(
+			chat,
+			(event) => {
+				chat.apply(event);
+				pending.push(`${JSON.stringify(event)}\n`);
+			},
+			Date.now(),
+		);
+		if (pending.length) appendFileSync(file, pending.join(""));
+		return result;
+	} finally {
+		rmdirSync(lock);
+	}
+}
+
+/** Add a message to the chat; returns its id. */
+export function say(file: string, me: Who, text: string, to: string[], report = false): number {
+	return change(file, (chat, add, now) => {
+		const id = chat.nextId();
+		add({ type: "message", by: me.id, at: now, id, text, ...(to.length ? { to } : {}), ...(report ? { report: true } : {}) });
+		return id;
+	});
+}
+
+/** Tell chat.ts, in this same pi, to read the file now: what a tool is about to announce is then already delivered. */
+export const POLL = "chat:poll";

@@ -5,7 +5,7 @@ import { basename, dirname } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { thoughtLabel } from "./thoughts.ts";
 
-export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "board" | "artifact" | "thinking" | "said";
+export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "chat" | "artifact" | "thinking" | "said";
 export type Color = "accent" | "success" | "error" | "dim" | "text";
 /** The two things the drawing needs from a theme. */
 export interface Paint {
@@ -25,45 +25,11 @@ const VERB: Record<Kind, string> = {
 	mcp: "Called",
 	other: "",
 	subagent: "",
-	board: "",
+	chat: "",
 	artifact: "",
 	thinking: "",
 	said: "",
 };
-
-function summary(kind: Kind, count: number): string {
-	const one = count === 1;
-	switch (kind) {
-		case "read":
-			return one ? "Read a file" : "Read files";
-		case "search":
-			return "Searched";
-		case "list":
-			return one ? "Listed a folder" : "Listed folders";
-		case "bash":
-			return one ? "Ran a command" : "Ran commands";
-		case "edit":
-			return one ? "Edited a file" : "Edited files";
-		case "write":
-			return one ? "Wrote a file" : "Wrote files";
-		case "web_search":
-			return "Searched the web";
-		case "web_fetch":
-			return one ? "Fetched a page" : "Fetched pages";
-		case "mcp":
-			return one ? "Called an MCP tool" : "Called MCP tools";
-		case "subagent":
-			return one ? "Used a subagent" : "Used subagents";
-		case "board":
-			return "Used the board";
-		case "artifact":
-			return one ? "Used an artifact" : "Used artifacts";
-		case "thinking":
-			return "Thought";
-		default:
-			return one ? "Called a tool" : "Called tools";
-	}
-}
 
 /** Neighbouring finished calls of these kinds share one line: "Read a.ts, b.ts". */
 const MERGES = new Set<Kind>(["read", "search", "list", "bash", "web_search", "web_fetch", "mcp"]);
@@ -72,7 +38,7 @@ export function kindOf(name: string): Kind {
 	if (name === "grep" || name === "find") return "search";
 	if (name === "ls") return "list";
 	if (/^mcp__.+?__./.test(name)) return "mcp";
-	return ["read", "bash", "edit", "write", "web_search", "web_fetch", "subagent", "board", "artifact"].includes(name) ? (name as Kind) : "other";
+	return ["read", "bash", "edit", "write", "web_search", "web_fetch", "subagent", "chat", "artifact"].includes(name) ? (name as Kind) : "other";
 }
 
 export interface Call {
@@ -90,8 +56,6 @@ export interface Call {
 	body: readonly string[];
 	/** A link shown after the line when it fits whole: a published artifact's address. */
 	address?: string;
-	/** A finished call that gets no success mark: a publication speaks for itself. */
-	unmarked?: boolean;
 }
 
 /** Untrusted text as one safe terminal line: no tool argument may bring its own control sequences. */
@@ -288,7 +252,7 @@ function runLine(paint: Paint, run: Run, width: number, spinner: string, suffix:
 	let spin = "";
 	if (!call.done) {
 		spin = `${paint.fg("accent", spinner)} `;
-		if (call.kind !== "subagent" && call.kind !== "board") {
+		if (call.kind !== "subagent" && call.kind !== "chat") {
 			prefix = "Running";
 			const seconds = Math.floor(call.elapsedMs / 1000);
 			if (call.elapsedMs > 2000) suffix = (seconds < 60 ? ` (${seconds}s)` : ` (${Math.floor(seconds / 60)}m${seconds % 60}s)`) + suffix;
@@ -315,16 +279,12 @@ export interface Row {
  * Each entry opens on its own; the group as a whole does not.
  */
 export function draw(paint: Paint, calls: Call[], width: number, spinner: string): Row[] {
-	const order: Kind[] = [];
-	const counts = new Map<Kind, number>();
+	let toolCount = 0;
 	const runs: Run[] = [];
 	let pending = false;
 	let failed = 0;
 	for (const call of calls) {
-		if (call.kind !== "thinking" && call.kind !== "said") {
-			if (!counts.has(call.kind)) order.push(call.kind);
-			counts.set(call.kind, (counts.get(call.kind) ?? 0) + 1);
-		}
+		if (call.kind !== "thinking" && call.kind !== "said") toolCount++;
 		pending ||= !call.done;
 		if (call.failed) failed++;
 		const previous = runs.at(-1);
@@ -336,18 +296,14 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 			runs.push({ first: call, values: [...call.values], ids: [call.id] });
 		}
 	}
-	const status = failed ? ` · ${failed} failed` : pending || (calls.length === 1 && calls[0]!.unmarked) ? "" : " ✓";
+	const status = failed ? ` · ${failed} failed` : "";
 	const bullet = paint.fg(pending ? "accent" : failed ? "error" : "success", "● ");
 	const rows: Row[] = [];
 	if (runs.length === 1) {
 		// With one entry the summary line is that entry.
 		rows.push({ text: bullet + runLine(paint, runs[0]!, width - 2, spinner, status, true), ids: runs[0]!.ids });
 	} else {
-		const named = order.slice(0, 3).map((kind, i) => {
-			const action = summary(kind, counts.get(kind)!);
-			return i === 0 ? action : action[0]!.toLowerCase() + action.slice(1);
-		});
-		const title = named.join(", ") + (order.length > 3 ? ", and more" : "") || "Thought";
+		const title = `${toolCount} tool call${toolCount === 1 ? "" : "s"}`;
 		rows.push({ text: bullet + fitted({ paint, color: pending ? "text" : "dim" }, "", [title], status, width - 2), ids: [] });
 	}
 	for (const [i, run] of runs.entries()) {
