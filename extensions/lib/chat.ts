@@ -6,26 +6,36 @@
 // lock while it reads the chat and appends to it, so of two sessions claiming the
 // same task, one lands. The file is the only thing the sessions share.
 //
+// A channel is a room inside the project's chat. Everyone working in the project is in
+// #main. An agent that starts subagents gets a team channel with them (main-team), where
+// their tasks and reports go, so other branches are not shown them. Agents make further
+// channels and add members. Anyone may read a channel; its members are who @everyone
+// reaches there, and who may change its tasks.
+//
 // Who is told about a message is decided by the tags in its text: @parser tells the
-// agent parser, @everyone tells every session. A message or reply without a tag is
-// in the chat for whoever reads it, and nobody is told. The tags are read once, when
-// the message is written, and kept as its `to`.
+// agent parser; @everyone tells the members of the channel it is said in; @children,
+// @siblings and @parent tell those agents; a channel's name tells its members. The tags
+// are turned into names once, when the message is written, and kept as its `to`. A
+// message or reply without a tag is in the chat for whoever reads it, and nobody is told.
+// A session that is told something says so with a `got`, which is the sender's receipt.
 //
 // A thread is a message or a task, with an id (#3) and replies. A direct message is a
-// thread between the agents it names: only they find it in a listing and only they
-// write in it, and everything two of them say to each other is one thread. It is
-// private in where it goes, not locked: another agent can still read it by its id.
-// A task is waiting
-// (on tasks it needs), ready, claimed, blocked (for a person), completed, failed or
-// canceled. A claim is a lease of 30 minutes: it runs out unless renewed, so a
-// session that died gives its task back. Each claim raises the task's epoch, and
-// only the holder of the current epoch may settle it.
+// thread between two agents: only they find it in a listing and only they write in it,
+// and everything they say to each other is one thread. It is private in where it goes,
+// not locked: another agent can still read it by its id.
+// A task is waiting (on tasks it needs), ready, claimed, blocked (for a person),
+// completed, failed or canceled. A claim is a lease of 30 minutes: it runs out unless
+// renewed, so a session that died gives its task back. Each claim raises the task's
+// epoch, and only the holder of the current epoch may settle it.
 //
 // The events:
-//   message  id, text, to (the names it tags; none tells nobody), report (a subagent's result),
-//            dm (a direct message: `to` are its other members)
-//   task     id, title, text, needs, to
+//   message  id, text, channel, to (who it tells; none tells nobody), report (a subagent's
+//            result), dm (a direct message: `to` is its other member)
+//   task     id, title, text, channel, needs, to
 //   reply    on (thread id), text, to
+//   got      seq (the place in the chat of the message or reply it was told)
+//   channel  name, members, team (the agent whose team it is)
+//   join     channel, names          leave  channel, names
 //   claim    task, epoch, until        renew  task, epoch, until
 //   settle   task, epoch, state (completed, failed, released, blocked), text, options
 //   set      task, state (open, canceled), choice
@@ -56,9 +66,11 @@ export interface Who {
 /** The person, acting through /chat. */
 export const YOU: Who = { id: "you", name: "you" };
 export const nameOf = (id: string) => id.split("@")[0] ?? id;
-/** The tag that tells every session. */
+/** The channel everyone working in the project is in. Also the name of a top-level session. */
+export const MAIN = "main";
+/** The tag that tells the members of the channel a message is said in. */
 export const EVERYONE = "everyone";
-export const isFor = (who: Who, addressed: string[]) => addressed.includes(who.name) || addressed.includes(who.id) || addressed.includes(EVERYONE);
+export const isFor = (who: Who, addressed: string[]) => addressed.includes(who.name) || addressed.includes(who.id);
 
 /** The names a text tags: "@parser look at this" tags parser. An address like a@b.c tags nobody. */
 export function tagsIn(text: string): string[] {
@@ -70,11 +82,13 @@ export interface Thread {
 	/** Its place in the chat: the count of events up to it. */
 	seq: number;
 	task: boolean;
+	/** The channel it is in; empty for a direct message. */
+	channel: string;
 	/** A task's title; empty for a message. */
 	title: string;
 	text: string;
 	by: string;
-	/** The agent names it tags, is a direct message to, or (a task) is meant for; empty for nobody in particular. */
+	/** The names it tells: who it tags, who a direct message is to, or who a task is meant for; empty for nobody in particular. */
 	to: string[];
 	/** A subagent's result, sent when its run ended. */
 	report: boolean;
@@ -94,7 +108,23 @@ export interface Thread {
 	/** The option picked when it was unblocked. */
 	choice?: string;
 	failures: number;
-	replies: { by: string; text: string }[];
+	replies: Reply[];
+}
+
+export interface Reply {
+	by: string;
+	text: string;
+	/** Its place in the chat, which a receipt names. */
+	seq: number;
+	to: string[];
+}
+
+export interface Channel {
+	name: string;
+	members: string[];
+	/** The agent whose team channel this is: it and the subagents it started. */
+	team?: string;
+	by: string;
 }
 
 export interface Worktree {
@@ -140,8 +170,38 @@ const namesOf = (event: ChatEvent, key: string) => (Array.isArray(event[key]) ? 
 export class Chat {
 	threads: Thread[] = [];
 	agents = new Map<string, Agent>();
+	channels = new Map<string, Channel>();
+	/** Receipts: for a message's or reply's place in the chat, the names that were told it. */
+	got = new Map<number, Set<string>>();
 	/** How many events have been applied: a place in the chat. */
 	seq = 0;
+
+	/** Who is in a channel. Everyone working in the project is in main. */
+	members(channel: string): string[] {
+		if (channel === MAIN) return [MAIN, ...[...this.agents.values()].filter((agent) => !agent.gone).map((agent) => agent.name)];
+		return this.channels.get(channel)?.members ?? [];
+	}
+
+	/** Whether `name` is in a channel. Everyone is in main, also a session that nobody started as a subagent. */
+	isIn(channel: string, name: string): boolean {
+		return channel === MAIN || this.members(channel).includes(name);
+	}
+
+	/** The channels `name` is a member of, main first. */
+	channelsOf(name: string): string[] {
+		return [MAIN, ...[...this.channels.values()].filter((channel) => channel.members.includes(name)).map((channel) => channel.name)];
+	}
+
+	/** The team channel of an agent: where it and the subagents it started talk. */
+	teamOf(name: string): string | undefined {
+		return [...this.channels.values()].find((channel) => channel.team === name)?.name;
+	}
+
+	/** The subagents `name` started that still run, and those they started, nearest first. */
+	descendants(name: string): Agent[] {
+		const children = [...this.agents.values()].filter((agent) => !agent.gone && agent.parent === name && agent.name !== name);
+		return [...children, ...children.flatMap((child) => this.descendants(child.name))];
+	}
 
 	find(id: number): Thread | undefined {
 		return this.threads.find((thread) => thread.id === id);
@@ -195,7 +255,7 @@ export class Chat {
 		const kind = textOf(event, "type");
 		const by = textOf(event, "by") ?? "";
 		for (const agent of this.agents.values()) {
-			if (agent.name !== nameOf(by) && woken.some((who) => who === EVERYONE || nameOf(who) === agent.name)) agent.told = this.seq;
+			if (agent.name !== nameOf(by) && woken.some((who) => nameOf(who) === agent.name)) agent.told = this.seq;
 		}
 		if (kind === "message" || kind === "task") {
 			const id = numberOf(event, "id");
@@ -204,6 +264,7 @@ export class Chat {
 				id,
 				seq: this.seq,
 				task: kind === "task",
+				channel: event.dm === true ? "" : (textOf(event, "channel") ?? MAIN),
 				title: textOf(event, "title") ?? "",
 				text: textOf(event, "text") ?? "",
 				by,
@@ -244,6 +305,26 @@ export class Chat {
 			});
 			return;
 		}
+		if (kind === "got") {
+			const seq = numberOf(event, "seq");
+			if (seq === undefined) return;
+			const told = this.got.get(seq) ?? new Set<string>();
+			told.add(nameOf(by));
+			this.got.set(seq, told);
+			return;
+		}
+		if (kind === "channel") {
+			const name = textOf(event, "name");
+			if (name && name !== MAIN && !this.channels.has(name)) this.channels.set(name, { name, members: [...new Set(namesOf(event, "members"))], team: textOf(event, "team"), by });
+			return;
+		}
+		if (kind === "join" || kind === "leave") {
+			const channel = this.channels.get(textOf(event, "channel") ?? "");
+			if (!channel) return;
+			const names = namesOf(event, "names");
+			channel.members = kind === "join" ? [...new Set([...channel.members, ...names])] : channel.members.filter((member) => !names.includes(member));
+			return;
+		}
 		if (kind === "idle" || kind === "gone") {
 			const agent = this.agents.get(textOf(event, "name") ?? "");
 			if (agent && kind === "idle") agent.reported = this.seq;
@@ -254,7 +335,7 @@ export class Chat {
 		if (!thread) return;
 		const epoch = numberOf(event, "epoch") ?? 0;
 		if (kind === "reply") {
-			thread.replies.push({ by, text: textOf(event, "text") ?? "" });
+			thread.replies.push({ by, text: textOf(event, "text") ?? "", seq: this.seq, to: namesOf(event, "to") });
 		} else if (kind === "claim") {
 			thread.base = "claimed";
 			thread.holder = by;
@@ -397,13 +478,28 @@ export function change<T>(file: string, act: (chat: Chat, add: (event: ChatEvent
 	}
 }
 
-/** Add a message to the chat; returns its id. */
-export function say(file: string, me: Who, text: string, to: string[], report = false): number {
+/** Add a message to the chat, in main unless a channel is named; returns its id. */
+export function say(file: string, me: Who, text: string, to: string[], report = false, channel: string = MAIN): number {
 	return change(file, (chat, add, now) => {
 		const id = chat.nextId();
-		add({ type: "message", by: me.id, at: now, id, text, ...(to.length ? { to } : {}), ...(report ? { report: true } : {}) });
+		add({ type: "message", by: me.id, at: now, id, text, ...(channel !== MAIN ? { channel } : {}), ...(to.length ? { to } : {}), ...(report ? { report: true } : {}) });
 		return id;
 	});
+}
+
+/** A subagent's result, for the agent that started it: said in that agent's team channel. */
+export function report(file: string, me: Who, parent: string, text: string): number {
+	return change(file, (chat, add, now) => {
+		const id = chat.nextId();
+		const channel = chat.teamOf(parent) ?? MAIN;
+		add({ type: "message", by: me.id, at: now, id, text, ...(channel !== MAIN ? { channel } : {}), to: [parent], report: true });
+		return id;
+	});
+}
+
+/** Say that this session was told the messages at these places in the chat: the senders' receipts. */
+export function acknowledge(file: string, me: Who, seqs: number[]): void {
+	if (seqs.length) change(file, (_chat, add, now) => seqs.forEach((seq) => add({ type: "got", by: me.id, at: now, seq })));
 }
 
 /** Tell chat.ts, in this same pi, to read the file now: what a tool is about to announce is then already delivered. */

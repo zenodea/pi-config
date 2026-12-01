@@ -17,20 +17,25 @@
 //   hook post-tool  the same, added after a tool call, so an agent at work hears it
 //   hook stop       the same, as a reason to go on; with nothing new, my final answer
 //                   goes to the chat as my report
-//   hook watch      started when I go idle: waits for something for me, then wakes me
+//   hook watch      waits for something for me while I am idle, then wakes me. It is started
+//                   at every prompt, tool call and stop, and one stays
 //   hook end        says I am gone
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, announce, type ChatCall, wait } from "./chat-act.ts";
-import { change, Chat, isFor, nameOf, readEvents, say, sizeOf, type Who } from "./chat.ts";
+import { actConfirmed, announce, type ChatCall, wait } from "./chat-act.ts";
+import { change, Chat, isFor, nameOf, readEvents, report, type Who } from "./chat.ts";
 
 const HELP = `pi-chat: the project's chat, shared with the other agents working here.
 
-  pi-chat read [ID] [--all]            the open tasks and latest messages, or one thread
-  pi-chat say TEXT [--on ID]           say something; @name or @everyone in TEXT decides who is told now
-  pi-chat dm NAME[,NAME] TEXT          a direct message that only you and they find and write in
-  pi-chat task TITLE [--text T] [--to NAME] [--needs 1,2]
+  pi-chat read [ID] [--all] [--channel C]   your channels and direct messages, one channel, or one thread
+  pi-chat say TEXT [--on ID] [--channel C]  say something, in #main unless a channel is named;
+                                       tags in TEXT decide who is told now: @name, @everyone (the
+                                       channel's members), @parent, @siblings, @children
+  pi-chat dm NAME[,NAME] TEXT          a direct message that only you and that agent find and write in
+  pi-chat channel NAME [MEMBER,MEMBER] make a channel, add members to one, or join it
+  pi-chat leave NAME
+  pi-chat task TITLE [--text T] [--to NAME] [--needs 1,2] [--channel C]
   pi-chat claim [ID]                   take a task (none: the next one ready for you)
   pi-chat complete ID TEXT             the result
   pi-chat fail ID TEXT                 why it failed
@@ -44,7 +49,8 @@ Examples:
   pi-chat dm main "the tests need the old key names"
   pi-chat claim && pi-chat complete 4 "src/parse.ts written; npm test passes"
 
-A message without a tag tells nobody: it is only found by reading the chat.`;
+A message without a tag tells nobody: it is only found by reading the chat.
+Saying something that tells someone answers with who has it and who has not confirmed yet.`;
 
 const need = (name: string): string => {
 	const value = process.env[name];
@@ -77,13 +83,17 @@ function call(command: string, words: string[], flags: Record<string, string>): 
 	const text = (from: number) => words.slice(from).join(" ") || undefined;
 	switch (command) {
 		case "read":
-			return { action: "read", id: words[0] ? id(words[0]) : undefined, state: flags.all ? "all" : undefined };
+			return { action: "read", id: words[0] ? id(words[0]) : undefined, state: flags.all ? "all" : undefined, channel: flags.channel };
 		case "say":
-			return { action: "say", text: text(0), id: flags.on ? id(flags.on, "--on") : undefined };
+			return { action: "say", text: text(0), id: flags.on ? id(flags.on, "--on") : undefined, channel: flags.channel };
+		case "channel":
+			return { action: "channel", channel: words[0], to: list(words[1]) };
+		case "leave":
+			return { action: "leave", channel: words[0] };
 		case "dm":
 			return { action: "dm", to: list(words[0]), text: text(1) };
 		case "task":
-			return { action: "create", title: text(0), text: flags.text, to: list(flags.to), needs: list(flags.needs)?.map((need) => id(need, "--needs")) };
+			return { action: "create", title: text(0), text: flags.text, to: list(flags.to), needs: list(flags.needs)?.map((need) => id(need, "--needs")), channel: flags.channel };
 		case "claim":
 			return { action: "claim", id: words[0] ? id(words[0]) : undefined };
 		case "complete":
@@ -105,10 +115,10 @@ function call(command: string, words: string[], flags: Record<string, string>): 
 
 // ── what the hooks do ───────────────────────────────────────────────────────
 
-/** What I was told since the last time I asked, oldest first. Each event is given out once. */
+/** What I was told since the last time I asked, oldest first. Each event is given out once, and the sender gets its receipt. */
 function inbox(file: string, me: Who, state: string): string[] {
 	// Under the chat's lock, so two hooks running at once do not tell me the same thing twice.
-	return change(file, (_chat, _add, now) => {
+	return change(file, (_chat, add, now) => {
 		const cursor = join(state, "cursor");
 		const from = existsSync(cursor) ? Number(readFileSync(cursor, "utf8")) || 0 : Number(process.env.PI_CHAT_FROM) || 0;
 		const chat = new Chat();
@@ -120,9 +130,12 @@ function inbox(file: string, me: Who, state: string): string[] {
 			chat.apply(event);
 			if (event.by === me.id || !isFor(me, woken)) continue;
 			const text = announce(chat, event, now);
-			if (text) told.push(text);
+			if (!text) continue;
+			told.push(text);
+			if (event.type === "message" || event.type === "reply" || event.type === "task") add({ type: "got", by: me.id, at: now, seq: chat.seq });
 		}
 		mkdirSync(state, { recursive: true });
+		// What was just added lies after this place, and is passed over as my own next time.
 		writeFileSync(cursor, String(read.offset));
 		return told;
 	});
@@ -138,14 +151,24 @@ const stdin = (): any => {
 
 async function hook(kind: string, file: string, me: Who, state: string): Promise<number> {
 	const watcher = join(state, "watcher");
-	const stopWatcher = () => {
+	// While this file is there, a run of mine is going on, and what arrives reaches it through its own hooks.
+	const busy = join(state, "busy");
+	const watching = (): number | undefined => {
 		try {
-			process.kill(Number(readFileSync(watcher, "utf8")));
+			const pid = Number(readFileSync(watcher, "utf8"));
+			process.kill(pid, 0);
+			return pid;
 		} catch {
-			// There was none, or it has ended.
+			return undefined;
 		}
 	};
+	const setBusy = (on: boolean) => {
+		mkdirSync(state, { recursive: true });
+		if (on) writeFileSync(busy, "");
+		else rmSync(busy, { force: true });
+	};
 	if (kind === "prompt" || kind === "post-tool") {
+		if (kind === "prompt") setBusy(true);
 		const told = inbox(file, me, state);
 		if (!told.length) return 0;
 		// A prompt hook's plain output is added to the prompt; after a tool call it takes the JSON form.
@@ -160,25 +183,26 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 			return 0;
 		}
 		const answer = typeof input.last_assistant_message === "string" ? input.last_assistant_message.trim() : "";
-		say(file, me, answer || "(the subagent ended without a reply)", [need("PI_CHAT_PARENT")], true);
+		report(file, me, need("PI_CHAT_PARENT"), answer || "(the subagent ended without a reply)");
+		setBusy(false);
 		return 0;
 	}
 	if (kind === "watch") {
-		// One watcher at a time: the one a later stop starts replaces this one.
-		stopWatcher();
+		// The harness starts one of these at every prompt, tool call and stop; one stays. So there is a
+		// watcher after a run that was interrupted too, which ends without the stop that would start one.
+		if (watching()) return 0;
 		mkdirSync(state, { recursive: true });
 		writeFileSync(watcher, String(process.pid));
-		let size = -1;
 		const harness = process.ppid;
 		for (;;) {
 			// The harness that started me is gone, and I was handed to another parent.
 			if (process.ppid !== harness) return 0;
-			const now = sizeOf(file);
-			if (now !== size) {
-				size = now;
+			// Only an idle agent is woken: one at work is told by its prompt, tool and stop hooks.
+			if (!existsSync(busy)) {
 				const told = inbox(file, me, state);
 				if (told.length) {
-					// Exit code 2 from this hook wakes the agent, with what is written here.
+					// Exit code 2 from this hook wakes the agent, with what is written here: a run begins.
+					setBusy(true);
 					process.stderr.write(told.join("\n\n"));
 					return 2;
 				}
@@ -187,7 +211,8 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		}
 	}
 	if (kind === "end") {
-		stopWatcher();
+		const pid = watching();
+		if (pid) process.kill(pid);
 		change(file, (_chat, add, now) => add({ type: "gone", by: me.id, at: now, name: me.name }));
 		rmSync(state, { recursive: true, force: true });
 		return 0;
@@ -206,7 +231,7 @@ async function main(): Promise<number> {
 	if (command === "hook") return hook(rest[0] ?? "", file, me, need("PI_CHAT_STATE"));
 	const { words, flags } = parse(rest);
 	const what = call(command, words, flags);
-	console.log(what.action === "wait" ? await wait(file, me, what, undefined) : act(file, me, false, what));
+	console.log(what.action === "wait" ? await wait(file, me, what, undefined) : await actConfirmed(file, me, false, what));
 	return 0;
 }
 

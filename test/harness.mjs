@@ -54,13 +54,12 @@ export const hasRex = spawnSync("rex", ["version"], { encoding: "utf8" }).status
  * Start pi with this repo's extensions and the scripted model.
  * `rex: true` gives it a Rex session of its own to open subagents in; nobody is shown that session,
  * and close() removes it. Without it pi is told it is not in Rex, so no test opens a tab in mine.
- * `cwd` runs pi in a folder that exists already, in place of a new empty one.
  * Returns { run(prompt), events, agentDir, cwd, close() }.
  */
-export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false, cwd: given } = {}) {
+export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "pi-config-test-"));
 	const agentDir = join(base, "agent");
-	const cwd = given ?? join(base, "project");
+	const cwd = join(base, "project");
 	mkdirSync(cwd, { recursive: true });
 	const installed = spawnSync(join(repo, "install.sh"), { env: { ...process.env, PI_CODING_AGENT_DIR: agentDir }, encoding: "utf8" });
 	if (installed.status !== 0) throw new Error(`install.sh failed: ${installed.stderr}`);

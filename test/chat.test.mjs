@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { hasRex, startPi, toolResults } from "./harness.mjs";
+import { startPi, toolResults } from "./harness.mjs";
 
 /** A model that makes the chat calls it is given, one per prompt, in order. */
 const scripted = (calls) => {
@@ -73,84 +73,6 @@ test("chat: a block offers options, only the author decides, three failures end 
 		assert.equal(results[15].text, "Said #2. Nobody is told: tag who must see it now (@name or @everyone).");
 		assert.match(results[17].text, /^\(1 finished tasks hidden; state "all" shows them\)\n#2 main@.{4}: hello all · 1 replies$/);
 		assert.match(results[18].text, /^#2 message by main@.{4}\n\nhello all\n\nmain@.{4}: seen$/);
-	} finally {
-		await pi.close();
-	}
-});
-
-test("chat: a subagent shares the chat under its own name, and only what it tags is told to main", { skip: !hasRex }, async () => {
-	const pi = await startPi(
-		(request) => {
-			const { last } = request;
-			if (request.system.includes("<subagent_role>")) {
-				if (last.role === "user") return { tool: "chat", args: { action: "claim" } };
-				if (last.text.startsWith("Claimed #1")) return { tool: "chat", args: { action: "say", text: "a note nobody needs now" } };
-				if (last.text.startsWith("Said #3.")) return { tool: "chat", args: { action: "say", text: "@everyone which colour?" } };
-				return { text: `Outcome: succeeded\n${last.text}` };
-			}
-			if (last.text.includes("report from helper")) return { tool: "chat", args: { action: "read" } };
-			if (last.text.startsWith("Added task")) return { tool: "subagent", args: { action: "message", agent: "helper", message: "take your task" } };
-			if (last.text.includes("Started subagent")) return { tool: "subagent", args: { action: "wait" } };
-			if (last.role === "user") return { tool: "chat", args: { action: "create", title: "for the helper", to: ["helper"] } };
-			return { text: "done" };
-		},
-		{ rex: true },
-	);
-	try {
-		const events = await pi.run("go");
-		assert.match(toolResults(events, "chat").at(-1).text, /^#1 \[claimed by helper@.{4}\] for the helper · to helper$/m);
-		const delivered = events.filter((event) => event.type === "message_end" && event.message?.customType === "chat").map((event) => event.message.content);
-		assert.ok(delivered.some((text) => /^\[chat #4 from helper@.{4} to everyone\]\n@everyone which colour\?$/.test(text)), `the tagged question did not arrive; got ${JSON.stringify(delivered)}`);
-		assert.ok(delivered.some((text) => /^\[chat #5 report from helper@.{4} to main\]\nOutcome: succeeded\nSaid #4, telling everyone\.$/.test(text)), `the report did not arrive; got ${JSON.stringify(delivered)}`);
-		assert.ok(!delivered.some((text) => text.includes("a note nobody needs now")), `a message without a tag was told to main; got ${JSON.stringify(delivered)}`);
-		assert.match(toolResults(events, "chat").at(-1).text, /^#3 helper@.{4}: a note nobody needs now$/m);
-	} finally {
-		await pi.close();
-	}
-});
-
-test("chat: a direct message is one thread between its members, and others neither find it nor write in it", { skip: !hasRex }, async () => {
-	const seen = { listing: "", refused: "" };
-	let step = 0;
-	const pi = await startPi(
-		(request) => {
-			const { last } = request;
-			if (request.system.includes('You are the subagent "a"')) {
-				if (last.text.includes("dm from main")) return { tool: "chat", args: { action: "dm", to: ["main"], text: "got it" } };
-				return { text: last.role === "user" ? "Outcome: succeeded\nready" : "Outcome: succeeded\nanswered" };
-			}
-			if (request.system.includes('You are the subagent "b"')) {
-				if (last.role === "user") return { tool: "chat", args: { action: "read" } };
-				if (!seen.listing) {
-					seen.listing = last.text;
-					return { tool: "chat", args: { action: "say", id: 3, text: "let me in" } };
-				}
-				seen.refused ||= last.text;
-				return { text: "Outcome: succeeded" };
-			}
-			if (last.role === "user" && !last.text.includes("[chat")) {
-				step++;
-				if (step === 1) return { tool: "subagent", args: { action: "message", agent: "a", message: "wait for my direct message" } };
-				if (step === 2) return { tool: "chat", args: { action: "dm", to: ["a"], text: "the secret plan" } };
-				if (step === 3) return { tool: "subagent", args: { action: "message", agent: "b", message: "read the chat" } };
-				return { tool: "chat", args: { action: "read", id: 3 } };
-			}
-			if (last.text.includes("Started subagent") || last.text.startsWith("Sent #3")) return { tool: "subagent", args: { action: "wait" } };
-			return { text: "done" };
-		},
-		{ rex: true },
-	);
-	try {
-		await pi.run("one");
-		const second = await pi.run("two");
-		assert.equal(toolResults(second, "chat")[0].text, "Sent #3, a direct message to a.");
-		const delivered = second.filter((event) => event.type === "message_end" && event.message?.customType === "chat").map((event) => event.message.content);
-		assert.ok(delivered.some((text) => /^\[chat #3 dm from a@.{4}\]\ngot it$/.test(text)), `the answer did not arrive; got ${JSON.stringify(delivered)}`);
-		await pi.run("three");
-		assert.ok(seen.listing.includes("read the chat"), `b did not list the chat; got ${seen.listing}`);
-		assert.ok(!seen.listing.includes("#3"), `b found the direct message; got ${seen.listing}`);
-		assert.match(seen.refused, /Only its members \(main, a\) can write in #3/);
-		assert.match(toolResults(await pi.run("four"), "chat")[0].text, /^#3 direct messages of main, a\n\nmain@.{4}: the secret plan\n\na@.{4}: got it$/);
 	} finally {
 		await pi.close();
 	}

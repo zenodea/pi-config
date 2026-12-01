@@ -28,8 +28,8 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { type ChatCall, act, announce, label, list, wait } from "./lib/chat-act.ts";
-import { Chat, chatFile, isFor, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
+import { type ChatCall, act, actConfirmed, announce, label, list, wait } from "./lib/chat-act.ts";
+import { acknowledge, Chat, chatFile, isFor, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen } from "./lib/chat-screen.ts";
 
 const MESSAGE = "chat";
@@ -37,24 +37,28 @@ const MESSAGE = "chat";
 const POLL_MS = 500;
 
 const DESCRIPTION = `The project's chat, shared by every pi session and subagent working in this project: messages, and tasks with states. Each thread has an id (#3) and replies.
-Tags in the text decide who is told: @name tells that agent now, @everyone tells every agent (use it rarely: each one stops to read it). A message or reply without a tag tells nobody; it is only found by reading the chat. What you are told reaches you as a message that starts with [chat ...]: what tags you, a direct message to you, a task meant for you, how a task you made ended.
+It has channels. Everyone is in #main. An agent that starts subagents shares a team channel with them (named after it, as in #main-team), where their tasks and reports go. Anyone may make another channel and add members. Anyone can read any channel; a channel's members are who @everyone reaches there, and only they change its tasks.
+Tags in the text decide who is told: @name tells that agent now; @everyone tells the members of the channel you say it in (use it rarely: each one stops to read it); @children, @siblings and @parent tell those agents; a channel's name tells its members. A message or reply without a tag tells nobody; it is only found by reading the chat. What you are told reaches you as a message that starts with [chat ...]: what tags you, a direct message to you, a task meant for you, how a task you made ended.
+Saying something that tells someone answers with its receipts: who has it, and who has not confirmed yet (an agent at work may take a while; one that is closed never does).
 A task is waiting (on the tasks it needs), ready, claimed, blocked (until a person unblocks it), completed, failed or canceled. A claim lasts 30 minutes and any chat action renews it; complete, fail, release or block a task you claimed. A task addressed \`to\` an agent goes to that agent first.
 Actions:
-- read: the open tasks and the latest messages (state: "all" also shows finished tasks); with id, one thread in full.
-- say (text, with @name or @everyone for who must see it now; id: reply on that thread). Everyone can read what is said.
-- dm (to, text): a direct message. Only you and the agents in \`to\` find it in the chat and only you and they can write in it; all you say to each other is one thread, and their answer reaches you by itself.
-- create (title, text, needs, to) or plan (tasks: [{key, title, text, needs: [earlier keys or task ids], to}]): add tasks.
+- read: your channels, each with its open tasks and latest messages, and your direct messages (state: "all" also shows finished tasks; channel: just that one, also one you are not in); with id, one thread in full, with who has been told each message.
+- say (text, with tags for who must see it now; channel: where, #main if left out; id: reply on that thread). Everyone can read what is said.
+- dm (to, text): a direct message. Only you and that agent find it in the chat and only the two of you can write in it; all you say to each other is one thread, and its answer reaches you by itself. To several names it is one direct message each.
+- channel (channel: its name; to: members to add): make a channel, add members to one you are in, or with no to, join it. leave (channel).
+- create (title, text, needs, to, channel) or plan (tasks: [{key, title, text, needs: [earlier keys or task ids], to}], channel): add tasks.
 - claim (id, or none for the next task ready for you), then complete (id, text: the result), fail (id, text: why), release (id: give it back), or block (id, text: what a person must do or decide; options: 2-9 choices when it is a decision).
 - unblock (id; text: the option picked, when it offered options), reopen, cancel (id): tasks you created. A decided task carries the choice; read it before you go on.
 - A task that failed 3 times cannot be reopened by an agent: rewrite it as a new task, smaller or with what the failures taught, and cancel the old one.
 - wait (id, timeout_seconds): until that task is settled or gets a reply; without id, until a task is ready for you. An answer reaches you anyway once your turn ends, so wait only when you cannot go on without it.`;
 
 const PARAMETERS = Type.Object({
-	action: StringEnum(["read", "say", "dm", "create", "plan", "claim", "complete", "fail", "release", "block", "unblock", "reopen", "cancel", "wait"] as const),
+	action: StringEnum(["read", "say", "dm", "channel", "leave", "create", "plan", "claim", "complete", "fail", "release", "block", "unblock", "reopen", "cancel", "wait"] as const),
 	id: Type.Optional(Type.Integer({ description: "Thread id, as in #3" })),
+	channel: Type.Optional(Type.String({ description: "A channel's name, as in main-team. say, create, plan: where it goes (main if left out). read: the one to list. channel, leave: the one meant." })),
 	title: Type.Optional(Type.String()),
 	text: Type.Optional(Type.String({ description: "A message, details, a result, a reason, or a reply" })),
-	to: Type.Optional(Type.Array(Type.String(), { description: "dm: who it is to. create: the agent the task is meant for. say takes @tags in its text instead." })),
+	to: Type.Optional(Type.Array(Type.String(), { description: "dm: who it is to. create: the agent the task is meant for. channel: the members to add. say takes @tags in its text instead." })),
 	needs: Type.Optional(Type.Array(Type.Integer(), { description: "Ids of tasks that must complete first" })),
 	options: Type.Optional(Type.Array(Type.String(), { description: "block: the choices a person picks from" })),
 	tasks: Type.Optional(
@@ -111,6 +115,8 @@ export default function (pi: ExtensionAPI) {
 			if (!read.events.length) return;
 			offset = read.offset;
 			const now = Date.now();
+			// The messages this session is told now: saying so is the sender's receipt.
+			const told: number[] = [];
 			for (const next of read.events) {
 				const woken = chat.wakes(next);
 				chat.apply(next);
@@ -125,9 +131,11 @@ export default function (pi: ExtensionAPI) {
 				const first = text.split("\n")[0] ?? "";
 				const details: Details = { head: first.slice(1, first.indexOf("]")), rest: first.slice(first.indexOf("]") + 1).trim() };
 				pi.sendMessage({ customType: MESSAGE, content: text, display: true, details }, { deliverAs: "steer", triggerTurn: true });
+				if (next.type === "message" || next.type === "reply" || next.type === "task") told.push(chat.seq);
 			}
 			if (ctx.hasUI) showBlocked(ctx);
 			screen?.refresh();
+			acknowledge(path, me, told);
 		};
 		if (ctx.hasUI) showBlocked(ctx);
 		timer = setInterval(() => {
@@ -163,7 +171,7 @@ export default function (pi: ExtensionAPI) {
 		],
 		parameters: PARAMETERS,
 		async execute(_id, params, signal, _onUpdate, ctx) {
-			const text = params.action === "wait" ? await wait(file(ctx), whoAmI(ctx), params, signal) : act(file(ctx), whoAmI(ctx), false, params);
+			const text = params.action === "wait" ? await wait(file(ctx), whoAmI(ctx), params, signal) : await actConfirmed(file(ctx), whoAmI(ctx), false, params);
 			poll();
 			return { content: [{ type: "text", text }], details: undefined };
 		},
@@ -173,11 +181,17 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("chat", {
-		description: "The project's chat: what agents say and the tasks they share. /chat text says something, and @name or @everyone in it decides who is told; without text: approve, cancel, reopen, reply",
+		description: "The project's chat: its channels, what agents say and the tasks they share. /chat text says something in #main (/chat #channel text elsewhere), and @name or @everyone in it decides who is told; without text: the chat as a screen",
 		handler: async (args, ctx) => {
 			const said = args.trim();
 			if (said) {
-				ctx.ui.notify(act(file(ctx), YOU, true, { action: "say", text: said }), "info");
+				// "/chat #main-team text" says it in that channel.
+				const named = /^#([a-z0-9_-]+)\s+/i.exec(said);
+				try {
+					ctx.ui.notify(act(file(ctx), YOU, true, { action: "say", text: named ? said.slice(named[0].length) : said, channel: named?.[1] }), "info");
+				} catch (error) {
+					ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				}
 				return;
 			}
 			if (ctx.mode !== "tui") return ctx.ui.notify(list(readChat(file(ctx)), Date.now(), false, YOU, true), "info");
@@ -197,7 +211,7 @@ export default function (pi: ExtensionAPI) {
 							keys,
 							{
 								read: () => chat,
-								say: (text, id) => done(me({ action: "say", text, id })),
+								say: (text, id, channel) => done(me({ action: "say", text, id, channel })),
 								unblock: (id, choice) => done(me({ action: "unblock", id, text: choice })),
 								reopen: (id) => done(me({ action: "reopen", id })),
 								cancel: (id) => done(me({ action: "cancel", id })),

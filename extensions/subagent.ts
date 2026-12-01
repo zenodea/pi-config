@@ -14,8 +14,14 @@
  *   stop     end a child's current run
  *   close    close its tab
  *
- * Children cannot start children. They live in their tabs after this pi ends
- * or reloads: a new session finds them in the chat.
+ * A child can start children of its own, the same way. Whoever starts
+ * subagents shares a team channel with them (main-team, parser-team), where
+ * their tasks and reports go; closing an agent closes the ones it started.
+ * Every tab opens in the Rex session that holds the pane of the agent the
+ * user started, whoever in its tree starts the child and wherever tabs were
+ * moved since: that session is where the whole team is, and closing it ends
+ * the team. They live in their tabs after this pi ends or reloads: a new
+ * session finds them in the chat.
  *
  *   harness "claude"  the child is Claude Code instead of pi, on my Claude login.
  *                     It has no pi extension, so it gets the pi-chat command
@@ -47,7 +53,8 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { type Agent, change, type Chat, chatFile, EVERYONE, isFor, isWorking, POLL, projectOf, readChat, say, sizeOf, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
+import { RESERVED } from "./lib/chat-act.ts";
+import { type Agent, change, type Chat, chatFile, isFor, isWorking, MAIN, POLL, projectOf, readChat, report, sizeOf, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
 const NAME = /^[a-z0-9_-]{1,64}$/;
@@ -60,6 +67,8 @@ const TURNS_ENV = "PI_SUBAGENT_MAX_TURNS";
 const FILES_ENV = "PI_SUBAGENT_FILES";
 /** The exit code of a rex command whose target does not exist. */
 const REX_MISSING = 3;
+/** Set in a child's environment, and handed on to its children: the Rex pane of the agent the user started, whose session every tab of the team opens in. */
+const ROOT_ENV = "PI_ROOT_BLOCK";
 /** The command a child that is not pi uses the chat with. */
 const CHAT_CLI = fileURLToPath(new URL("./lib/chat-cli.ts", import.meta.url));
 /** How long a Claude Code child's watcher may wait for a message, in seconds: a day. */
@@ -214,18 +223,25 @@ function claudeCommand(files: string, promptFile: string, chat: { file: string; 
 	const launcher = join(files, "pi-chat");
 	const node = /^node(\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : "node";
 	const env = { PI_CHAT_FILE: chat.file, PI_CHAT_ID: chat.id, PI_CHAT_PARENT: chat.parent, PI_CHAT_STATE: files, PI_CHAT_FROM: String(chat.from) };
+	// Its first run starts with it: until that run's stop, what arrives reaches it through the run's own hooks.
+	writeFileSync(join(files, "busy"), "");
 	writeFileSync(launcher, `#!/bin/sh\n${Object.entries(env).map(([key, value]) => `${key}=${quote(value)}`).join(" ")} exec ${quote(node)} ${quote(CHAT_CLI)} "$@"\n`);
 	chmodSync(launcher, 0o700);
 	const run = (kind: string, more: Record<string, unknown> = {}) => ({ type: "command", command: `${quote(launcher)} hook ${kind}`, ...more });
+	const watch = run("watch", { asyncRewake: true, timeout: WATCH_SECONDS });
 	const settings = join(files, "settings.json");
 	writeFileSync(
 		settings,
 		JSON.stringify({
 			hooks: {
-				UserPromptSubmit: [{ hooks: [run("prompt")] }],
+				// The watcher wakes it for a message that arrives while it is idle. One is started wherever a run
+				// can be seen to go on, because a run that is interrupted ends without the stop that would start one.
+				SessionStart: [{ hooks: [watch] }],
+				UserPromptSubmit: [{ hooks: [run("prompt"), watch] }],
+				PreToolUse: [{ matcher: "*", hooks: [watch] }],
 				PostToolUse: [{ matcher: "*", hooks: [run("post-tool")] }],
-				// When its run ends: report, and leave a watcher behind that wakes it for the next message.
-				Stop: [{ hooks: [run("stop"), run("watch", { asyncRewake: true, timeout: WATCH_SECONDS })] }],
+				// When its run ends: report.
+				Stop: [{ hooks: [run("stop"), watch] }],
 				SessionEnd: [{ hooks: [run("end", { timeout: 10 })] }],
 			},
 		}),
@@ -270,8 +286,7 @@ const firstLine = (text: string, max = 80) => {
 
 /**
  * What a child does for itself: when its run ends, its final answer goes to the chat as a
- * report for its parent, and it says so when its tab closes. It gets no tool, so it cannot
- * start children of its own.
+ * report for its parent (in the parent's team channel), and it says so when its tab closes.
  */
 function asChild(pi: ExtensionAPI, name: string): void {
 	const parent = process.env[PARENT_ENV] || "main";
@@ -302,7 +317,7 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		const failed = limit ?? failure;
 		// A run that was stopped (by its parent, or by me pressing Escape in its tab) has nothing to report.
 		if (event.aborted && !limit) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name }));
-		else say(file, me, failed ? `Failed: ${failed}` : lastText || "(the subagent ended without a reply)", [parent], true);
+		else report(file, me, parent, failed ? `Failed: ${failed}` : lastText || "(the subagent ended without a reply)");
 		lastText = "";
 		failure = undefined;
 		limit = undefined;
@@ -316,8 +331,9 @@ function asChild(pi: ExtensionAPI, name: string): void {
 }
 
 export default function (pi: ExtensionAPI) {
+	// A child reports to whoever started it, and can start children of its own like anyone.
 	const child = process.env[CHILD_ENV];
-	if (child) return asChild(pi, child);
+	if (child) asChild(pi, child);
 
 	let profiles = new Map<string, Profile>();
 
@@ -382,7 +398,8 @@ export default function (pi: ExtensionAPI) {
 			writeFileSync(promptFile, rolePrompt(name, me.name, options.profile, options.instructions, options.worktree), { mode: 0o600 });
 			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file), options.profile?.maxTurns), ...piCommand(["--no-session", "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : [])])];
 		}
-		const opened = await rex("window", "new", name, "-c", cwd, "--focus=false", "--json", "--", ...command);
+		// In the session that holds the first agent's pane, not the one this agent's own tab may have been moved to.
+		const opened = await rex("window", "new", name, "-s", rootBlock(), "-c", cwd, "--focus=false", "--json", "--", ...command);
 		let block: unknown;
 		try {
 			block = JSON.parse(opened.out).block_ids?.[0];
@@ -391,13 +408,28 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (opened.code !== 0 || typeof block !== "string") {
 			rmSync(files, { recursive: true, force: true });
+			if (opened.code === REX_MISSING) throw new Error(`The Rex pane of the agent that started this team is closed, so there is no session to open '${name}' in. Subagents only open in that session.`);
 			throw new Error(`Rex could not open a tab for '${name}': ${opened.err || opened.out || `exit code ${opened.code}`}`);
 		}
 		change(file, (chat, add, now) => {
+			// Whoever starts subagents shares a team channel with them: their tasks and reports go there.
+			const team = chat.teamOf(me.name) ?? `${me.name}-team`;
+			if (!chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
+			add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
 			add({ type: "agent", by: me.id, at: now, name, parent: me.name, block, harness: options.harness, purpose: firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
-			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, to: [name] });
+			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, channel: team, to: [name] });
 		});
 	};
+
+	/** Say something to a running agent: in my team channel when it is one of mine, otherwise in main. */
+	const tell = (file: string, me: Who, agent: Agent, text: string) =>
+		change(file, (chat, add, now) => {
+			const team = agent.parent === me.name ? chat.teamOf(me.name) : undefined;
+			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [agent.name] });
+		});
+
+	/** The pane of the agent the user started: mine, unless I am a subagent, which was told it. */
+	const rootBlock = () => process.env[ROOT_ENV] || process.env.REX_BLOCK || "";
 
 	/** What a pi child must know, as NAME=value words: Rex starts the tab from my login shell's environment, so it goes in the command. */
 	const piEnv = (ctx: ExtensionContext, me: Who, name: string, files: string, from: number, maxTurns: number | undefined): string[] => {
@@ -405,6 +437,7 @@ export default function (pi: ExtensionAPI) {
 		for (const [key, value] of Object.entries(process.env)) if (key.startsWith("PI_") && value !== undefined) env[key] = value;
 		env[CHILD_ENV] = name;
 		env[PARENT_ENV] = me.name;
+		env[ROOT_ENV] = rootBlock();
 		env.PI_CHAT_PROJECT = projectOf(ctx);
 		// The child reads the chat from here on, so it gets the message written after its tab opens.
 		env.PI_CHAT_FROM = String(from);
@@ -415,17 +448,29 @@ export default function (pi: ExtensionAPI) {
 
 	/** Close the child's tab and say so in the chat. Returns what became of its worktree. */
 	const close = async (ctx: ExtensionContext, agent: Agent): Promise<string> => {
-		await onBlock(agent, "block", "close");
+		const file = chatFile(getAgentDir(), projectOf(ctx));
 		const me = whoAmI(ctx);
-		change(chatFile(getAgentDir(), projectOf(ctx)), (_chat, add, now) => add({ type: "gone", by: me.id, at: now, name: agent.name }));
-		if (agent.files) rmSync(agent.files, { recursive: true, force: true });
-		return agent.worktree ? await releaseWorktree(pi, agent.worktree) : "";
+		// The agents it started go with it, the furthest first.
+		const started = readChat(file).descendants(agent.name).reverse();
+		let said = started.length ? ` Closed with it: ${started.map((other) => other.name).join(", ")}.` : "";
+		for (const one of [...started, agent]) {
+			await onBlock(one, "block", "close");
+			change(file, (_chat, add, now) => add({ type: "gone", by: me.id, at: now, name: one.name }));
+			if (one.files) rmSync(one.files, { recursive: true, force: true });
+			if (one.worktree) said += await releaseWorktree(pi, one.worktree);
+		}
+		return said;
 	};
 
 	const stop = async (ctx: ExtensionContext, agent: Agent) => {
 		const me = whoAmI(ctx);
-		// A pi child reads the stop in the chat and ends its own run. Claude Code is stopped the way I would: Escape in its tab.
-		if (agent.harness === "claude") await rex("send-key", "-s", agent.block, "-b", agent.block, "escape");
+		// A pi child reads the stop in the chat and ends its own run. Claude Code is stopped the way I would, in its tab:
+		// ctrl+c, which ends a run whether or not its prompt has vim keys (there Escape only leaves insert mode).
+		if (agent.harness === "claude") {
+			await rex("send-key", "-s", agent.block, "-b", agent.block, "ctrl+c");
+			// Its run is over without its stop hook saying so: its watcher may wake it again.
+			if (agent.files) rmSync(join(agent.files, "busy"), { force: true });
+		}
 		change(chatFile(getAgentDir(), projectOf(ctx)), (_chat, add, now) => add({ type: agent.harness === "claude" ? "idle" : "stop", by: me.id, at: now, name: agent.name }));
 	};
 
@@ -437,7 +482,8 @@ export default function (pi: ExtensionAPI) {
 			"wait blocks until a report arrives or no child is working; the report is delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run. " +
 			"close closes its tab; using the name again starts a fresh conversation. " +
-			`Up to ${MAX_CHILDREN} subagents. Children cannot start other subagents. They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. ` +
+			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
+			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. You and the subagents you start share a team channel, where their tasks and reports go. " +
 			'worktree "new" starts a child in its own git worktree on branch pi/<name>, so children working at the same time never edit the same checkout; ' +
 			"closing it removes the worktree only when clean, and the branch stays for you to merge.\n" +
 			"A new child's message is its spec, complete on its own: the target, the change, constraints, the files it owns " +
@@ -473,7 +519,7 @@ export default function (pi: ExtensionAPI) {
 				const ok = (text: string, details: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text }], details });
 				const name = params.agent;
 				if (name !== undefined && !NAME.test(name)) throw new Error("Use 1–64 lowercase letters, digits, - or _ as the name.");
-				if (name === EVERYONE) throw new Error(`'${EVERYONE}' is the tag that tells every agent in the chat. Pick another name.`);
+				if (name !== undefined && (RESERVED.includes(name) || name === MAIN)) throw new Error(`'${name}' means something else in the chat. Pick another name.`);
 				if (name === undefined && params.action !== "wait" && params.action !== "status") throw new Error("Name the child in 'agent'.");
 				if (!process.env.REX_BLOCK) throw new Error("A subagent runs in a Rex tab, and this pi is not running inside Rex.");
 				const file = chatFile(getAgentDir(), projectOf(ctx));
@@ -487,9 +533,11 @@ export default function (pi: ExtensionAPI) {
 						const existing = chat.agents.get(name!);
 						if (existing && !existing.gone) {
 							if (params.worktree) throw new Error(`'${name}' is already running${existing.worktree ? ` in ${existing.worktree.path}` : ""}; worktree only applies when a child starts.`);
-							say(file, me, text, [name!]);
-							return ok(`Sent a message to subagent '${name}'. It is working alongside you; its report will arrive separately.`);
+							tell(file, me, existing, text);
+							// Its report goes to whoever started it.
+							return ok(existing.parent === me.name ? `Sent a message to subagent '${name}'. It is working alongside you; its report will arrive separately.` : `Sent a message to '${name}', a subagent of ${existing.parent}: its report goes there, so ask it to answer you in the chat if you need an answer.`);
 						}
+						if (chat.channels.has(name!)) throw new Error(`'${name}' is a channel's name. Pick another name.`);
 						if (live(chat).length >= MAX_CHILDREN) throw new Error(`This project already has ${MAX_CHILDREN} subagents. Close one before starting another.`);
 						const profile = params.profile ? profiles.get(params.profile) : undefined;
 						if (params.profile && !profile) throw new Error(`No profile is named '${params.profile}'.${profiles.size ? ` There are: ${[...profiles.keys()].join(", ")}.` : ""}`);
@@ -528,8 +576,10 @@ export default function (pi: ExtensionAPI) {
 					}
 					case "stop":
 					case "close": {
-						const agent = (await refresh(ctx)).agents.get(name!);
+						const chat = await refresh(ctx);
+						const agent = chat.agents.get(name!);
 						if (!agent || agent.gone) throw new Error("No subagent has that name.");
+						if (!chat.descendants(me.name).includes(agent)) throw new Error(`'${name}' was started by ${agent.parent}, not by you or a subagent of yours. Ask ${agent.parent} in the chat.`);
 						if (params.action === "stop") {
 							await stop(ctx, agent);
 							return ok(`Stopped subagent '${name}'.`);

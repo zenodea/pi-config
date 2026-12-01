@@ -3,15 +3,20 @@
 // that an agent in another harness runs in its shell (chat-cli.ts). Nothing here
 // needs pi, so the command can run it with plain node.
 
-import { change, type Chat, type ChatEvent, isFor, isMember, isOpen, LEASE_MS, membersOf, orderedTasks, readChat, RETRY_LIMIT, type State, tagsIn, type Thread, type Who } from "./chat.ts";
+import { change, type Chat, type ChatEvent, EVERYONE, isFor, isMember, isOpen, LEASE_MS, MAIN, membersOf, orderedTasks, readChat, RETRY_LIMIT, type State, tagsIn, type Thread, type Who } from "./chat.ts";
 
-/** How many messages a listing shows; tasks are all shown. */
+/** How many messages a listing shows per channel; tasks are all shown. */
 const RECENT = 20;
+/** How long saying something waits for its receipts. */
+const RECEIPT_MS = 1500;
+/** Names a channel or an agent cannot take: they are tags. */
+export const RESERVED = [EVERYONE, "children", "siblings", "parent", "you"];
 
 /** One call on the chat: the action and what it needs. The tool's parameters and the command's flags both become this. */
 export interface ChatCall {
-	action: "read" | "say" | "dm" | "create" | "plan" | "claim" | "complete" | "fail" | "release" | "block" | "unblock" | "reopen" | "cancel" | "wait";
+	action: "read" | "say" | "dm" | "channel" | "leave" | "create" | "plan" | "claim" | "complete" | "fail" | "release" | "block" | "unblock" | "reopen" | "cancel" | "wait";
 	id?: number;
+	channel?: string;
 	title?: string;
 	text?: string;
 	to?: string[];
@@ -20,6 +25,12 @@ export interface ChatCall {
 	tasks?: { key: string; title: string; text?: string; needs?: (string | number)[]; to?: string[] }[];
 	state?: string;
 	timeout_seconds?: number;
+}
+
+/** What was said in a call, for its receipts: the place in the chat, and who it tells. */
+interface Sent {
+	seq: number;
+	to: string[];
 }
 
 // ── what the tool and /chat say ─────────────────────────────────────────────
@@ -46,6 +57,16 @@ function holderNote(thread: Thread, state: State): string {
 	return "";
 }
 
+/** Who has been told a message, and who has not yet: " (delivered to a; not yet to b)". Empty when it tells nobody. */
+export function receipt(chat: Chat, seq: number, to: string[]): string {
+	const asked = to.filter((name) => name !== "you");
+	if (!asked.length) return "";
+	const got = chat.got.get(seq);
+	const delivered = asked.filter((name) => got?.has(name));
+	const pending = asked.filter((name) => !got?.has(name));
+	return ` (${[delivered.length ? `delivered to ${delivered.join(", ")}` : "", pending.length ? `not yet to ${pending.join(", ")}` : ""].filter(Boolean).join("; ")})`;
+}
+
 function line(chat: Chat, thread: Thread, now: number): string {
 	const replies = thread.replies.length ? ` · ${thread.replies.length} replies` : "";
 	const to = thread.to.length ? ` to ${thread.to.join(", ")}` : "";
@@ -56,35 +77,48 @@ function line(chat: Chat, thread: Thread, now: number): string {
 	return `#${thread.id} [${state}${holderNote(thread, state)}] ${thread.title}${to ? ` ·${to}` : ""}${needs}${replies}`;
 }
 
-/** The messages `who` finds in a listing: all but the direct messages of others. A person sees everything. */
-const messagesFor = (chat: Chat, who: Who, person: boolean) => chat.threads.filter((thread) => !thread.task && (!thread.dm || person || isMember(who, thread)));
-
-/** The tasks, then the latest messages; finished tasks only with `all`, otherwise just how many there are. */
-export function list(chat: Chat, now: number, all: boolean, who: Who, person: boolean): string {
-	const tasks = orderedTasks(chat, now);
+/** One channel: its tasks, then its latest messages; finished tasks only with `all`, otherwise just how many there are. */
+function channelLines(chat: Chat, channel: string, now: number, all: boolean): string[] {
+	const tasks = orderedTasks(chat, now).filter((thread) => thread.channel === channel);
 	const shown = tasks.filter((thread) => all || isOpen(chat.state(thread, now)));
-	const messages = messagesFor(chat, who, person);
+	const messages = chat.threads.filter((thread) => !thread.task && !thread.dm && thread.channel === channel);
 	const lines = shown.map((thread) => line(chat, thread, now));
 	if (tasks.length > shown.length) lines.push(`(${tasks.length - shown.length} finished tasks hidden; state "all" shows them)`);
 	if (messages.length > RECENT) lines.push(`(${messages.length - RECENT} earlier messages; read one by its id)`);
 	lines.push(...messages.slice(-RECENT).map((thread) => line(chat, thread, now)));
-	return lines.length ? lines.join("\n") : "The chat is empty.";
+	return lines;
 }
 
-/** A thread in full: what it is, where it stands, and every reply. */
+/**
+ * What `who` finds in the chat: the channels it is in (or just `only`), each with its tasks and latest
+ * messages, then its direct messages. A person finds every channel and every direct message.
+ */
+export function list(chat: Chat, now: number, all: boolean, who: Who, person: boolean, only?: string): string {
+	const mine = only ? [only] : person ? [MAIN, ...chat.channels.keys()] : chat.channelsOf(who.name);
+	const sections = mine.map((name) => ({ name, lines: channelLines(chat, name, now, all) })).filter((section) => section.lines.length);
+	const dms = only ? [] : chat.threads.filter((thread) => thread.dm && (person || isMember(who, thread)));
+	const others = only ? [] : [...chat.channels.keys()].filter((name) => !mine.includes(name));
+	if (!sections.length && !dms.length) return only ? `#${only} is empty.` : `The chat is empty.${others.length ? ` You are not in ${others.map((name) => `#${name}`).join(", ")}.` : ""}`;
+	// One room and nothing else: no headings.
+	if (!only && sections.length === 1 && sections[0]!.name === MAIN && !dms.length && !others.length) return sections[0]!.lines.join("\n");
+	const out = sections.map((section) => [`#${section.name} (${chat.members(section.name).join(", ")})`, ...section.lines].join("\n"));
+	if (dms.length) out.push(["Direct messages", ...dms.slice(-RECENT).map((thread) => line(chat, thread, now))].join("\n"));
+	if (others.length) out.push(`You are not in ${others.map((name) => `#${name}`).join(", ")}; read one by naming it in channel.`);
+	return out.join("\n\n");
+}
+
+/** A thread in full: what it is, where it stands, and every reply, each with who has been told it. */
 export function describe(chat: Chat, thread: Thread, now: number): string {
 	const to = thread.to.length ? ` · to ${thread.to.join(", ")}` : "";
+	const where = thread.channel && thread.channel !== MAIN ? ` · in #${thread.channel}` : "";
+	const replies = thread.replies.map((reply) => `\n\n${reply.by}${receipt(chat, reply.seq, reply.to)}: ${reply.text}`).join("");
+	if (thread.dm) return `#${thread.id} direct messages of ${membersOf(thread).join(", ")}\n\n${thread.by}${receipt(chat, thread.seq, thread.to)}: ${thread.text}${replies}`;
 	let out: string;
-	if (thread.dm) {
-		out = `#${thread.id} direct messages of ${membersOf(thread).join(", ")}\n\n${thread.by}: ${thread.text}`;
-		for (const reply of thread.replies) out += `\n\n${reply.by}: ${reply.text}`;
-		return out;
-	}
 	if (!thread.task) {
-		out = `#${thread.id} ${thread.report ? "report" : "message"} by ${thread.by}${to}`;
+		out = `#${thread.id} ${thread.report ? "report" : "message"} by ${thread.by}${to}${where}${receipt(chat, thread.seq, thread.to)}`;
 	} else {
 		const state = chat.state(thread, now);
-		out = `#${thread.id} ${thread.title}\n${state}${holderNote(thread, state)} · by ${thread.by}${to}`;
+		out = `#${thread.id} ${thread.title}\n${state}${holderNote(thread, state)} · by ${thread.by}${to}${where}`;
 		if (thread.needs.length) {
 			out += ` · needs ${thread.needs
 				.map((need) => {
@@ -98,8 +132,7 @@ export function describe(chat: Chat, thread: Thread, now: number): string {
 		if (thread.failures > 0) out += `\nFailed ${thread.failures} time${thread.failures === 1 ? "" : "s"}${thread.failures >= RETRY_LIMIT ? "; rewrite it rather than reopen it" : ""}`;
 	}
 	if (thread.text) out += `\n\n${thread.text}`;
-	for (const reply of thread.replies) out += `\n\n${reply.by}: ${reply.text}`;
-	return out;
+	return out + replies;
 }
 
 /** What a session is told about an event another session wrote. Asked after the event is applied. */
@@ -108,49 +141,88 @@ export function announce(chat: Chat, event: ChatEvent, now: number): string | un
 	const thread = chat.find(Number(event.id ?? event.on ?? event.task));
 	if (!thread) return undefined;
 	const to = thread.to.length ? ` to ${thread.to.join(", ")}` : "";
+	const where = thread.channel && thread.channel !== MAIN ? ` in #${thread.channel}` : "";
 	const named = thread.task ? thread.title : firstLine(thread.text, 60);
 	switch (event.type) {
 		case "message":
-			return `[chat #${thread.id} ${thread.report ? "report " : thread.dm ? "dm " : ""}from ${by}${to}]\n${thread.text}`;
+			return `[chat #${thread.id} ${thread.report ? "report " : thread.dm ? "dm " : ""}from ${by}${to}${where}]\n${thread.text}`;
 		case "task":
-			return `[chat #${thread.id} task from ${by}${to}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}${thread.to.length ? `\nClaim it before you work on it: chat claim, id ${thread.id}.` : ""}`;
+			return `[chat #${thread.id} task from ${by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}${thread.to.length ? `\nClaim it before you work on it: chat claim, id ${thread.id}.` : ""}`;
 		case "reply":
 			if (thread.dm) return `[chat #${thread.id} dm from ${by}]\n${typeof event.text === "string" ? event.text : ""}`;
-			return `[chat #${thread.id} reply from ${by} on "${named}"]\n${typeof event.text === "string" ? event.text : ""}`;
+			return `[chat #${thread.id} reply from ${by} on "${named}"${where}]\n${typeof event.text === "string" ? event.text : ""}`;
 		case "settle": {
 			const state = chat.state(thread, now);
 			const what = state === "completed" ? "Result" : state === "failed" ? "Reason" : "It waits for a person";
-			return `[chat #${thread.id} ${state} by ${by}] ${thread.title}${thread.outcome ? `\n${what}: ${thread.outcome}` : ""}`;
+			return `[chat #${thread.id} ${state} by ${by}${where}] ${thread.title}${thread.outcome ? `\n${what}: ${thread.outcome}` : ""}`;
 		}
 		case "set":
-			if (event.state === "canceled") return `[chat #${thread.id} canceled by ${by}] ${thread.title}\nStop working on it.`;
-			return `[chat #${thread.id} ${thread.choice ? `decided by ${by}: ${thread.choice}` : `approved by ${by}`}] ${thread.title}\nIt is ready again: claim it to go on.`;
+			if (event.state === "canceled") return `[chat #${thread.id} canceled by ${by}${where}] ${thread.title}\nStop working on it.`;
+			return `[chat #${thread.id} ${thread.choice ? `decided by ${by}: ${thread.choice}` : `approved by ${by}`}${where}] ${thread.title}\nIt is ready again: claim it to go on.`;
 		default:
 			return undefined;
 	}
 }
 
-/** Everything but wait: one locked change. Throws with the reason when the action cannot be done. */
-export function act(file: string, me: Who, person: boolean, params: ChatCall): string {
+// ── what can be done ────────────────────────────────────────────────────────
+
+/** Who the tags of a message tell, as things stand now, and the names that are nobody's. */
+function tell(chat: Chat, me: Who, channel: string, tags: string[]): { to: string[]; nobody: string[]; closed: string[] } {
+	const to = new Set<string>();
+	const nobody: string[] = [];
+	const closed: string[] = [];
+	const running = [...chat.agents.values()].filter((agent) => !agent.gone);
+	const self = chat.agents.get(me.name);
+	for (const tag of tags) {
+		const agent = chat.agents.get(tag);
+		if (tag === EVERYONE) chat.members(channel).forEach((name) => to.add(name));
+		else if (tag === "children") running.filter((other) => other.parent === me.name).forEach((other) => to.add(other.name));
+		else if (tag === "siblings") running.filter((other) => self && other.parent === self.parent).forEach((other) => to.add(other.name));
+		else if (tag === "parent" && self) to.add(self.parent);
+		else if (chat.channels.has(tag)) chat.members(tag).forEach((name) => to.add(name));
+		else if (agent?.gone) closed.push(tag);
+		else if (agent || tag === MAIN || tag === "you") to.add(tag);
+		else nobody.push(tag);
+	}
+	to.delete(me.name);
+	return { to: [...to], nobody, closed };
+}
+
+/** Everything but wait, as one locked change: what it says, and what it said to whom. Throws with the reason when the action cannot be done. */
+function perform(file: string, me: Who, person: boolean, params: ChatCall): { text: string; sent: Sent[] } {
 	return change(file, (chat, add, now) => {
+		const sent: Sent[] = [];
 		const record = (type: string, fields: ChatEvent) => add({ type, by: me.id, at: now, ...fields });
 		const holds = (thread: Thread) => thread.base === "claimed" && thread.holder === me.id;
+		const inChannel = (channel: string) => person || chat.isIn(channel, me.name);
 		const thread = () => {
 			if (params.id === undefined) throw new Error("id is required");
 			const found = chat.find(params.id);
 			if (!found) throw new Error(`There is no #${params.id} in the chat`);
 			return found;
 		};
+		/** A task whose state I may change: only the members of its channel may. */
 		const task = () => {
 			const found = thread();
 			if (!found.task) throw new Error(`#${found.id} is a message, not a task`);
+			if (!inChannel(found.channel)) throw new Error(`Only the members of #${found.channel} (${chat.members(found.channel).join(", ")}) can change its tasks. You can still reply on #${found.id}.`);
 			return found;
 		};
 		const names = (to: string[] | undefined) => [...new Set((to ?? []).map((name) => name.trim().replace(/^@/, "")).filter(Boolean))];
-		const create = (item: { title: string; text?: string; needs: number[]; to?: string[] }) => {
+		const channelName = (given: string | undefined) => (given ?? "").trim().replace(/^#/, "").toLowerCase();
+		/** The channel a new message or task goes in: main unless one is named. */
+		const channel = () => {
+			const name = channelName(params.channel) || MAIN;
+			if (name !== MAIN && !chat.channels.has(name)) throw new Error(`There is no channel #${name}. There ${chat.channels.size ? `are: #${[MAIN, ...chat.channels.keys()].join(", #")}` : "is only #main"}. Make one with action channel.`);
+			return name;
+		};
+		const inside = (name: string) => (name === MAIN ? {} : { channel: name });
+		const told = (who: { to: string[]; nobody: string[]; closed: string[] }) =>
+			`${who.to.length ? `, telling ${who.to.join(", ")}.` : ". Nobody is told: tag who must see it now (@name or @everyone)."}${who.nobody.length ? ` No agent is named ${who.nobody.join(", ")}.` : ""}${who.closed.length ? ` Closed: ${who.closed.join(", ")}.` : ""}`;
+		const create = (item: { title: string; text?: string; needs: number[]; to?: string[] }, where: string) => {
 			const id = chat.nextId();
 			const to = names(item.to);
-			record("task", { id, title: item.title, ...(item.text ? { text: item.text } : {}), ...(item.needs.length ? { needs: item.needs } : {}), ...(to.length ? { to } : {}) });
+			record("task", { id, title: item.title, ...inside(where), ...(item.text ? { text: item.text } : {}), ...(item.needs.length ? { needs: item.needs } : {}), ...(to.length ? { to } : {}) });
 			return id;
 		};
 		const text = params.text?.trim() ?? "";
@@ -159,50 +231,93 @@ export function act(file: string, me: Who, person: boolean, params: ChatCall): s
 		const result = ((): string => {
 			switch (action) {
 				case "read":
-					return params.id === undefined ? list(chat, now, params.state === "all", me, person) : describe(chat, thread(), now);
+					return params.id === undefined ? list(chat, now, params.state === "all", me, person, params.channel ? channel() : undefined) : describe(chat, thread(), now);
 				case "say": {
 					if (!text) throw new Error("text is required");
-					const to = tagsIn(text);
-					const told = to.length ? `, telling ${to.join(", ")}` : ". Nobody is told: tag who must see it now (@name or @everyone)";
 					if (params.id !== undefined) {
 						const found = thread();
 						if (found.dm && !person && !isMember(me, found)) throw new Error(`Only its members (${membersOf(found).join(", ")}) can write in #${found.id}. Send them a direct message of your own with dm.`);
-						record("reply", { on: found.id, text, ...(to.length ? { to } : {}) });
-						return `Replied on #${found.id}${told}.`;
+						// In a direct message the other member is told; elsewhere, who the reply tags.
+						const who = found.dm ? { to: membersOf(found).filter((name) => name !== me.name), nobody: [], closed: [] } : tell(chat, me, found.channel, tagsIn(text));
+						record("reply", { on: found.id, text, ...(who.to.length ? { to: who.to } : {}) });
+						sent.push({ seq: chat.seq, to: who.to });
+						return `Replied on #${found.id}${told(who)}`;
 					}
+					const where = channel();
+					const who = tell(chat, me, where, tagsIn(text));
 					const id = chat.nextId();
-					record("message", { id, text, ...(to.length ? { to } : {}) });
-					return `Said #${id}${told}.`;
+					record("message", { id, text, ...inside(where), ...(who.to.length ? { to: who.to } : {}) });
+					sent.push({ seq: chat.seq, to: who.to });
+					return `Said #${id}${where === MAIN ? "" : ` in #${where}`}${told(who)}`;
 				}
 				case "dm": {
 					if (!text) throw new Error("text is required");
 					const to = names(params.to).filter((name) => name !== me.name);
 					if (!to.length) throw new Error("to is required: name who the direct message is for");
-					const key = (members: string[]) => [...members].sort().join(",");
-					// Everything these agents say to each other is one thread.
-					const existing = chat.threads.find((candidate) => candidate.dm && key(membersOf(candidate)) === key([me.name, ...to]));
-					if (existing) {
-						record("reply", { on: existing.id, text });
-						return `Sent in #${existing.id}, your direct messages with ${to.join(", ")}.`;
+					// To several, it is one direct message each: a conversation of more is a channel.
+					return to
+						.map((name) => {
+							const agent = chat.agents.get(name);
+							if (agent?.gone) return `${name} is closed: nothing was sent to it.`;
+							if (!agent && name !== MAIN && name !== "you") return `No agent is named ${name}: nothing was sent.`;
+							// Everything two agents say to each other is one thread.
+							const existing = chat.threads.find((candidate) => candidate.dm && membersOf(candidate).length === 2 && membersOf(candidate).includes(me.name) && membersOf(candidate).includes(name));
+							if (existing) {
+								record("reply", { on: existing.id, text, to: [name] });
+								sent.push({ seq: chat.seq, to: [name] });
+								return `Sent in #${existing.id}, your direct messages with ${name}.`;
+							}
+							const id = chat.nextId();
+							record("message", { id, text, to: [name], dm: true });
+							sent.push({ seq: chat.seq, to: [name] });
+							return `Sent #${id}, a direct message to ${name}.`;
+						})
+						.join("\n");
+				}
+				case "channel": {
+					const name = channelName(params.channel ?? params.title);
+					if (!/^[a-z0-9_-]{1,64}$/.test(name)) throw new Error("channel is required: its name, 1-64 lowercase letters, digits, - or _");
+					if (name === MAIN) throw new Error("Everyone is in #main already.");
+					const adding = names(params.to);
+					const existing = chat.channels.get(name);
+					if (!existing) {
+						if (RESERVED.includes(name) || chat.agents.has(name)) throw new Error(`${name} is a tag or an agent's name. Pick another name for the channel.`);
+						const members = [...new Set([me.name, ...adding])];
+						record("channel", { name, members });
+						return `Made #${name} with ${members.join(", ")}.`;
 					}
-					const id = chat.nextId();
-					record("message", { id, text, to, dm: true });
-					return `Sent #${id}, a direct message to ${to.join(", ")}.`;
+					// Members add others; anyone may join.
+					if (adding.length && !inChannel(name)) throw new Error(`Only the members of #${name} (${existing.members.join(", ")}) can add others. Join it yourself first: channel without to.`);
+					const fresh = (adding.length ? adding : [me.name]).filter((member) => !existing.members.includes(member));
+					if (!fresh.length) return `#${name}: ${existing.members.join(", ")}.`;
+					record("join", { channel: name, names: fresh });
+					return `Added ${fresh.join(", ")} to #${name}: ${chat.members(name).join(", ")}.`;
+				}
+				case "leave": {
+					const name = channelName(params.channel);
+					if (name === MAIN) throw new Error("Nobody leaves #main.");
+					if (!chat.channels.get(name)?.members.includes(me.name)) throw new Error(`You are not in #${name || "?"}.`);
+					record("leave", { channel: name, names: [me.name] });
+					return `Left #${name}.`;
 				}
 				case "create": {
 					if (!params.title) throw new Error("title is required");
+					const where = channel();
+					if (!inChannel(where)) throw new Error(`Only the members of #${where} can add tasks to it.`);
 					for (const need of params.needs ?? []) {
 						const other = chat.find(need);
 						if (!other) throw new Error(`needs: there is no #${need}`);
 						if (!other.task) throw new Error(`needs: #${need} is a message`);
 					}
-					const id = create({ title: params.title, text, needs: params.needs ?? [], to: params.to });
-					return `Added task #${id} ${params.title}`;
+					const id = create({ title: params.title, text, needs: params.needs ?? [], to: params.to }, where);
+					return `Added task #${id} ${params.title}${where === MAIN ? "" : ` in #${where}`}`;
 				}
 				case "plan": {
 					const items = params.tasks ?? [];
 					if (!items.length) throw new Error("tasks is required");
 					if (items.length > 100) throw new Error("A plan holds at most 100 tasks");
+					const where = channel();
+					if (!inChannel(where)) throw new Error(`Only the members of #${where} can add tasks to it.`);
 					const keys = new Map<string, number>();
 					// A need: an earlier task's key, or an existing task's id (3 or "#3").
 					const need = (ref: string | number, key: string): number => {
@@ -223,15 +338,15 @@ export function act(file: string, me: Who, person: boolean, params: ChatCall): s
 					});
 					keys.clear();
 					const lines = items.map((item) => {
-						const id = create({ title: item.title, text: item.text, needs: (item.needs ?? []).map((ref) => need(ref, item.key)), to: item.to });
+						const id = create({ title: item.title, text: item.text, needs: (item.needs ?? []).map((ref) => need(ref, item.key)), to: item.to }, where);
 						keys.set(item.key, id);
 						return `#${id} ${item.key} (${chat.state(chat.find(id)!, now)}) ${item.title}`;
 					});
-					return `Added ${items.length} tasks:\n${lines.join("\n")}`;
+					return `Added ${items.length} tasks${where === MAIN ? "" : ` in #${where}`}:\n${lines.join("\n")}`;
 				}
 				case "claim": {
-					// The next task for me: one addressed to me first, then one for anyone.
-					const ready = chat.threads.filter((candidate) => candidate.task && chat.state(candidate, now) === "ready");
+					// The next task for me, in a channel I am in: one meant for me first, then one for anyone.
+					const ready = chat.threads.filter((candidate) => candidate.task && chat.state(candidate, now) === "ready" && inChannel(candidate.channel));
 					const found = params.id !== undefined ? task() : (ready.find((candidate) => isFor(me, candidate.to)) ?? ready.find((candidate) => !candidate.to.length));
 					if (!found) return "No task is ready for you.";
 					const state = chat.state(found, now);
@@ -296,8 +411,33 @@ export function act(file: string, me: Who, person: boolean, params: ChatCall): s
 		for (const held of chat.threads) {
 			if (holds(held) && held.until > now && held.until - now <= (LEASE_MS * 2) / 3) record("renew", { task: held.id, epoch: held.epoch, until: now + LEASE_MS });
 		}
-		return result;
+		return { text: result, sent };
 	});
+}
+
+/** One call on the chat. */
+export function act(file: string, me: Who, person: boolean, params: ChatCall): string {
+	return perform(file, me, person, params).text;
+}
+
+/**
+ * One call on the chat, with its receipts: after saying something that tells someone, wait a moment for
+ * them to say they have it. An agent at work in another harness, or one that is closed, has not by then.
+ */
+export async function actConfirmed(file: string, me: Who, person: boolean, params: ChatCall): Promise<string> {
+	const { text, sent } = perform(file, me, person, params);
+	const asked = sent.map((one) => ({ seq: one.seq, to: one.to.filter((name) => name !== "you") })).filter((one) => one.to.length);
+	if (!asked.length) return text;
+	const started = Date.now();
+	for (;;) {
+		const chat = readChat(file);
+		const delivered = [...new Set(asked.flatMap((one) => one.to.filter((name) => chat.got.get(one.seq)?.has(name))))];
+		const pending = [...new Set(asked.flatMap((one) => one.to.filter((name) => !chat.got.get(one.seq)?.has(name))))];
+		if (!pending.length || Date.now() - started >= RECEIPT_MS) {
+			return `${text}\n${[delivered.length ? `Delivered to ${delivered.join(", ")}.` : "", pending.length ? `Not confirmed yet: ${pending.join(", ")}. Read the thread later to see whether it arrived.` : ""].filter(Boolean).join(" ")}`;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 150));
+	}
 }
 
 /** Look at the chat each second until the wait is over, the time is up, or the run is stopped. */
@@ -319,7 +459,7 @@ export async function wait(file: string, me: Who, params: ChatCall, signal: Abor
 			if (thread.task && (seenState !== state || !isOpen(state))) return describe(chat, thread, now);
 			if (thread.replies.length > seenReplies) return `New reply on #${thread.id}:\n\n${describe(chat, thread, now)}`;
 		} else {
-			const ready = chat.threads.find((thread) => thread.task && chat.state(thread, now) === "ready" && (!thread.to.length || isFor(me, thread.to)));
+			const ready = chat.threads.find((thread) => thread.task && chat.state(thread, now) === "ready" && chat.isIn(thread.channel, me.name) && (!thread.to.length || isFor(me, thread.to)));
 			if (ready) return `Ready for you:\n\n${describe(chat, ready, now)}`;
 		}
 		if (now - started >= seconds * 1000) return `Nothing changed in ${seconds} seconds.`;
@@ -336,6 +476,8 @@ export function label(args: Partial<ChatCall>): string {
 	if (action === "say" && id === undefined) return `Said  ${firstLine(args.text ?? "", 60)}`;
 	if (action === "say") return `Replied on #${id}`;
 	if (action === "dm") return `Messaged ${args.to?.join(", ") ?? ""} directly  ${firstLine(args.text ?? "", 60)}`;
+	if (action === "channel") return `Channel #${args.channel ?? title ?? ""}${args.to?.length ? `: added ${args.to.join(", ")}` : ""}`;
+	if (action === "leave") return `Left #${args.channel ?? ""}`;
 	if (action === "create") return `Added a task: ${title ?? ""}`;
 	if (action === "claim" && id === undefined) return "Claimed the next task";
 	if (action === "wait" && id === undefined) return "Waited for a ready task";
