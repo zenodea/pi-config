@@ -16,9 +16,9 @@ and `models.json` into the agent folder (`$PI_CODING_AGENT_DIR`, or
 `settings.json` are merged into pi's own settings file, because pi writes to
 that file too. `./install.sh --uninstall` removes the links.
 
-`voice/` is the one extension that needs more than pi: `install.sh` runs
-`npm install` for the speech toolkit (`sherpa-onnx-node`) and `git lfs pull`
-for the model, which is stored in this repo through Git LFS.
+`voice/` carries its speech model and toolkit (`sherpa-onnx-node`, Linux on
+x64) in this repo. Their big files are stored through Git LFS, so a clone
+needs `git-lfs`; `install.sh` runs `git lfs pull` when they are missing.
 
 ## Extensions
 
@@ -45,7 +45,7 @@ How pi behaves:
 | `vocab.ts` | Collects the jargon a reply defines into a dictionary. `/vocab` |
 | `option.ts` | On a Mac whose terminal sends Option+r as "®": turns that back into alt+r, for the keys a shortcut uses. |
 | `rex.ts` | Tells pi which Rex terminal pane it runs in. |
-| `voice/` | Hold space in the prompt and talk: the words appear at the cursor, dim until a pause settles them. A local model in a box with no network; the microphone is open only while space is held. |
+| `voice/` | Voice typing: alt+v turns it on and off. What I say appears at the cursor, dim until a pause settles it. A local model in a box with no network; the microphone is open only while voice is on, and closes after a minute of silence. |
 
 How pi looks:
 
@@ -74,6 +74,7 @@ How pi looks:
 | `vocab` | alt+w | Open and close the dictionary. |
 | `todo` | alt+t | Open and close the todo panel. |
 | `artifact` | alt+o | Open this project's latest artifact in the browser. |
+| `voice` | alt+v | Turn voice typing on and off. |
 
 ## Settings this config reads
 

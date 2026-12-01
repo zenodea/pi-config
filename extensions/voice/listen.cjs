@@ -4,7 +4,8 @@
 // phrase still being spoken, which the model may yet change. A pause settles a phrase.
 
 const { join } = require("node:path");
-const { OnlineRecognizer } = require("sherpa-onnx-node");
+// kit/ holds the npm packages sherpa-onnx-node and sherpa-onnx-linux-x64 2.0.3, unchanged.
+const { OnlineRecognizer } = require("./kit/sherpa-onnx-node");
 
 const RATE = 16000;
 const model = join(__dirname, "model");

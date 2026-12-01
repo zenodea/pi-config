@@ -4,5 +4,6 @@
   "vocab": "alt+w",
   "todo": "alt+t",
   "artifact": "alt+o",
-  "chat": "alt+c"
+  "chat": "alt+c",
+  "voice": "alt+v"
 }

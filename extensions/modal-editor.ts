@@ -14,7 +14,7 @@
  *               the sentence or table cell under it (lib/reader.ts):
  *               h j k l move   [ ] sentences   { } paragraphs   ( ) messages
  *               gg G first / last   0 $ line   y copy what is lit   Escape hide
- *   voice       hold space and talk (voice/): the words land at the cursor, the label says LISTEN
+ *   voice       alt+v (voice/): what I say lands at the cursor while the label says LISTEN
  * Also: the terminal cursor's shape shows the mode, pi's working indicator sits on
  * the top border, footer.ts's status line is drawn into the bottom border, and the
  * terminal title drops pi's "π - " prefix.
@@ -31,8 +31,8 @@ const READER_KEYS = new Set(["h", "j", "k", "l", "[", "]", "{", "}", "(", ")", "
 const READER_MARGIN = 2;
 
 const STATUS_LINE = Symbol.for("dotfiles.pi.status-line");
-// voice/ publishes its space-key handler here.
-const VOICE = Symbol.for("dotfiles.pi.voice");
+// voice/ finds the editor's hear() here.
+const HEAR = Symbol.for("dotfiles.pi.hear");
 const DIM = "\x1b[2m";
 const DIM_OFF = "\x1b[22m";
 
@@ -68,7 +68,7 @@ const SCROLLS: [key: KeyId, pages: number, lines: number][] = [
 ];
 
 // READING and LISTEN are only labels: normal mode while the reading cursor is out, and
-// any mode while voice/ has the microphone open.
+// any mode while voice/ is on.
 type Mode = Exclude<keyof typeof MODE_LABEL, "reading" | "listening">;
 type Snapshot = { text: string; pos: number };
 type Change = { keys: string; typed: string[] };
@@ -88,9 +88,10 @@ class ModalEditor extends CustomEditor {
 	private lastChange: Change | undefined;
 	private typing: Change | undefined;
 	private replaying = false;
-	// The words voice/ has heard in this hold: where they sit in the text, and how many
-	// characters at their end the model may still change (drawn dim).
-	private heard: { at: number; text: string; dim: number; saved?: boolean } | undefined;
+	// The phrase voice/ is writing: where it sits, and how many characters at its end the
+	// model may still change (drawn dim). `skip` is how much of what was said is already
+	// plain text; `mute` waits for a phrase that was cut off to settle.
+	private heard: { at: number; text: string; dim: number; skip: number; mute: boolean } | undefined;
 
 	// The cursor as an offset into the text.
 	private get pos(): number {
@@ -180,27 +181,27 @@ class ModalEditor extends CustomEditor {
 		}
 	}
 
-	// voice/ dictates through this while space is held; a call without words ends it.
-	// The words go after the cursor (at it in insert mode), and take the place of the
-	// space the hold typed. A hold that hears nothing leaves that space.
-	private hear = (words?: { done: string; guess: string }): void => {
+	// voice/ dictates through this while it listens; a call without words ends it. A phrase
+	// goes after the cursor (at it in insert mode) and is rewritten there until it settles;
+	// the next one starts at the cursor again, wherever I have moved it meanwhile.
+	hear = (words?: { done: string; guess: string }): void => {
 		this.tui.requestRender();
 		if (!words) return void (this.heard = undefined);
 		const t = this.getText();
-		if (!this.heard) {
-			const p = this.pos;
-			const typed = this.mode === "insert" && t[p - 1] === " ";
-			this.heard = { at: typed ? p - 1 : this.mode === "insert" || !t ? p : p + 1, text: typed ? " " : "", dim: 0 };
-		}
-		const h = this.heard;
-		const said = [words.done, words.guess].filter(Boolean).join(" ");
-		// Text edited under the words: leave it alone.
-		if (!said || t.slice(h.at, h.at + h.text.length) !== h.text) return;
-		if (!h.saved) this.snapshot();
-		const text = (h.at > 0 && !/\s/.test(t[h.at - 1]!) ? " " : "") + said;
-		this.write(t.slice(0, h.at) + text + t.slice(h.at + h.text.length));
-		this.heard = { at: h.at, text, dim: words.guess.length, saved: true };
-		this.place(h.at + text.length);
+		const h = (this.heard ??= { at: 0, text: "", dim: 0, skip: 0, mute: false });
+		// The phrase being spoken was edited or sent: it stays as it is, and is not written again.
+		if (t.slice(h.at, h.at + h.text.length) !== h.text) Object.assign(h, { text: "", dim: 0, mute: true });
+		if (h.mute && (!words.guess || words.done.length > h.skip)) Object.assign(h, { skip: words.done.length, mute: false });
+		if (h.mute) return;
+		const said = [words.done.slice(h.skip).trim(), words.guess].filter(Boolean).join(" ");
+		if (!said && !h.text) return;
+		const at = h.text ? h.at : this.mode === "insert" || !t ? this.pos : this.pos + 1;
+		if (!h.text) this.snapshot();
+		const text = said && (at > 0 && !/\s/.test(t[at - 1]!) ? " " : "") + said;
+		this.write(t.slice(0, at) + text + t.slice(at + h.text.length));
+		// A settled phrase is plain text from here on.
+		this.heard = words.guess ? { ...h, at, text, dim: words.guess.length } : { at: 0, text: "", dim: 0, skip: words.done.length, mute: false };
+		this.place(at + text.length);
 		reader.stop();
 	};
 
@@ -535,8 +536,6 @@ class ModalEditor extends CustomEditor {
 	}
 
 	handleInput(data: string): void {
-		// A held space belongs to voice/: it types nothing.
-		if ((globalThis as any)[VOICE]?.(data, this.hear)) return;
 		this.handleKey(data);
 		// The reading cursor belongs to an empty prompt in normal mode.
 		if (reader.active && (this.mode !== "normal" || this.getText() !== "")) {
@@ -691,7 +690,9 @@ export default function (pi: ExtensionAPI) {
 			paintReaderOn(host);
 			dropTitlePrefix(host.terminal);
 			// Draw pi's working indicator on the top border instead of on a row of its own.
-			return new ModalEditor(tui, theme, kb, { embedWorkingStatus: true });
+			const editor = new ModalEditor(tui, theme, kb, { embedWorkingStatus: true });
+			(globalThis as any)[HEAR] = editor.hear;
+			return editor;
 		});
 	});
 
