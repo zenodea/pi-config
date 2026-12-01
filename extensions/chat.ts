@@ -1,6 +1,10 @@
 /**
  * Chat - what every pi session and subagent working in one project shares.
  *
+ * The first pi I start in a project is main. One started while that one runs
+ * is main-2, and so on; a name is free again once its pi quit, and a pi
+ * started again in the same Rex pane takes its old name, with its subagents.
+ *
  * Agents talk and hand out work through the `chat` tool: messages in channels,
  * replies in a message's thread, direct messages, and tasks that are planned,
  * claimed and completed. It is all one file per project (lib/chat.ts has the
@@ -16,7 +20,7 @@
  * out like Slack: channels on the left, the open channel's messages on the
  * right, a message's thread when I open it. I approve or decide what waits for
  * me there. "/chat @worker are you done?" says something without opening it.
- * The footer says how many tasks wait for me.
+ * alt+c opens and closes it too. The footer says how many tasks wait for me.
  */
 
 import { basename } from "node:path";
@@ -24,11 +28,14 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { type ChatCall, act, actConfirmed, announce, label, list, wait } from "./lib/chat-act.ts";
-import { acknowledge, Chat, type ChatEvent, chatFile, EVERYONE, isFor, MAIN, nameOf, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
+import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
+import { acknowledge, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen } from "./lib/chat-screen.ts";
+import { shortcut } from "./lib/shortcuts.ts";
 
 const MESSAGE = "chat";
+/** The key that opens the chat screen and closes it. */
+const TOGGLE = shortcut("chat", "alt+c");
 /** How often a session looks for what the others wrote. */
 const POLL_MS = 500;
 
@@ -39,6 +46,7 @@ Where to say something:
 - About a task (progress, a finding, a question on it): a reply in that task's thread (say with the task's id), so that everything about the task is found under it. Tag who must see it now.
 - For several agents working on related things: a message in your team channel, or in a channel made for it.
 - To one agent, and about no task: a direct message (dm).
+- To the user, for what they must see themselves and soon: a direct message to them (dm, to: ["you"]). It interrupts a person, so keep it for what matters.
 - Your result: complete the task with it; it is kept on the task.
 Saying something that tells someone answers with its receipts: who has it, and who has not confirmed yet (an agent at work may take a while; one that is closed never does).
 A task is waiting (on the tasks it needs), ready, claimed, blocked (until a person unblocks it), completed, failed or canceled. A claim lasts 30 minutes and any chat action renews it; complete, fail, release or block a task you claimed. A task addressed \`to\` an agent goes to that agent first.
@@ -124,12 +132,16 @@ export default function (pi: ExtensionAPI) {
 	const showBlocked = (ctx: ExtensionContext) => {
 		const now = Date.now();
 		const blocked = chat.threads.filter((thread) => thread.task && chat.state(thread, now) === "blocked").length;
-		ctx.ui.setStatus("chat", blocked ? `⚑ ${blocked} blocked` : undefined);
+		// What agents said to me directly and I have not opened yet.
+		const forMe = unseen(chat, YOU.name).length;
+		ctx.ui.setStatus("chat", [blocked ? `⚑ ${blocked} blocked` : "", forMe ? `● ${forMe} for you` : ""].filter(Boolean).join(" · ") || undefined);
 	};
 
 	pi.on("session_start", (event, ctx) => {
 		clearInterval(timer);
 		const path = file(ctx);
+		// A pi I started myself takes its name now: main, or main-2 when a main is running here already.
+		if (!process.env.PI_SUBAGENT) takeLeadName(path, ctx.sessionManager.getSessionId());
 		const me = whoAmI(ctx);
 		// A subagent starts where its parent stood when it opened the tab, so it gets its first message.
 		const from = event.reason === "startup" && process.env.PI_CHAT_FROM ? Number(process.env.PI_CHAT_FROM) || 0 : sizeOf(path);
@@ -173,7 +185,10 @@ export default function (pi: ExtensionAPI) {
 		}, POLL_MS);
 		timer.unref();
 	});
-	pi.on("session_shutdown", () => clearInterval(timer));
+	pi.on("session_shutdown", (event, ctx) => {
+		clearInterval(timer);
+		if (event.reason === "quit" && !process.env.PI_SUBAGENT) leaveLeadName(file(ctx), whoAmI(ctx));
+	});
 	pi.events.on(POLL, () => poll());
 
 
@@ -206,6 +221,47 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	/** The chat as a screen of its own, over the whole terminal, until I close it. */
+	const openScreen = async (ctx: ExtensionContext): Promise<void> => {
+		if (ctx.mode !== "tui") return ctx.ui.notify(list(readChat(file(ctx)), Date.now(), false, YOU, true), "info");
+		if (screen) return;
+		const me = (params: ChatCall) => () => act(file(ctx), YOU, true, params);
+		// What I do in the screen is written to the file, then read back like anyone's.
+		const done = (write: () => string) => {
+			const result = write();
+			poll();
+			return result;
+		};
+		try {
+			await ctx.ui.custom<void>(
+				(tui, theme, keys, close) =>
+					(screen = new ChatScreen(
+						tui,
+						theme,
+						keys,
+						{
+							read: () => chat,
+							say: (text, id, channel) => done(me({ action: "say", text, id, channel })),
+							seen: (seqs) => {
+								acknowledge(file(ctx), YOU, seqs);
+								poll();
+							},
+							unblock: (id, choice) => done(me({ action: "unblock", id, text: choice })),
+							reopen: (id) => done(me({ action: "reopen", id })),
+							cancel: (id) => done(me({ action: "cancel", id })),
+						},
+						basename(projectOf(ctx)),
+						() => close(),
+						TOGGLE,
+					)),
+				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
+			);
+		} finally {
+			screen = undefined;
+		}
+	};
+	if (TOGGLE) pi.registerShortcut(TOGGLE, { description: "Open or close the chat screen", handler: async (ctx) => openScreen(ctx) });
+
 	pi.registerCommand("chat", {
 		description: "The project's chat: its channels, what agents say and the tasks they share. /chat text says something in #main (/chat #channel text elsewhere), and @name or @everyone in it decides who is told; without text: the chat as a screen",
 		// "/chat @par" offers the names a tag at the end of the message can become.
@@ -227,36 +283,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				return;
 			}
-			if (ctx.mode !== "tui") return ctx.ui.notify(list(readChat(file(ctx)), Date.now(), false, YOU, true), "info");
-			const me = (params: ChatCall) => () => act(file(ctx), YOU, true, params);
-			// What I do in the screen is written to the file, then read back like anyone's.
-			const done = (write: () => string) => {
-				const result = write();
-				poll();
-				return result;
-			};
-			try {
-				await ctx.ui.custom<void>(
-					(tui, theme, keys, close) =>
-						(screen = new ChatScreen(
-							tui,
-							theme,
-							keys,
-							{
-								read: () => chat,
-								say: (text, id, channel) => done(me({ action: "say", text, id, channel })),
-								unblock: (id, choice) => done(me({ action: "unblock", id, text: choice })),
-								reopen: (id) => done(me({ action: "reopen", id })),
-								cancel: (id) => done(me({ action: "cancel", id })),
-							},
-							basename(projectOf(ctx)),
-							() => close(),
-						)),
-					{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
-				);
-			} finally {
-				screen = undefined;
-			}
+			await openScreen(ctx);
 		},
 	});
 }

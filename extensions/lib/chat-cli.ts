@@ -53,6 +53,7 @@ Where to say something:
   about a task (progress, a finding, a question on it)   pi-chat say TEXT --on ID, so it is found under the task
   for several agents working on related things          pi-chat say TEXT --channel C
   to one agent, and about no task                        pi-chat dm NAME TEXT
+  to the user, for what they must see themselves, soon  pi-chat dm you TEXT (it interrupts a person)
   your result                                            pi-chat complete ID TEXT; it is kept on the task
 
 A message without a tag tells nobody: it is only found by reading the chat.

@@ -55,7 +55,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseFrontmatter
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
-import { type Agent, change, type Chat, chatFile, isFor, isWorking, MAIN, POLL, projectOf, readChat, report, sizeOf, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
+import { type Agent, change, type Chat, chatFile, isFor, isWorking, LEAD_NAME, POLL, projectOf, readChat, report, sizeOf, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
 const NAME = /^[a-z0-9_-]{1,64}$/;
@@ -416,7 +416,7 @@ export default function (pi: ExtensionAPI) {
 		change(file, (chat, add, now) => {
 			// A subagent that starts subagents shares a team channel with them: their tasks and reports go there.
 			// The first agent's team is everyone it started, and that is #main already.
-			const team = me.name === MAIN ? undefined : (chat.teamOf(me.name) ?? `${me.name}-team`);
+			const team = chat.isLead(me.name) ? undefined : (chat.teamOf(me.name) ?? `${me.name}-team`);
 			if (team && !chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
 			if (team) add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
 			add({ type: "agent", by: me.id, at: now, name, parent: me.name, block, harness: options.harness, purpose: firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
@@ -437,7 +437,8 @@ export default function (pi: ExtensionAPI) {
 	/** What a pi child must know, as NAME=value words: Rex starts the tab from my login shell's environment, so it goes in the command. */
 	const piEnv = (ctx: ExtensionContext, me: Who, name: string, files: string, from: number, maxTurns: number | undefined): string[] => {
 		const env: Record<string, string> = {};
-		for (const [key, value] of Object.entries(process.env)) if (key.startsWith("PI_") && value !== undefined) env[key] = value;
+		// My own name is mine: the child takes the one it is given.
+		for (const [key, value] of Object.entries(process.env)) if (key.startsWith("PI_") && key !== "PI_CHAT_NAME" && value !== undefined) env[key] = value;
 		env[CHILD_ENV] = name;
 		env[PARENT_ENV] = me.name;
 		env[ROOT_ENV] = rootBlock();
@@ -522,7 +523,7 @@ export default function (pi: ExtensionAPI) {
 				const ok = (text: string, details: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text }], details });
 				const name = params.agent;
 				if (name !== undefined && !NAME.test(name)) throw new Error("Use 1–64 lowercase letters, digits, - or _ as the name.");
-				if (name !== undefined && (RESERVED.includes(name) || name === MAIN)) throw new Error(`'${name}' means something else in the chat. Pick another name.`);
+				if (name !== undefined && (RESERVED.includes(name) || LEAD_NAME.test(name))) throw new Error(`'${name}' means something else in the chat. Pick another name.`);
 				if (name === undefined && params.action !== "wait" && params.action !== "status") throw new Error("Name the child in 'agent'.");
 				if (!process.env.REX_BLOCK) throw new Error("A subagent runs in a Rex tab, and this pi is not running inside Rex.");
 				const file = chatFile(getAgentDir(), projectOf(ctx));

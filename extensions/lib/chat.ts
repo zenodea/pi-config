@@ -40,6 +40,8 @@
 //   claim    task, epoch, until        renew  task, epoch, until
 //   settle   task, epoch, state (completed, failed, released, blocked), text, options
 //   set      task, state (open, canceled), choice
+//   lead     name, block, pid: a pi that I started myself took this name (main, main-2)
+//   left     name: that pi quit, so its name is free
 //   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files
 //   idle     name: the agent's run ended with nothing to report
 //   gone     name: its tab is closed
@@ -67,8 +69,10 @@ export interface Who {
 /** The person, acting through /chat. */
 export const YOU: Who = { id: "you", name: "you" };
 export const nameOf = (id: string) => id.split("@")[0] ?? id;
-/** The channel everyone working in the project is in. Also the name of a top-level session. */
+/** The channel everyone working in the project is in. Also the name of the first pi I start in a project. */
 export const MAIN = "main";
+/** The names a pi that I started myself can take: main, then main-2, main-3 while that one is running too. */
+export const LEAD_NAME = /^main(-\d+)?$/;
 /** The tag that tells the members of the channel a message is said in. */
 export const EVERYONE = "everyone";
 export const isFor = (who: Who, addressed: string[]) => addressed.includes(who.name) || addressed.includes(who.id);
@@ -140,6 +144,16 @@ export interface Worktree {
 	cwd: string;
 }
 
+/** A pi that I started myself in the project, as opposed to a subagent. */
+export interface Lead {
+	name: string;
+	/** The Rex pane it runs in; empty outside Rex. A pi started again in the same pane takes the name again. */
+	block: string;
+	/** Its process, by which another pi sees whether it still runs. */
+	pid: number;
+	gone: boolean;
+}
+
 /** A subagent: a pi in its own Rex tab. */
 export interface Agent {
 	name: string;
@@ -176,15 +190,22 @@ const namesOf = (event: ChatEvent, key: string) => (Array.isArray(event[key]) ? 
 export class Chat {
 	threads: Thread[] = [];
 	agents = new Map<string, Agent>();
+	leads = new Map<string, Lead>();
 	channels = new Map<string, Channel>();
 	/** Receipts: for a message's or reply's place in the chat, the names that were told it. */
 	got = new Map<number, Set<string>>();
 	/** How many events have been applied: a place in the chat. */
 	seq = 0;
 
+	/** Whether a name is that of a pi I started myself. */
+	isLead(name: string): boolean {
+		return name === MAIN || this.leads.has(name);
+	}
+
 	/** Who is in a channel. Everyone working in the project is in main. */
 	members(channel: string): string[] {
-		if (channel === MAIN) return [MAIN, ...[...this.agents.values()].filter((agent) => !agent.gone).map((agent) => agent.name)];
+		const running = [...this.leads.values()].filter((lead) => !lead.gone).map((lead) => lead.name);
+		if (channel === MAIN) return [...(running.length ? running : [MAIN]), ...[...this.agents.values()].filter((agent) => !agent.gone).map((agent) => agent.name)];
 		return this.channels.get(channel)?.members ?? [];
 	}
 
@@ -200,7 +221,7 @@ export class Chat {
 
 	/** The team channel of a subagent that started subagents: where it and they talk. The first agent's team is #main itself. */
 	teamOf(name: string): string | undefined {
-		return name === MAIN ? undefined : [...this.channels.values()].find((channel) => channel.team === name)?.name;
+		return this.isLead(name) ? undefined : [...this.channels.values()].find((channel) => channel.team === name)?.name;
 	}
 
 	/** The subagents `name` started that still run, and those they started, nearest first. */
@@ -332,6 +353,13 @@ export class Chat {
 			channel.members = kind === "join" ? [...new Set([...channel.members, ...names])] : channel.members.filter((member) => !names.includes(member));
 			return;
 		}
+		if (kind === "lead" || kind === "left") {
+			const name = textOf(event, "name");
+			if (!name) return;
+			if (kind === "lead") this.leads.set(name, { name, block: textOf(event, "block") ?? "", pid: numberOf(event, "pid") ?? 0, gone: false });
+			else if (this.leads.has(name)) this.leads.get(name)!.gone = true;
+			return;
+		}
 		if (kind === "idle" || kind === "gone") {
 			const agent = this.agents.get(textOf(event, "name") ?? "");
 			if (agent && kind === "idle") agent.reported = this.seq;
@@ -394,8 +422,12 @@ export function chatFile(agentDir: string, project: string): string {
 	return join(agentDir, "chats", `--${project.replace(/^\//, "").replace(/[/\\:]/g, "-")}--.jsonl`);
 }
 
+/**
+ * Who this session is. A subagent was given its name. A pi I started myself took one when it started
+ * (takeLeadName), kept for the whole process in PI_CHAT_NAME.
+ */
 export function whoAmI(ctx: { sessionManager: { getSessionId(): string } }): Who {
-	const name = process.env.PI_SUBAGENT || "main";
+	const name = process.env.PI_SUBAGENT || process.env.PI_CHAT_NAME || MAIN;
 	return { id: `${name}@${ctx.sessionManager.getSessionId().slice(-4)}`, name };
 }
 
@@ -502,6 +534,45 @@ export function report(file: string, me: Who, parent: string, text: string): num
 		const channel = chat.teamOf(parent) ?? MAIN;
 		add({ type: "message", by: me.id, at: now, id, text, ...(channel !== MAIN ? { channel } : {}), to: [parent], report: true });
 		return id;
+	});
+}
+
+const isRunning = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+};
+
+/**
+ * Take a name for a pi that I started myself: the one this Rex pane had before, or the lowest that is
+ * free of main, main-2, main-3. A name is free once its pi quit, or is found not to run any more.
+ */
+export function takeLeadName(file: string, sessionId: string): string {
+	const pane = process.env.REX_BLOCK ?? "";
+	const name = change(file, (chat, add, now) => {
+		const mine = (lead: Lead) => lead.pid === process.pid;
+		// A pi that ended without saying so, a crash, still holds its name: it is found out here.
+		for (const lead of [...chat.leads.values()]) if (!lead.gone && !mine(lead) && !isRunning(lead.pid)) add({ type: "left", by: "", at: now, name: lead.name });
+		const before = [...chat.leads.values()].find((lead) => mine(lead) || (lead.gone && pane && lead.block === pane));
+		let taken = before?.name;
+		for (let n = 1; !taken; n++) {
+			const candidate = n === 1 ? MAIN : `${MAIN}-${n}`;
+			if (chat.leads.get(candidate)?.gone !== false) taken = candidate;
+		}
+		add({ type: "lead", by: `${taken}@${sessionId.slice(-4)}`, at: now, name: taken, block: pane, pid: process.pid });
+		return taken;
+	});
+	process.env.PI_CHAT_NAME = name;
+	return name;
+}
+
+/** Say that this pi, which I started myself, quit: its name is free. */
+export function leaveLeadName(file: string, me: Who): void {
+	change(file, (chat, add, now) => {
+		if (chat.leads.get(me.name)?.pid === process.pid) add({ type: "left", by: me.id, at: now, name: me.name });
 	});
 }
 

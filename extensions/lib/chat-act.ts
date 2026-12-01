@@ -67,6 +67,15 @@ export function receipt(chat: Chat, seq: number, to: string[]): string {
 	return ` (${[delivered.length ? `delivered to ${delivered.join(", ")}` : "", pending.length ? `not yet to ${pending.join(", ")}` : ""].filter(Boolean).join("; ")})`;
 }
 
+/**
+ * What was said to `name` in direct messages and not yet seen by it: the places in the chat of those
+ * messages. For me, seeing one is opening it in /chat.
+ */
+export function unseen(chat: Chat, name: string, thread?: Thread): number[] {
+	const threads = thread ? [thread] : chat.threads.filter((one) => one.dm);
+	return threads.flatMap((one) => [one, ...one.replies].filter((said) => said.to.includes(name) && !chat.got.get(said.seq)?.has(name)).map((said) => said.seq));
+}
+
 function line(chat: Chat, thread: Thread, now: number): string {
 	const replies = thread.replies.length ? ` · ${thread.replies.length} replies` : "";
 	const to = thread.to.length ? ` to ${thread.to.join(", ")}` : "";
@@ -181,7 +190,7 @@ function tell(chat: Chat, me: Who, channel: string, tags: string[]): { to: strin
 		else if (tag === "parent" && self) to.add(self.parent);
 		else if (chat.channels.has(tag)) chat.members(tag).forEach((name) => to.add(name));
 		else if (agent?.gone) closed.push(tag);
-		else if (agent || tag === MAIN || tag === "you") to.add(tag);
+		else if (agent || chat.isLead(tag) || tag === "you") to.add(tag);
 		else nobody.push(tag);
 	}
 	to.delete(me.name);
@@ -259,7 +268,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 						.map((name) => {
 							const agent = chat.agents.get(name);
 							if (agent?.gone) return `${name} is closed: nothing was sent to it.`;
-							if (!agent && name !== MAIN && name !== "you") return `No agent is named ${name}: nothing was sent.`;
+							if (!agent && !chat.isLead(name) && name !== "you") return `No agent is named ${name}: nothing was sent.`;
 							// Everything two agents say to each other is one thread.
 							const existing = chat.threads.find((candidate) => candidate.dm && membersOf(candidate).length === 2 && membersOf(candidate).includes(me.name) && membersOf(candidate).includes(name));
 							if (existing) {

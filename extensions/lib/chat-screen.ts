@@ -1,7 +1,8 @@
 // The chat as a screen of its own in pi, laid out the way Slack is. chat.ts opens it for
 // /chat over the whole terminal.
 //
-//   left     the channels and the direct messages
+//   left     the channels, then the direct messages with me (a dot on what I have not read), then
+//            a folded row for what agents say to each other directly, which opens when I go into it
 //   middle   the open channel: each message a block, with who said it in their colour, when,
 //            and all of what they said; a task is a card that says where it stands
 //   right    a message's thread, when one is open and the terminal is wide enough for three
@@ -19,11 +20,16 @@
 //   ctrl+x, ctrl+r  in a task's thread: cancel it, reopen it
 //   escape          back out like ctrl+h, and from the channels, close
 //
+// The mouse works everywhere: a click picks a channel, a message or a reply, a click on the picked
+// message opens its thread, and the wheel moves through whatever it is over. The key that
+// opened the screen (alt+c) closes it.
+//
 // The arrows and tab move as well. Tags in what I write decide who is told, as for the
 // agents: @parser, @everyone. While the word I am typing starts with @, the names it can
 // become are listed above the box: ctrl+j and ctrl+k pick one, enter or tab takes it.
 
-import { type Component, type Focusable, Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, type Focusable, Input, type KeyId, matchesKey, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { unseen } from "./chat-act.ts";
 import { type Chat, EVERYONE, isOpen, MAIN, membersOf, nameOf, type State, type Thread } from "./chat.ts";
 
 export interface Paint {
@@ -46,6 +52,8 @@ export interface ChatActions {
 	read(): Chat;
 	/** Say `text`: as a reply on thread `id`, or as a new message in `channel`. */
 	say(text: string, id?: number, channel?: string): string;
+	/** I have read the messages at these places in the chat. */
+	seen(seqs: number[]): void;
 	unblock(id: number, choice?: string): string;
 	reopen(id: number): string;
 	cancel(id: number): string;
@@ -67,8 +75,11 @@ const THREE_COLUMNS = 110;
 
 const clock = (at: number) => (at ? new Date(at).toTimeString().slice(0, 5) : "");
 
-/** A row of the left column: a heading, a channel, or a direct message. Headings are passed over. */
-type Place = { head: string } | { channel: string } | { dm: Thread };
+/**
+ * A row of the left column: a heading, a channel, a direct message, or the fold that holds the direct
+ * messages between agents, with how many there are. Headings are passed over.
+ */
+type Place = { head: string } | { channel: string } | { dm: Thread } | { fold: number };
 /** One thing said: a message, or a reply in its thread. */
 interface Said {
 	by: string;
@@ -83,7 +94,13 @@ export class ChatScreen implements Component, Focusable {
 	private readonly actions: ChatActions;
 	private readonly title: string;
 	private readonly close: () => void;
+	/** The key that opened the screen, which also closes it. */
+	private readonly toggle: KeyId | undefined;
 	private readonly input = new Input({ prompt: "" });
+	/** Where the columns were drawn last, for the mouse: what a click on a row of each picks, and what the wheel moves. */
+	private regions: { from: number; to: number; pick(row: number, twice: boolean): void; move(by: number): void }[] = [];
+	/** For the blocks drawn last: which block each line belongs to, -1 for the gaps between them. */
+	private owners: number[] = [];
 	private chat: Chat;
 	private places: Place[] = [];
 	private at = 1;
@@ -97,8 +114,11 @@ export class ChatScreen implements Component, Focusable {
 	private note = "";
 	/** Which of the names offered for the tag being typed is picked. */
 	private offer = 0;
+	/** Whether the direct messages between agents are listed, or folded into one row. */
+	private others = false;
 
-	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void) {
+	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, toggle?: KeyId) {
+		this.toggle = toggle;
 		this.tui = tui;
 		this.theme = theme;
 		this.keys = keys;
@@ -150,9 +170,17 @@ export class ChatScreen implements Component, Focusable {
 		// On the newest reply, stay on the newest as more arrive.
 		const newest = this.reply >= (this.open()?.replies.length ?? 0);
 		this.chat = this.actions.read();
+		// Direct messages with me come first; what agents say to each other directly is theirs, and stays folded.
 		const dms = this.chat.threads.filter((thread) => thread.dm);
-		this.places = [{ head: "Channels" }, ...[MAIN, ...this.chat.channels.keys()].map((channel) => ({ channel })), ...(dms.length ? [{ head: "" }, { head: "Direct messages" }, ...dms.map((dm) => ({ dm }))] : [])];
-		const found = this.places.findIndex((row) => ("channel" in row && "channel" in was && row.channel === was.channel) || ("dm" in row && "dm" in was && row.dm.id === was.dm.id));
+		const mine = dms.filter((thread) => membersOf(thread).includes("you"));
+		const theirs = dms.filter((thread) => !membersOf(thread).includes("you"));
+		this.places = [
+			{ head: "Channels" },
+			...[MAIN, ...this.chat.channels.keys()].map((channel) => ({ channel })),
+			...(mine.length ? [{ head: "" }, { head: "Direct messages" }, ...mine.map((dm) => ({ dm }))] : []),
+			...(theirs.length ? [{ head: "" }, { fold: theirs.length }, ...(this.others ? theirs.map((dm) => ({ dm })) : [])] : []),
+		];
+		const found = this.places.findIndex((row) => ("channel" in row && "channel" in was && row.channel === was.channel) || ("dm" in row && "dm" in was && row.dm.id === was.dm.id) || ("fold" in row && "fold" in was));
 		this.at = found === -1 ? 1 : found;
 		// The picked message stays picked while others arrive; with none picked, the newest is.
 		const stream = this.stream();
@@ -160,11 +188,19 @@ export class ChatScreen implements Component, Focusable {
 		this.message = still === -1 ? Math.max(0, stream.length - 1) : still;
 		const replies = this.open()?.replies.length ?? 0;
 		this.reply = newest ? replies : Math.min(this.reply, replies);
+		this.read();
 		this.tui.requestRender();
 	}
 
 	invalidate(): void {
 		this.input.invalidate();
+	}
+
+	/** The direct message that is open has been read by me: say so, once. */
+	private read(): void {
+		const place = this.place;
+		const seqs = "dm" in place ? unseen(this.chat, "you", place.dm) : [];
+		if (seqs.length) this.actions.seen(seqs);
 	}
 
 	// ── drawing ─────────────────────────────────────────────────────────────
@@ -233,22 +269,26 @@ export class ChatScreen implements Component, Focusable {
 	/** Blocks one under the other, as many lines as there is room for: their end, or with one picked, that one lit and in view. */
 	private blocks(blocks: string[][], picked: number | undefined, width: number, room: number): string[] {
 		const lines: string[] = [];
+		const owners: number[] = [];
 		let from = 0;
 		let to = 0;
 		blocks.forEach((block, i) => {
 			const on = i === picked;
 			if (on) from = lines.length;
 			lines.push(...(on ? block.map((line) => this.theme.bg("selectedBg", truncateToWidth(line, width, "…", true))) : block), "");
+			owners.push(...block.map(() => i), -1);
 			if (on) to = lines.length - 1;
 		});
 		// The end, or as much further back as the picked block needs.
 		const first = picked === undefined ? Math.max(0, lines.length - room) : Math.max(0, Math.min(from, Math.max(to - room, lines.length - room)));
+		this.owners = owners.slice(first, first + room);
 		return lines.slice(first, first + room);
 	}
 
 	/** The open channel's messages and tasks, the newest at the bottom. */
 	private streamLines(width: number, room: number, now: number): string[] {
 		const stream = this.stream();
+		this.owners = [];
 		if (!stream.length) return [this.theme.fg("dim", "    Nothing here yet.")];
 		return this.blocks(stream.map((thread) => this.block(thread, width, now)), this.side === "channels" ? undefined : this.message, width, room);
 	}
@@ -310,7 +350,11 @@ export class ChatScreen implements Component, Focusable {
 			const on = i === this.at;
 			let line: string;
 			if ("head" in row) line = theme.fg("dim", row.head);
-			else if ("dm" in row) line = `  ${membersOf(row.dm).filter((name) => name !== "you").join(", ")}`;
+			else if ("fold" in row) line = theme.fg("dim", `${this.others ? "▾" : "▸"} Between agents  ${row.fold}`);
+			else if ("dm" in row) {
+				const unread = unseen(this.chat, "you", row.dm).length;
+				line = `  ${membersOf(row.dm).filter((name) => name !== "you").join(", ")}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}`;
+			}
 			else {
 				const waiting = this.chat.threads.filter((one) => one.task && one.channel === row.channel && this.chat.state(one, now) === "blocked").length;
 				line = `  ${theme.fg("dim", "#")} ${row.channel}${waiting ? `  ${theme.fg("warning", `⚑ ${waiting}`)}` : ""}`;
@@ -319,6 +363,8 @@ export class ChatScreen implements Component, Focusable {
 		});
 		const first = Math.max(0, Math.min(this.at - Math.floor((height - 2) / 2), rows.length - (height - 2)));
 		const sidebar = this.column(theme.bold(this.title), rows.slice(first), [], left, height);
+		const overThread = (from: number, to: number, owners: number[]) => ({ from, to, pick: (row: number) => this.pickReply(owners[row] ?? -1), move: (by: number) => this.moveReply(by) });
+		this.regions = [{ from: 0, to: left, pick: (row) => this.pickPlace(first + row), move: (by) => this.movePlace(by) }];
 
 		// The names offered for a tag stand above the box that is being written in.
 		const offers = this.offers();
@@ -327,6 +373,11 @@ export class ChatScreen implements Component, Focusable {
 		const failed = this.note ? [`  ${theme.fg("error", this.note.split("\n")[0] ?? "")}`] : [];
 
 		const rest = width - left - 3;
+		// On the fold there is nothing to read and nowhere to write.
+		if ("fold" in place) {
+			const empty = this.column(theme.fg("dim", "What agents say to each other directly"), [], [], rest, height);
+			return sidebar.map((line, i) => `${line}${rule}${empty[i]}`);
+		}
 		const channel = "channel" in place ? place.channel : "";
 		const beside = thread && channel && width >= THREE_COLUMNS;
 		// A direct message, or a thread with no room beside its channel, takes the middle.
@@ -334,16 +385,90 @@ export class ChatScreen implements Component, Focusable {
 			const head = thread.dm ? theme.bold(membersOf(thread).filter((name) => name !== "you").join(", ")) : `${theme.bold("Thread")}  ${theme.fg("dim", `# ${thread.channel}`)}`;
 			const foot = [...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, true)];
 			const middle = this.column(head, this.threadLines(thread, rest, Math.max(1, height - 2 - foot.length), now), foot, rest, height);
+			this.regions.push(overThread(left + 3, width, this.owners));
 			return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		}
 		const mid = beside ? Math.floor((rest - 3) * 0.56) : rest;
 		const middleFoot = [...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside)];
 		const middle = this.column(theme.bold(`# ${channel}`), this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now), middleFoot, mid, height);
+		const messages = this.owners;
+		this.regions.push({ from: left + 3, to: left + 3 + mid, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.moveMessage(by) });
 		if (!beside || !thread) return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		const right = rest - 3 - mid;
 		const foot = [...failed, ...offered, ...this.box("Reply", right, true)];
 		const beside_ = this.column(`${theme.bold("Thread")}  ${theme.fg("dim", `# ${channel}`)}`, this.threadLines(thread, right, Math.max(1, height - 2 - foot.length), now), foot, right, height);
+		this.regions.push(overThread(left + 6 + mid, width, this.owners));
 		return sidebar.map((line, i) => `${line}${rule}${middle[i]}${rule}${beside_[i]}`);
+	}
+
+	// ── moving ──────────────────────────────────────────────────────────────
+
+	/** To another place: the next one that is not a heading; at either end, stay. */
+	private movePlace(by: number): void {
+		const step = Math.sign(by);
+		let next = this.at + step;
+		while (this.places[next] && "head" in this.places[next]!) next += step;
+		if (step && this.places[next]) this.pickPlace(next);
+	}
+
+	private pickPlace(index: number): void {
+		const place = this.places[index];
+		if (!place || "head" in place) return;
+		// A click on the fold opens and closes it, like going into it does.
+		if ("fold" in place && this.at === index) return this.fold();
+		this.at = index;
+		this.side = "channels";
+		this.message = Math.max(0, this.stream().length - 1);
+		this.read();
+	}
+
+	/** List the direct messages between agents, or fold them away again. */
+	private fold(): void {
+		this.others = !this.others;
+		this.refresh();
+	}
+
+	private moveMessage(by: number): void {
+		const stream = this.stream();
+		if (!stream.length) return;
+		// From the channels, the wheel goes into the messages at the newest.
+		this.message = this.side === "channels" ? stream.length - 1 : Math.max(0, Math.min(stream.length - 1, this.message + by));
+		if (this.side === "channels") this.side = "messages";
+		this.reply = stream[this.message]!.replies.length;
+	}
+
+	/** Pick a message of the open channel; picked already, or clicked twice, open its thread. */
+	private pickMessage(index: number, twice = false): void {
+		const thread = this.stream()[index];
+		if (!thread) return;
+		const again = twice || (this.side === "messages" && this.message === index);
+		this.message = index;
+		this.side = again ? "thread" : "messages";
+		this.reply = thread.replies.length;
+	}
+
+	private moveReply(by: number): void {
+		const thread = this.open();
+		if (!thread) return;
+		this.side = "thread";
+		this.reply = Math.max(0, Math.min(thread.replies.length, this.reply + by));
+	}
+
+	private pickReply(index: number): void {
+		if (index < 0 || !this.open()) return;
+		this.side = "thread";
+		this.reply = index;
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		const region = this.regions.find((one) => event.x >= one.from && event.x < one.to);
+		if (!region) return undefined;
+		// The columns' rows start under their heading and the gap below it.
+		if (event.type === "wheel") region.move(Math.sign(event.wheelDelta ?? 0));
+		else if (event.type === "click" && event.button === "left") region.pick(event.y - 2, (event.clickCount ?? 1) > 1);
+		else return undefined;
+		this.tui.requestRender();
+		return { handled: true };
 	}
 
 	// ── keys ────────────────────────────────────────────────────────────────
@@ -360,6 +485,7 @@ export class ChatScreen implements Component, Focusable {
 
 	/** Go into the open place: a direct message is its thread; a channel is its messages, on the task that waits for me or the newest. */
 	private enter(): void {
+		if ("fold" in this.place) return this.fold();
 		if ("dm" in this.place) {
 			this.side = "thread";
 			this.reply = this.place.dm.replies.length;
@@ -376,8 +502,8 @@ export class ChatScreen implements Component, Focusable {
 	/** Say what is typed: in a thread it is a reply; anywhere else, a new message in the open channel. */
 	private send(): void {
 		const typed = this.input.getValue().trim();
-		if (!typed) return;
 		const place = this.place;
+		if (!typed || "fold" in place) return;
 		const thread = this.open();
 		this.input.setValue("");
 		this.run(() => this.actions.say(typed, thread?.id, thread || !("channel" in place) ? undefined : place.channel));
@@ -400,7 +526,7 @@ export class ChatScreen implements Component, Focusable {
 			this.tui.requestRender();
 			return;
 		}
-		if (cancel && this.side === "channels") return this.close();
+		if ((cancel && this.side === "channels") || (this.toggle && matchesKey(data, this.toggle))) return this.close();
 		const thread = this.open();
 		const state = thread?.task ? this.chat.state(thread, Date.now()) : undefined;
 		const up = this.keys.matches(data, "tui.select.up");
@@ -421,22 +547,14 @@ export class ChatScreen implements Component, Focusable {
 			}
 		} else if (up || down) {
 			const step = up ? -1 : 1;
-			if (this.side === "channels") {
-				// To the next place that is not a heading; at either end, stay.
-				let next = this.at + step;
-				while (this.places[next] && "head" in this.places[next]!) next += step;
-				if (this.places[next]) this.at = next;
-				this.message = Math.max(0, this.stream().length - 1);
-			} else if (this.side === "messages") {
-				this.message = Math.max(0, Math.min(this.stream().length - 1, this.message + step));
-			} else {
-				this.reply = Math.max(0, Math.min(thread?.replies.length ?? 0, this.reply + step));
-			}
+			if (this.side === "channels") this.movePlace(step);
+			else if (this.side === "messages") this.moveMessage(step);
+			else this.moveReply(step);
 		} else if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) {
 			// A handful at a time, among the replies of a thread or the messages of a channel.
 			const jump = matchesKey(data, "pageUp") ? -5 : 5;
-			if (this.side === "thread") this.reply = Math.max(0, Math.min(thread?.replies.length ?? 0, this.reply + jump));
-			else if (this.side === "messages") this.message = Math.max(0, Math.min(this.stream().length - 1, this.message + jump));
+			if (this.side === "thread") this.moveReply(jump);
+			else if (this.side === "messages") this.moveMessage(jump);
 		} else if (thread && state && isOpen(state) && matchesKey(data, "ctrl+x")) {
 			this.run(() => this.actions.cancel(thread.id));
 		} else if (thread && state && !isOpen(state) && matchesKey(data, "ctrl+r")) {

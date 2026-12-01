@@ -5,6 +5,7 @@
 //   fidget    open and close the toys            vocab     open and close the dictionary
 //   tetris    open the toys on Tetris            todo      open and close the todo panel
 //   artifact  open this project's latest artifact in the browser
+//   chat      open and close the chat screen
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
