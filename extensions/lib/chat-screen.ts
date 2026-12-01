@@ -14,7 +14,9 @@
 // on the one where something waits for me if there is one, and a click on a channel goes into it. The keys that move are the ones my lists use everywhere
 // else, and nothing on the screen explains them:
 //
-//   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, another reply
+//   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, another reply.
+//                   Nothing is picked to begin with, and the newest is in view: up picks the
+//                   newest and goes back from there, and down past the newest picks nothing again
 //   ctrl+l          in: the channel's messages, then the picked message's thread
 //   ctrl+enter      the same, for what is picked: into the channel, the thread, the fold. Unlike
 //                   enter, it never sends what is typed
@@ -133,10 +135,10 @@ export class ChatScreen implements Component, Focusable {
 	private at = 1;
 	/** Where the keys go: the channels, the open channel's messages, or one message's thread. */
 	private side: "channels" | "messages" | "thread" = "channels";
-	/** The message picked in the open channel. */
-	private message = 0;
-	/** What is picked in the open thread: 0 is the message it hangs under, then its replies. */
-	private reply = 0;
+	/** The message picked in the open channel; -1 for none, which shows the newest. */
+	private message = -1;
+	/** What is picked in the open thread: 0 is the message it hangs under, then its replies; -1 for none. */
+	private reply = -1;
 	/** What the last action could not do, shown until the next key. */
 	private note = "";
 	/** Which of the names offered for the tag being typed is picked. */
@@ -191,8 +193,6 @@ export class ChatScreen implements Component, Focusable {
 	refresh(): void {
 		const was = this.place;
 		const picked = this.stream()[this.message]?.id;
-		// On the newest reply, stay on the newest as more arrive.
-		const newest = this.reply >= (this.open()?.replies.length ?? 0);
 		this.chat = this.actions.read();
 		// Direct messages with me come first; what agents say to each other directly is theirs, and stays folded.
 		const dms = this.chat.threads.filter((thread) => thread.dm);
@@ -206,12 +206,9 @@ export class ChatScreen implements Component, Focusable {
 		];
 		const found = this.places.findIndex((row) => ("channel" in row && "channel" in was && row.channel === was.channel) || ("dm" in row && "dm" in was && row.dm.id === was.dm.id) || ("fold" in row && "fold" in was));
 		this.at = found === -1 ? 1 : found;
-		// The picked message stays picked while others arrive; with none picked, the newest is.
-		const stream = this.stream();
-		const still = stream.findIndex((thread) => thread.id === picked);
-		this.message = still === -1 ? Math.max(0, stream.length - 1) : still;
-		const replies = this.open()?.replies.length ?? 0;
-		this.reply = newest ? replies : Math.min(this.reply, replies);
+		// The picked message stays picked while others arrive; with none picked, none is, and the newest shows.
+		this.message = picked === undefined ? -1 : this.stream().findIndex((thread) => thread.id === picked);
+		this.reply = Math.min(this.reply, this.open()?.replies.length ?? -1);
 		this.read();
 		this.tui.requestRender();
 	}
@@ -319,7 +316,13 @@ export class ChatScreen implements Component, Focusable {
 		blocks.forEach((block, i) => {
 			const on = i === picked;
 			if (on) from = lines.length;
-			lines.push(...(on ? block.map((line) => (line.includes(PICTURE) ? line : this.theme.bg("selectedBg", truncateToWidth(line, width, "…", true)))) : block), "");
+			// The picked block is lit, but not the rows its picture covers: a picture stands on the plain ground.
+			let pictured = 0;
+			const lit = block.map((line) => {
+				pictured = this.pictureRows.get(line) ?? pictured;
+				return pictured-- > 0 ? line : this.theme.bg("selectedBg", truncateToWidth(line, width, "…", true));
+			});
+			lines.push(...(on ? lit : block), "");
 			owners.push(...block.map(() => i), -1);
 			if (on) to = lines.length - 1;
 		});
@@ -341,7 +344,9 @@ export class ChatScreen implements Component, Focusable {
 	private typing(names: string[]): string[] {
 		if (!names.length) return [];
 		const who = names.map((name) => this.theme.fg(this.colorOf(name), name)).join(this.theme.fg("dim", ", "));
-		return [`    ${who} ${this.theme.fg("dim", `${names.length > 1 ? "are" : "is"} typing…`)}`];
+		// Three dots that fill up and start over, a step each time the screen is drawn again while someone types.
+		const dots = "•".repeat(1 + (Math.floor(Date.now() / 400) % 3)).padEnd(3);
+		return [`    ${who} ${this.theme.fg("dim", `${names.length > 1 ? "are" : "is"} typing`)} ${this.theme.fg("accent", dots)}`];
 	}
 
 	/** The open channel's messages and tasks, the newest at the bottom, each with who is replying to it right now. */
@@ -349,13 +354,13 @@ export class ChatScreen implements Component, Focusable {
 		const stream = this.stream();
 		this.owners = [];
 		if (!stream.length) return [this.theme.fg("dim", "    Nothing here yet.")];
-		return this.blocks(stream.map((thread) => [...this.block(thread, width, now), ...this.typing(this.chat.typingAt({ on: thread.id }, now))]), this.side === "channels" ? undefined : this.message, width, room);
+		return this.blocks(stream.map((thread) => [...this.block(thread, width, now), ...this.typing(this.chat.typingAt({ on: thread.id }, now))]), this.side === "channels" || this.message < 0 ? undefined : this.message, width, room);
 	}
 
 	/** A thread in full: the message or the task, then every reply, each one to be picked like a message of a channel. */
 	private threadLines(thread: Thread, width: number, room: number, now: number): string[] {
 		const root = thread.task ? [...this.card(thread, width, now), ...this.body(thread.text, width)] : this.said(thread, width, thread.report);
-		return this.blocks([root, ...thread.replies.map((reply) => this.said(reply, width))], this.side === "thread" ? this.reply : undefined, width, room);
+		return this.blocks([root, ...thread.replies.map((reply) => this.said(reply, width))], this.side === "thread" && this.reply >= 0 ? this.reply : undefined, width, room);
 	}
 
 	/** The box I write in: its label on the top edge, lit while it is where my typing goes. */
@@ -482,7 +487,7 @@ export class ChatScreen implements Component, Focusable {
 		}
 		this.at = index;
 		this.side = "channels";
-		this.message = Math.max(0, this.stream().length - 1);
+		this.message = -1;
 		this.read();
 		if (into) this.enter();
 	}
@@ -493,13 +498,22 @@ export class ChatScreen implements Component, Focusable {
 		this.refresh();
 	}
 
+	/**
+	 * Move through a list that starts with nothing picked, its newest in view: up picks the newest and
+	 * goes back from there; down past the newest picks nothing again. Returns what is picked now.
+	 */
+	private step(picked: number, by: number, count: number): number {
+		if (!count) return -1;
+		if (picked < 0) return by < 0 ? count - 1 : -1;
+		const next = picked + by;
+		return next >= count ? -1 : Math.max(0, next);
+	}
+
 	private moveMessage(by: number): void {
-		const stream = this.stream();
-		if (!stream.length) return;
-		// From the channels, the wheel goes into the messages at the newest.
-		this.message = this.side === "channels" ? stream.length - 1 : Math.max(0, Math.min(stream.length - 1, this.message + by));
-		if (this.side === "channels") this.side = "messages";
-		this.reply = stream[this.message]!.replies.length;
+		// From the channels, the wheel goes into the messages.
+		this.side = "messages";
+		this.message = this.step(this.message, by, this.stream().length);
+		this.reply = -1;
 	}
 
 	/** Pick a message of the open channel; picked already, or clicked twice, open its thread. */
@@ -509,14 +523,14 @@ export class ChatScreen implements Component, Focusable {
 		const again = twice || (this.side === "messages" && this.message === index);
 		this.message = index;
 		this.side = again ? "thread" : "messages";
-		this.reply = thread.replies.length;
+		this.reply = -1;
 	}
 
 	private moveReply(by: number): void {
 		const thread = this.open();
 		if (!thread) return;
 		this.side = "thread";
-		this.reply = Math.max(0, Math.min(thread.replies.length, this.reply + by));
+		this.reply = this.step(this.reply, by, thread.replies.length + 1);
 	}
 
 	private pickReply(index: number): void {
@@ -548,19 +562,16 @@ export class ChatScreen implements Component, Focusable {
 		this.refresh();
 	}
 
-	/** Go into the open place: a direct message is its thread; a channel is its messages, on the task that waits for me or the newest. */
+	/** Go into the open place: a direct message is its thread; a channel is its messages. Nothing is picked there yet. */
 	private enter(): void {
 		if ("fold" in this.place) return this.fold();
 		if ("dm" in this.place) {
 			this.side = "thread";
-			this.reply = this.place.dm.replies.length;
+			this.reply = -1;
 			return;
 		}
 		// An empty channel can be gone into as well: that is how its first message is written.
-		const stream = this.stream();
-		const now = Date.now();
-		const waiting = stream.findIndex((thread) => thread.task && this.chat.state(thread, now) === "blocked");
-		this.message = waiting === -1 ? Math.max(0, stream.length - 1) : waiting;
+		this.message = -1;
 		this.side = "messages";
 	}
 
@@ -572,9 +583,9 @@ export class ChatScreen implements Component, Focusable {
 		const thread = this.open();
 		this.input.setValue("");
 		this.run(() => this.actions.say(typed, thread?.id, thread || !("channel" in place) ? undefined : place.channel));
-		// What I said is the newest: it is what is picked now.
-		if (thread) this.reply = this.open()?.replies.length ?? 0;
-		else this.message = Math.max(0, this.stream().length - 1);
+		// What I said is the newest, and in view: nothing is picked.
+		if (thread) this.reply = -1;
+		else this.message = -1;
 	}
 
 	handleInput(data: string): void {
@@ -610,7 +621,7 @@ export class ChatScreen implements Component, Focusable {
 			if (this.side === "channels") this.enter();
 			else if (this.side === "messages" && this.stream()[this.message]) {
 				this.side = "thread";
-				this.reply = this.stream()[this.message]!.replies.length;
+				this.reply = -1;
 			}
 		} else if (up || down) {
 			const step = up ? -1 : 1;

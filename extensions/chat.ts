@@ -34,7 +34,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, getMarkdownTheme
 import { Markdown, Text, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
-import { membersOf } from "./lib/chat.ts";
+import { membersOf, TYPING_MS } from "./lib/chat.ts";
 import { acknowledge, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
 import { shortcut } from "./lib/shortcuts.ts";
@@ -172,8 +172,7 @@ export default function (pi: ExtensionAPI) {
 		offset = from;
 		poll = () => {
 			const read = readEvents(path, offset);
-			// While someone is typing the screen is drawn again without news too, so that "is typing" ends in time.
-			if (!read.events.length) return void (chat.typing.size && screen?.refresh());
+			if (!read.events.length) return;
 			// Asked each time: a pi I started takes its session's name once it has one.
 			const me = whoAmI(ctx);
 			offset = read.offset;
@@ -210,6 +209,13 @@ export default function (pi: ExtensionAPI) {
 		}, POLL_MS);
 		timer.unref();
 	});
+	// While someone is typing and the screen is open, it is drawn again a few times a second: the dots move.
+	const ticker = setInterval(() => {
+		const now = Date.now();
+		if (screen && [...chat.typing.values()].some((one) => now - one.at < TYPING_MS)) screen.refresh();
+	}, 400);
+	ticker.unref();
+
 	pi.on("session_shutdown", (event, ctx) => {
 		clearInterval(timer);
 		if (event.reason === "quit" && !process.env.PI_SUBAGENT) leaveLeadName(file(ctx), whoAmI(ctx));
