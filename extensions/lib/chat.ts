@@ -101,6 +101,8 @@ export interface Thread {
 	holder?: string;
 	/** Who blocked it for a person, and so who goes on once it is decided. */
 	blocker?: string;
+	/** Who completed it, failed it or blocked it: whoever last settled it. */
+	settledBy?: string;
 	epoch: number;
 	until: number;
 	/** The result, the reason it failed, or what it is blocked on. */
@@ -352,6 +354,7 @@ export class Chat {
 			const to = textOf(event, "state") === "released" ? "open" : textOf(event, "state");
 			if (!to || !BASES.includes(to)) return;
 			thread.base = to as Base;
+			thread.settledBy = by;
 			thread.blocker = thread.base === "blocked" ? thread.holder : undefined;
 			thread.holder = undefined;
 			thread.outcome = textOf(event, "text") ?? "";

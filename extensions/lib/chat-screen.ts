@@ -187,30 +187,35 @@ export class ChatScreen implements Component, Focusable {
 	/** One thing said, as a block: who and when, then all of it. A report opens with its outcome, set apart. */
 	private said(one: Said, width: number, report = false): string[] {
 		const { theme } = this;
-		const name = nameOf(one.by);
-		const color = this.colorOf(name);
-		const head = `${this.badge(color, name.charAt(0).toUpperCase())} ${theme.bold(theme.fg(color, name))}  ${theme.fg("dim", clock(one.at))}`;
+		const head = this.who(one.by, one.at);
 		const outcome = report ? /^Outcome:\s*(\w+)\s*\n?/i.exec(one.text.trimStart()) : null;
 		if (!outcome) return [head, ...this.body(one.text, width)];
 		const failed = outcome[1]!.toLowerCase() === "failed";
 		return [head, `    ${theme.fg(failed ? "error" : "success", `${failed ? "✗" : "✓"} ${outcome[1]!.toLowerCase()}`)}`, ...this.body(one.text.trimStart().slice(outcome[0].length), width)];
 	}
 
-	/** A task, as a card: what it is, and under it where it stands. */
+	/** The line that says who said something, and when. */
+	private who(by: string, at: number): string {
+		const name = nameOf(by);
+		const color = this.colorOf(name);
+		return `${this.badge(color, name.charAt(0).toUpperCase())} ${this.theme.bold(this.theme.fg(color, name))}  ${this.theme.fg("dim", clock(at))}`;
+	}
+
+	/** A task, as what its author said: under their name, the task with its mark, then where it stands and through whom. */
 	private card(thread: Thread, width: number, now: number): string[] {
 		const { theme } = this;
 		const state = this.chat.state(thread, now);
 		const [mark, color] = MARK[state];
+		const through = thread.settledBy ? ` by ${nameOf(thread.settledBy)}` : "";
 		const stands =
 			state === "blocked"
 				? theme.fg("warning", "waits for you") + (thread.options.length ? theme.fg("dim", `  ${thread.options.map((option, i) => `${i + 1} ${option}`).join("   ")}`) : "")
 				: state === "claimed"
 					? theme.fg("dim", `${nameOf(thread.holder ?? "someone")} is on it`)
-					: theme.fg(state === "failed" ? "error" : "dim", state);
-		const lines = [`${this.badge(color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `    ${stands}`];
-		if (state === "blocked" && thread.outcome) lines.push(...this.body(thread.outcome, width));
-		else if (thread.outcome && (state === "completed" || state === "failed")) lines.push(...this.body(thread.outcome, width));
-		if (thread.choice) lines.push(`    ${theme.fg("dim", `decided: ${thread.choice}`)}`);
+					: theme.fg(state === "failed" ? "error" : "dim", state === "completed" || state === "failed" ? `${state}${through}` : thread.to.length ? `for ${thread.to.join(", ")}` : "open");
+		const lines = [this.who(thread.by, thread.at), `    ${theme.fg(color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `      ${stands}`];
+		if (thread.outcome && (state === "blocked" || state === "completed" || state === "failed")) lines.push(...this.body(thread.outcome, width - 2).map((line) => `  ${line}`));
+		if (thread.choice) lines.push(`      ${theme.fg("dim", `decided: ${thread.choice}`)}`);
 		return lines;
 	}
 
