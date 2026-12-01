@@ -77,6 +77,14 @@ const NAME_COLORS = ["mdLink", "success", "syntaxType", "error", "syntaxNumber"]
 /** From this width on, a thread opens beside its channel and not in its place. */
 const THREE_COLUMNS = 110;
 
+/** A name's colour: mine, that of a pi I started, and one per subagent in the order they were started. */
+export function nameColor(chat: Chat, name: string): string {
+	if (name === "you") return "syntaxKeyword";
+	if (chat.isLead(name)) return "accent";
+	const index = [...chat.agents.keys()].indexOf(name);
+	return NAME_COLORS[(index === -1 ? name.length : index) % NAME_COLORS.length]!;
+}
+
 const clock = (at: number) => (at ? new Date(at).toTimeString().slice(0, 5) : "");
 
 /**
@@ -207,10 +215,7 @@ export class ChatScreen implements Component, Focusable {
 
 	/** A name's colour: mine, main's, and one per agent in the order they were started. */
 	private colorOf(name: string): string {
-		if (name === "you") return "syntaxKeyword";
-		if (this.chat.isLead(name)) return "accent";
-		const index = [...this.chat.agents.keys()].indexOf(name);
-		return NAME_COLORS[(index === -1 ? name.length : index) % NAME_COLORS.length]!;
+		return nameColor(this.chat, name);
 	}
 
 	/** A square in a colour with a letter or a mark in it, in front of who said something. */

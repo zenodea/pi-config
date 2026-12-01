@@ -17,7 +17,7 @@
  * (lib/chat.ts says who is told what) arrives in its conversation as a message
  * that starts with [chat ...] and starts a run. That traffic is the agents'
  * own business, so in my transcript it is one dim line each, "chat · report
- * from parser"; ctrl+o opens it.
+ * from parser", its mark in the colour of who said it; a click or ctrl+o opens it.
  *
  * /chat is the chat for me, as a screen of its own (lib/chat-screen.ts), laid
  * out like Slack: channels on the left, the open channel's messages on the
@@ -29,11 +29,11 @@
 import { basename } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
-import { Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Text, truncateToWidth, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
 import { acknowledge, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
-import { ChatScreen } from "./lib/chat-screen.ts";
+import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
 import { shortcut } from "./lib/shortcuts.ts";
 
 const MESSAGE = "chat";
@@ -91,6 +91,9 @@ const PARAMETERS = Type.Object({
 interface Details {
 	/** What it is, in a few words, for the one line my transcript shows: "report from parser". */
 	brief: string;
+	/** Who said it, for the colour of its mark, and its place in the chat, by which a click opens it. */
+	from: string;
+	seq: number;
 }
 
 const firstLine = (text: unknown) => (typeof text === "string" ? (text.trim().split("\n").find((line) => line.trim()) ?? "").trim() : "");
@@ -178,7 +181,7 @@ export default function (pi: ExtensionAPI) {
 				// Only what is for this session is told to it; the rest waits in the chat for whoever reads it.
 				const text = isFor(me, woken) ? announce(chat, next, now) : undefined;
 				if (!text) continue;
-				const details: Details = { brief: brief(chat, next) };
+				const details: Details = { brief: brief(chat, next), from: nameOf(typeof next.by === "string" ? next.by : ""), seq: chat.seq };
 				pi.sendMessage({ customType: MESSAGE, content: text, display: true, details }, { deliverAs: "steer", triggerTurn: true });
 				if (next.type === "message" || next.type === "reply" || next.type === "task") told.push(chat.seq);
 			}
@@ -204,12 +207,28 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on(POLL, () => poll());
 
 
-	// What agents tell each other is theirs: in my transcript it is one dim line, level with the tool tree's dots, and
-	// ctrl+o shows it whole.
+	// What agents tell each other is theirs: in my transcript it is one dim line, level with the tool tree's dots,
+	// with its mark in the colour of who said it. A click on it, or ctrl+o, shows it whole.
+	const opened = new Set<number>();
 	pi.registerMessageRenderer<Details>(MESSAGE, (message, { expanded }, theme: Theme) => {
-		const line = theme.fg("dim", `◆ chat · ${message.details?.brief ?? "message"}`);
-		if (expanded) return new Text(`${line}\n${typeof message.content === "string" ? message.content : ""}`, 0, 0);
-		return { render: (width: number) => [truncateToWidth(line, width, "…")], invalidate() {} };
+		const details = message.details;
+		const key = details?.seq ?? 0;
+		const mark = details?.from ? theme.fg(nameColor(chat, details.from) as Parameters<Theme["fg"]>[0], "◆") : theme.fg("dim", "◆");
+		const head = `${mark} ${theme.fg("dim", `chat · ${details?.brief ?? "message"}`)}`;
+		// What was said, without the line in brackets that the head stands for.
+		const said = (typeof message.content === "string" ? message.content : "").split("\n").slice(1);
+		return {
+			render: (width: number) => {
+				if (!expanded && !opened.has(key)) return [truncateToWidth(head, width, "…")];
+				return [truncateToWidth(head, width, "…"), ...said.flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width - 2)).map((part) => `  ${part}`) : [""]))];
+			},
+			handleMouse: (event: TuiMouseEvent) => {
+				if (event.type !== "click" || event.button !== "left" || !key) return undefined;
+				if (!opened.delete(key)) opened.add(key);
+				return { handled: true, render: true };
+			},
+			invalidate() {},
+		};
 	});
 
 	pi.registerTool({
