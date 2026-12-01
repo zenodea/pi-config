@@ -7,8 +7,9 @@
 // same task, one lands. The file is the only thing the sessions share.
 //
 // A channel is a room inside the project's chat. Everyone working in the project is in
-// #main. An agent that starts subagents gets a team channel with them (main-team), where
-// their tasks and reports go, so other branches are not shown them. Agents make further
+// #main, and that is where the first agent and the subagents it starts hand over tasks
+// and reports. A subagent that starts subagents of its own gets a team channel with them
+// (parser-team), so that its branch's hand-overs stay out of #main. Agents make further
 // channels and add members. Anyone may read a channel; its members are who @everyone
 // reaches there, and who may change its tasks.
 //
@@ -197,9 +198,9 @@ export class Chat {
 		return [MAIN, ...[...this.channels.values()].filter((channel) => channel.members.includes(name)).map((channel) => channel.name)];
 	}
 
-	/** The team channel of an agent: where it and the subagents it started talk. */
+	/** The team channel of a subagent that started subagents: where it and they talk. The first agent's team is #main itself. */
 	teamOf(name: string): string | undefined {
-		return [...this.channels.values()].find((channel) => channel.team === name)?.name;
+		return name === MAIN ? undefined : [...this.channels.values()].find((channel) => channel.team === name)?.name;
 	}
 
 	/** The subagents `name` started that still run, and those they started, nearest first. */
@@ -494,7 +495,7 @@ export function say(file: string, me: Who, text: string, to: string[], report = 
 	});
 }
 
-/** A subagent's result, for the agent that started it: said in that agent's team channel. */
+/** A subagent's result, for the agent that started it: said in that agent's team channel, or in main to the first agent. */
 export function report(file: string, me: Who, parent: string, text: string): number {
 	return change(file, (chat, add, now) => {
 		const id = chat.nextId();

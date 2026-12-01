@@ -14,9 +14,10 @@
  *   stop     end a child's current run
  *   close    close its tab
  *
- * A child can start children of its own, the same way. Whoever starts
- * subagents shares a team channel with them (main-team, parser-team), where
- * their tasks and reports go; closing an agent closes the ones it started.
+ * A child can start children of its own, the same way. It then shares a
+ * team channel with them (parser-team), where their tasks and reports go; the
+ * first agent's children get theirs in #main. Closing an agent closes the
+ * ones it started.
  * Every tab opens in the Rex session that holds the pane of the agent the
  * user started, whoever in its tree starts the child and wherever tabs were
  * moved since: that session is where the whole team is, and closing it ends
@@ -413,12 +414,13 @@ export default function (pi: ExtensionAPI) {
 			throw new Error(`Rex could not open a tab for '${name}': ${opened.err || opened.out || `exit code ${opened.code}`}`);
 		}
 		change(file, (chat, add, now) => {
-			// Whoever starts subagents shares a team channel with them: their tasks and reports go there.
-			const team = chat.teamOf(me.name) ?? `${me.name}-team`;
-			if (!chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
-			add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
+			// A subagent that starts subagents shares a team channel with them: their tasks and reports go there.
+			// The first agent's team is everyone it started, and that is #main already.
+			const team = me.name === MAIN ? undefined : (chat.teamOf(me.name) ?? `${me.name}-team`);
+			if (team && !chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
+			if (team) add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
 			add({ type: "agent", by: me.id, at: now, name, parent: me.name, block, harness: options.harness, purpose: firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
-			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, channel: team, to: [name] });
+			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [name] });
 		});
 	};
 
@@ -484,7 +486,7 @@ export default function (pi: ExtensionAPI) {
 			"status lists the project's subagents. stop ends a child's current run. " +
 			"close closes its tab; using the name again starts a fresh conversation. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
-			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. You and the subagents you start share a team channel, where their tasks and reports go. " +
+			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own git worktree on branch pi/<name>, so children working at the same time never edit the same checkout; ' +
 			"closing it removes the worktree only when clean, and the branch stays for you to merge.\n" +
 			"A new child's message is its spec, complete on its own: the target, the change, constraints, the files it owns " +

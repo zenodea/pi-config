@@ -29,7 +29,7 @@ test("subagent: a child runs in its own Rex tab and its report comes back throug
 		assert.match(results[0].text, /Started subagent 'worker' in its own tab/);
 		assert.equal(results[0].details.thinking, "low");
 		assert.match(results[1].text, /A subagent report arrived/);
-		assert.match(lastReply(events), /^FINAL \[chat #2 report from worker@.{4} to main in #main-team\]\nOutcome: succeeded\nI was asked: \[chat #1 from main@.{4} to worker in #main-team\]\ncount the files$/);
+		assert.match(lastReply(events), /^FINAL \[chat #2 report from worker@.{4} to main\]\nOutcome: succeeded\nI was asked: \[chat #1 from main@.{4} to worker\]\ncount the files$/);
 		assert.ok(seen.childTools.includes("chat"), "a child is a member of the chat");
 		assert.ok(seen.childTools.includes("subagent"), "a child can start children of its own");
 		assert.match(seen.childSystem, /<subagent_instructions>\nbe brief/);
