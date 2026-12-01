@@ -26,17 +26,24 @@
  * alt+c opens and closes it too. The footer says how many tasks wait for me.
  */
 
-import { basename } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
-import { Text, truncateToWidth, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { Markdown, Text, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
-import { acknowledge, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
+import { membersOf } from "./lib/chat.ts";
+import { acknowledge, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
 import { shortcut } from "./lib/shortcuts.ts";
 
 const MESSAGE = "chat";
+/** Where the pictures that go with chat messages are kept, as PNG files named by what they hold. */
+const figuresDir = () => join(getAgentDir(), "chats", "figures");
+/** figure.ts draws HTML into a picture; it leaves its drawing here for this extension to use. */
+const drawFigure = (): ((html: string, theme: Theme, signal?: AbortSignal) => Promise<string>) | undefined => (globalThis as any)[Symbol.for("dotfiles.pi.figure.render")];
 /** The key that opens the chat screen and closes it. */
 const TOGGLE = shortcut("chat", "alt+c");
 /** How often a session looks for what the others wrote. */
@@ -69,7 +76,8 @@ const PARAMETERS = Type.Object({
 	id: Type.Optional(Type.Integer({ description: "Thread id, as in #3" })),
 	channel: Type.Optional(Type.String({ description: "A channel's name, as in release. say, create, plan: where it goes (main if left out). read: the one to list. channel, leave: the one meant." })),
 	title: Type.Optional(Type.String()),
-	text: Type.Optional(Type.String({ description: "A message, details, a result, a reason, or a reply" })),
+	text: Type.Optional(Type.String({ description: "A message, details, a result, a reason, or a reply. It is shown as Markdown." })),
+	figure: Type.Optional(Type.String({ description: "say: a picture to show under the message, where the user reads the chat. Body HTML only, by the rules of the figure tool's html: inline SVG or HTML with a <style> block, coloured only with the theme's CSS variables (--fg, --muted, --border, --accent, --blue, --green, --yellow, --orange, --red, --purple), text at 13px or larger, no network." })),
 	to: Type.Optional(Type.Array(Type.String(), { description: "dm: who it is to. create: the agent the task is meant for. channel: the members to add. say takes @tags in its text instead." })),
 	needs: Type.Optional(Type.Array(Type.Integer(), { description: "Ids of tasks that must complete first" })),
 	options: Type.Optional(Type.Array(Type.String(), { description: "block: the choices a person picks from" })),
@@ -103,7 +111,8 @@ function brief(chat: Chat, event: ChatEvent): string {
 	const who = nameOf(typeof event.by === "string" ? event.by : "someone");
 	const thread = chat.find(Number(event.id ?? event.on ?? event.task));
 	const task = thread?.task ? `#${thread.id} ${thread.title}` : "";
-	const with_ = (what: string, more: string) => (more ? `${what} · ${more}` : what);
+	const pictured = typeof event.figure === "string" ? " with a figure" : "";
+	const with_ = (what: string, more: string) => (more ? `${what}${pictured} · ${more}` : `${what}${pictured}`);
 	switch (event.type) {
 		case "message": {
 			if (!thread?.report) return with_(`${thread?.dm ? "direct message" : "message"} from ${who}`, firstLine(thread?.text));
@@ -163,7 +172,8 @@ export default function (pi: ExtensionAPI) {
 		offset = from;
 		poll = () => {
 			const read = readEvents(path, offset);
-			if (!read.events.length) return;
+			// While someone is typing the screen is drawn again without news too, so that "is typing" ends in time.
+			if (!read.events.length) return void (chat.typing.size && screen?.refresh());
 			// Asked each time: a pi I started takes its session's name once it has one.
 			const me = whoAmI(ctx);
 			offset = read.offset;
@@ -207,6 +217,40 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on(POLL, () => poll());
 
 
+	// ── is typing ───────────────────────────────────────────────────────────
+	// While an agent writes a chat message, the others see where: the call's place (a thread, a channel) is
+	// written before its text, so by the time the text begins it is known. One line says so, once per message.
+	let writing: string | undefined;
+	const typing = (ctx: ExtensionContext, where: { on?: number; channel?: string; off?: true }) => {
+		const me = whoAmI(ctx);
+		change(file(ctx), (_chat, add, now) => add({ type: "typing", by: me.id, at: now, ...where }));
+	};
+	pi.on("message_update", (event, ctx) => {
+		const update = event.assistantMessageEvent;
+		if (update.type !== "toolcall_start" && update.type !== "toolcall_delta") return;
+		const call = update.partial.content[update.contentIndex];
+		if (call?.type !== "toolCall" || call.name !== "chat" || writing === call.id) return;
+		const args = call.arguments as Partial<ChatCall>;
+		if ((args.action !== "say" && args.action !== "dm") || typeof args.text !== "string") return;
+		// A direct message is written in the thread the two already have; a first one has no place to show it yet.
+		const me = whoAmI(ctx).name;
+		const dm = args.action === "dm" && args.to?.length === 1 ? chat.threads.find((thread) => thread.dm && membersOf(thread).length === 2 && membersOf(thread).includes(me) && membersOf(thread).includes(chat.nameNow(args.to![0]!))) : undefined;
+		if (args.action === "dm" && !dm) return;
+		writing = call.id;
+		typing(ctx, dm ? { on: dm.id } : typeof args.id === "number" ? { on: args.id } : { channel: (args.channel ?? MAIN).replace(/^#/, "").toLowerCase() });
+	});
+	// The message itself ends it for everyone. Only a call that failed, or a run stopped mid-sentence, has to say so.
+	pi.on("tool_execution_end", (event, ctx) => {
+		if (event.toolName !== "chat" || !writing) return;
+		writing = undefined;
+		if (event.isError) typing(ctx, { off: true });
+	});
+	pi.on("agent_settled", (_event, ctx) => {
+		if (!writing) return;
+		writing = undefined;
+		typing(ctx, { off: true });
+	});
+
 	// What agents tell each other is theirs: in my transcript it is one dim line, level with the tool tree's dots,
 	// with its mark in the colour of who said it. A click on it, or ctrl+o, shows it whole.
 	const opened = new Set<number>();
@@ -215,12 +259,12 @@ export default function (pi: ExtensionAPI) {
 		const key = details?.seq ?? 0;
 		const mark = details?.from ? theme.fg(nameColor(chat, details.from) as Parameters<Theme["fg"]>[0], "◉") : theme.fg("dim", "◉");
 		const head = `${mark} ${theme.fg("dim", `chat · ${details?.brief ?? "message"}`)}`;
-		// What was said, without the line in brackets that the head stands for.
-		const said = (typeof message.content === "string" ? message.content : "").split("\n").slice(1);
+		// What was said, without the line in brackets that the head stands for, as Markdown.
+		const said = new Markdown((typeof message.content === "string" ? message.content : "").split("\n").slice(1).join("\n").trim(), 2, 0, getMarkdownTheme());
 		return {
 			render: (width: number) => {
 				if (!expanded && !opened.has(key)) return [truncateToWidth(head, width, "…")];
-				return [truncateToWidth(head, width, "…"), ...said.flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, width - 2)).map((part) => `  ${part}`) : [""]))];
+				return [truncateToWidth(head, width, "…"), ...said.render(width)];
 			},
 			handleMouse: (event: TuiMouseEvent) => {
 				if (event.type !== "click" || event.button !== "left" || !key) return undefined;
@@ -243,7 +287,18 @@ export default function (pi: ExtensionAPI) {
 		],
 		parameters: PARAMETERS,
 		async execute(_id, params, signal, _onUpdate, ctx) {
-			const text = params.action === "wait" ? await wait(file(ctx), whoAmI(ctx), params, signal) : await actConfirmed(file(ctx), whoAmI(ctx), false, params);
+			// A picture is drawn first and kept as a file; the message names the file.
+			let figure: string | undefined;
+			if (params.figure && params.action === "say") {
+				const draw = drawFigure();
+				if (!draw || !ctx.hasUI) throw new Error("A figure needs the figure extension and the interactive terminal. Say it without the figure.");
+				const png = await draw(params.figure, ctx.ui.theme, signal);
+				figure = `${createHash("sha256").update(png).digest("hex").slice(0, 16)}.png`;
+				mkdirSync(figuresDir(), { recursive: true });
+				writeFileSync(join(figuresDir(), figure), Buffer.from(png, "base64"));
+			}
+			const call = { ...params, figure };
+			const text = params.action === "wait" ? await wait(file(ctx), whoAmI(ctx), call, signal) : await actConfirmed(file(ctx), whoAmI(ctx), false, call);
 			poll();
 			return { content: [{ type: "text", text }], details: undefined };
 		},
@@ -273,6 +328,13 @@ export default function (pi: ExtensionAPI) {
 						{
 							read: () => chat,
 							say: (text, id, channel) => done(me({ action: "say", text, id, channel })),
+							figure: (name) => {
+								try {
+									return readFileSync(join(figuresDir(), basename(name))).toString("base64");
+								} catch {
+									return undefined;
+								}
+							},
 							seen: (seqs) => {
 								acknowledge(file(ctx), YOU, seqs);
 								poll();
@@ -283,6 +345,7 @@ export default function (pi: ExtensionAPI) {
 						},
 						basename(projectOf(ctx)),
 						() => close(),
+						getMarkdownTheme(),
 						TOGGLE,
 					)),
 				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },

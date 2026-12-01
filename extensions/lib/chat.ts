@@ -31,10 +31,13 @@
 //
 // The events:
 //   message  id, text, channel, to (who it tells; none tells nobody), report (a subagent's
-//            result), dm (a direct message: `to` is its other member)
+//            result), dm (a direct message: `to` is its other member), figure (the file of a
+//            picture that goes with it, in chats/figures)
 //   task     id, title, text, channel, needs, to
-//   reply    on (thread id), text, to
+//   reply    on (thread id), text, to, figure
 //   got      seq (the place in the chat of the message or reply it was told)
+//   typing   on (a thread) or channel: this agent is writing a message there now; off: it gave up.
+//            What it writes ends it, and so does half a minute without it.
 //   channel  name, members, team (the agent whose team it is)
 //   join     channel, names          leave  channel, names
 //   claim    task, epoch, until        renew  task, epoch, until
@@ -52,6 +55,8 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, rmdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+/** How long "is typing" stands without the message it announced: after that the agent is taken to have dropped it. */
+export const TYPING_MS = 30_000;
 /** How long a claim lasts without a renewal; any chat action renews it. */
 export const LEASE_MS = 30 * 60 * 1000;
 /** Failures after which an agent may not reopen a task: it should be rewritten instead. */
@@ -95,6 +100,8 @@ export interface Thread {
 	/** A task's title; empty for a message. */
 	title: string;
 	text: string;
+	/** The file of a picture that goes with it, in chats/figures. */
+	figure?: string;
 	by: string;
 	/** The names it tells: who it tags, who a direct message is to, or who a task is meant for; empty for nobody in particular. */
 	to: string[];
@@ -124,6 +131,7 @@ export interface Thread {
 export interface Reply {
 	by: string;
 	text: string;
+	figure?: string;
 	/** Its place in the chat, which a receipt names. */
 	seq: number;
 	at: number;
@@ -195,6 +203,8 @@ export class Chat {
 	/** Names that pis I started used to go by, and what each is called now: the old name still reaches it. */
 	aliases = new Map<string, string>();
 	channels = new Map<string, Channel>();
+	/** Who is writing a message right now, by session, and where: in a thread, or as a new message in a channel. */
+	typing = new Map<string, { on?: number; channel?: string; at: number }>();
 	/** Receipts: for a message's or reply's place in the chat, the names that were told it. */
 	got = new Map<number, Set<string>>();
 	/** How many events have been applied: a place in the chat. */
@@ -215,6 +225,11 @@ export class Chat {
 		const running = [...this.leads.values()].filter((lead) => !lead.gone).map((lead) => lead.name);
 		if (channel === MAIN) return [...(running.length ? running : [MAIN]), ...[...this.agents.values()].filter((agent) => !agent.gone).map((agent) => agent.name)];
 		return this.channels.get(channel)?.members ?? [];
+	}
+
+	/** The names of who is writing a reply in this thread, or a new message in this channel, right now. */
+	typingAt(place: { on: number } | { channel: string }, now: number): string[] {
+		return [...this.typing].filter(([, at]) => now - at.at < TYPING_MS && ("on" in place ? at.on === place.on : at.on === undefined && at.channel === place.channel)).map(([by]) => nameOf(by));
 	}
 
 	/** Whether `name` is in a channel. Everyone is in main, also a session that nobody started as a subagent. */
@@ -292,6 +307,13 @@ export class Chat {
 		for (const agent of this.agents.values()) {
 			if (agent.name !== nameOf(by) && woken.some((who) => nameOf(who) === agent.name)) agent.told = this.seq;
 		}
+		// What an agent was writing has arrived.
+		if (kind === "message" || kind === "reply") this.typing.delete(by);
+		if (kind === "typing") {
+			if (event.off === true) this.typing.delete(by);
+			else this.typing.set(by, { on: numberOf(event, "on"), channel: textOf(event, "channel"), at: numberOf(event, "at") ?? 0 });
+			return;
+		}
 		if (kind === "message" || kind === "task") {
 			const id = numberOf(event, "id");
 			if (id === undefined) return;
@@ -303,6 +325,7 @@ export class Chat {
 				channel: event.dm === true ? "" : (textOf(event, "channel") ?? MAIN),
 				title: textOf(event, "title") ?? "",
 				text: textOf(event, "text") ?? "",
+				figure: textOf(event, "figure"),
 				by,
 				to: namesOf(event, "to"),
 				report: event.report === true,
@@ -402,7 +425,7 @@ export class Chat {
 		if (!thread) return;
 		const epoch = numberOf(event, "epoch") ?? 0;
 		if (kind === "reply") {
-			thread.replies.push({ by, text: textOf(event, "text") ?? "", seq: this.seq, at: numberOf(event, "at") ?? 0, to: namesOf(event, "to") });
+			thread.replies.push({ by, text: textOf(event, "text") ?? "", figure: textOf(event, "figure"), seq: this.seq, at: numberOf(event, "at") ?? 0, to: namesOf(event, "to") });
 		} else if (kind === "claim") {
 			thread.base = "claimed";
 			thread.holder = by;

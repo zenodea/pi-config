@@ -19,6 +19,8 @@ export interface ChatCall {
 	channel?: string;
 	title?: string;
 	text?: string;
+	/** say: the file of a picture that goes with what is said, already drawn into chats/figures. */
+	figure?: string;
 	to?: string[];
 	needs?: number[];
 	options?: string[];
@@ -152,14 +154,16 @@ export function announce(chat: Chat, event: ChatEvent, now: number): string | un
 	const to = thread.to.length ? ` to ${thread.to.join(", ")}` : "";
 	const where = thread.channel && thread.channel !== MAIN ? ` in #${thread.channel}` : "";
 	const named = thread.task ? thread.title : firstLine(thread.text, 60);
+	// An agent is told there is a picture; it is drawn where I read the chat.
+	const pictured = typeof event.figure === "string" ? "\n[with a figure, which the user sees in /chat]" : "";
 	switch (event.type) {
 		case "message":
-			return `[chat #${thread.id} ${thread.report ? "report " : thread.dm ? "dm " : ""}from ${by}${to}${where}]\n${thread.text}`;
+			return `[chat #${thread.id} ${thread.report ? "report " : thread.dm ? "dm " : ""}from ${by}${to}${where}]\n${thread.text}${pictured}`;
 		case "task":
 			return `[chat #${thread.id} task from ${by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}${thread.to.length ? `\nClaim it before you work on it: chat claim, id ${thread.id}.` : ""}`;
 		case "reply":
-			if (thread.dm) return `[chat #${thread.id} dm from ${by}]\n${typeof event.text === "string" ? event.text : ""}`;
-			return `[chat #${thread.id} reply from ${by} on "${named}"${where}]\n${typeof event.text === "string" ? event.text : ""}`;
+			if (thread.dm) return `[chat #${thread.id} dm from ${by}]\n${typeof event.text === "string" ? event.text : ""}${pictured}`;
+			return `[chat #${thread.id} reply from ${by} on "${named}"${where}]\n${typeof event.text === "string" ? event.text : ""}${pictured}`;
 		case "settle": {
 			const state = chat.state(thread, now);
 			const what = state === "completed" ? "Result" : state === "failed" ? "Reason" : "It waits for a person";
@@ -250,14 +254,14 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 						if (found.dm && !person && !isMember(me, found)) throw new Error(`Only its members (${membersOf(found).join(", ")}) can write in #${found.id}. Send them a direct message of your own with dm.`);
 						// In a direct message the other member is told; elsewhere, who the reply tags.
 						const who = found.dm ? { to: membersOf(found).filter((name) => name !== me.name), nobody: [], closed: [] } : tell(chat, me, found.channel, tagsIn(text));
-						record("reply", { on: found.id, text, ...(who.to.length ? { to: who.to } : {}) });
+						record("reply", { on: found.id, text, ...(who.to.length ? { to: who.to } : {}), ...(params.figure ? { figure: params.figure } : {}) });
 						sent.push({ seq: chat.seq, to: who.to });
 						return `Replied on #${found.id}${told(who)}`;
 					}
 					const where = channel();
 					const who = tell(chat, me, where, tagsIn(text));
 					const id = chat.nextId();
-					record("message", { id, text, ...inside(where), ...(who.to.length ? { to: who.to } : {}) });
+					record("message", { id, text, ...inside(where), ...(who.to.length ? { to: who.to } : {}), ...(params.figure ? { figure: params.figure } : {}) });
 					sent.push({ seq: chat.seq, to: who.to });
 					return `Said #${id}${where === MAIN ? "" : ` in #${where}`}${told(who)}`;
 				}

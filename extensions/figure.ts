@@ -208,6 +208,9 @@ export default function (pi: ExtensionAPI) {
 		return { png, preview: (await readFile(preview)).toString("base64"), widthPx: size.widthPx, heightPx: size.heightPx, source };
 	}
 
+	// For chat.ts, which lets an agent put a picture in a chat message: the same drawing, by the same rules.
+	(globalThis as any)[Symbol.for("dotfiles.pi.figure.render")] = async (html: string, theme: Theme, signal?: AbortSignal) => (await render(html, paletteOf(theme), signal)).png;
+
 	pi.on("context", async (event, ctx) => {
 		if (!ctx.model?.input.includes("image")) return;
 		for (const message of event.messages) {

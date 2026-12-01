@@ -4,7 +4,8 @@
 //   left     the channels, then the direct messages with me (a dot on what I have not read), then
 //            a folded row for what agents say to each other directly, which opens when I go into it
 //   middle   the open channel: each message a block, with who said it in their colour, when,
-//            and all of what they said; a task is a card that says where it stands
+//            and all of what they said, as Markdown, with its picture under it when it has one;
+//            a task is a card that says where it stands
 //   right    a message's thread, when one is open and the terminal is wide enough for three
 //            columns; in a narrower one the thread takes the middle
 //
@@ -32,7 +33,7 @@
 // agents: @parser, @everyone. While the word I am typing starts with @, the names it can
 // become are listed above the box: ctrl+j and ctrl+k pick one, enter or tab takes it.
 
-import { type Component, type Focusable, Input, type KeyId, matchesKey, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, type Focusable, Image, Input, type KeyId, Markdown, type MarkdownTheme, matchesKey, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { unseen } from "./chat-act.ts";
 import { type Chat, EVERYONE, isOpen, MAIN, membersOf, nameOf, type State, type Thread } from "./chat.ts";
 
@@ -58,6 +59,8 @@ export interface ChatActions {
 	say(text: string, id?: number, channel?: string): string;
 	/** I have read the messages at these places in the chat. */
 	seen(seqs: number[]): void;
+	/** The picture kept under this file name, as base64 PNG; undefined when the file is gone. */
+	figure(name: string): string | undefined;
 	unblock(id: number, choice?: string): string;
 	reopen(id: number): string;
 	cancel(id: number): string;
@@ -97,7 +100,13 @@ interface Said {
 	by: string;
 	at: number;
 	text: string;
+	figure?: string;
 }
+
+/** How a picture's first line starts: the terminal draws it from that cell down over the rows that follow. */
+const PICTURE = "\x1b_G";
+/** How many rows a picture may take: enough to read, and a message with one still fits on a screen. */
+const PICTURE_ROWS = 14;
 
 export class ChatScreen implements Component, Focusable {
 	private readonly tui: Screen;
@@ -108,6 +117,12 @@ export class ChatScreen implements Component, Focusable {
 	private readonly close: () => void;
 	/** The key that opened the screen, which also closes it. */
 	private readonly toggle: KeyId | undefined;
+	/** How Markdown is drawn, and what was drawn already: a message is laid out once per width, not on every key. */
+	private readonly markdown: MarkdownTheme;
+	private readonly laid = new Map<string, string[]>();
+	/** The pictures drawn so far, by file and width, and how many rows each line that starts one covers. */
+	private readonly pictures = new Map<string, Image>();
+	private readonly pictureRows = new Map<string, number>();
 	private readonly input = new Input({ prompt: "" });
 	/** Where the columns were drawn last, for the mouse: what a click on a row of each picks, and what the wheel moves. */
 	private regions: { from: number; to: number; pick(row: number, twice: boolean): void; move(by: number): void }[] = [];
@@ -129,7 +144,8 @@ export class ChatScreen implements Component, Focusable {
 	/** Whether the direct messages between agents are listed, or folded into one row. */
 	private others = false;
 
-	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, toggle?: KeyId) {
+	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId) {
+		this.markdown = markdown;
 		this.toggle = toggle;
 		this.tui = tui;
 		this.theme = theme;
@@ -223,10 +239,33 @@ export class ChatScreen implements Component, Focusable {
 		return this.theme.inverse(this.theme.fg(color, this.theme.bold(` ${letter} `)));
 	}
 
-	/** Text wrapped under a name: four columns in, tags in the colour of links. */
+	/** What was said, as Markdown, under a name: four columns in, tags in the colour of links. */
 	private body(text: string, width: number): string[] {
-		const tagged = text.replace(/(^|[\s(])@([a-z0-9_-]+)/gi, (_match, before: string, name: string) => `${before}${this.theme.fg("mdLink", `@${name}`)}`);
-		return tagged.split("\n").flatMap((line) => (line.trim() ? wrapTextWithAnsi(line, Math.max(1, width - 4)).map((part) => `    ${part}`) : []));
+		const key = `${width}\n${text}`;
+		const known = this.laid.get(key);
+		if (known) return known;
+		const tag = (line: string) => line.replace(/(^|[\s(])@([a-z0-9_-]+)/gi, (_match, before: string, name: string) => `${before}${this.theme.fg("mdLink", `@${name}`)}`);
+		const lines = text.trim() ? new Markdown(text.trim(), 0, 0, this.markdown).render(Math.max(1, width - 4)).map((line) => `    ${tag(line)}`) : [];
+		if (this.laid.size > 400) this.laid.clear();
+		this.laid.set(key, lines);
+		return lines;
+	}
+
+	/** The picture that goes with something said, four columns in: the line that draws it, then the rows it covers. */
+	private picture(name: string | undefined, width: number): string[] {
+		if (!name) return [];
+		const cells = Math.max(8, Math.min(width - 4, 96));
+		const key = `${name}:${cells}`;
+		let image = this.pictures.get(key);
+		if (!image) {
+			const data = this.actions.figure(name);
+			if (!data) return [`    ${this.theme.fg("dim", "▣ a figure, whose file is gone")}`];
+			image = new Image(data, "image/png", { fallbackColor: (text) => this.theme.fg("dim", text) }, { maxWidthCells: cells, maxHeightCells: PICTURE_ROWS });
+			this.pictures.set(key, image);
+		}
+		const lines = image.render(cells).map((line) => `    ${line}`);
+		if (lines[0]?.includes(PICTURE)) this.pictureRows.set(lines[0], lines.length);
+		return lines;
 	}
 
 	/** One thing said, as a block: who and when, then all of it. A report opens with its outcome, set apart. */
@@ -234,7 +273,7 @@ export class ChatScreen implements Component, Focusable {
 		const { theme } = this;
 		const head = this.who(one.by, one.at);
 		const outcome = report ? /^Outcome:\s*(\w+)\s*\n?/i.exec(one.text.trimStart()) : null;
-		if (!outcome) return [head, ...this.body(one.text, width)];
+		if (!outcome) return [head, ...this.body(one.text, width), ...this.picture(one.figure, width)];
 		const failed = outcome[1]!.toLowerCase() === "failed";
 		return [head, `    ${theme.fg(failed ? "error" : "success", `${failed ? "✗" : "✓"} ${outcome[1]!.toLowerCase()}`)}`, ...this.body(one.text.trimStart().slice(outcome[0].length), width)];
 	}
@@ -280,22 +319,37 @@ export class ChatScreen implements Component, Focusable {
 		blocks.forEach((block, i) => {
 			const on = i === picked;
 			if (on) from = lines.length;
-			lines.push(...(on ? block.map((line) => this.theme.bg("selectedBg", truncateToWidth(line, width, "…", true))) : block), "");
+			lines.push(...(on ? block.map((line) => (line.includes(PICTURE) ? line : this.theme.bg("selectedBg", truncateToWidth(line, width, "…", true)))) : block), "");
 			owners.push(...block.map(() => i), -1);
 			if (on) to = lines.length - 1;
 		});
 		// The end, or as much further back as the picked block needs.
 		const first = picked === undefined ? Math.max(0, lines.length - room) : Math.max(0, Math.min(from, Math.max(to - room, lines.length - room)));
+		// A picture is drawn whole or not at all: one that the edge of the column would cut is named in its place.
+		lines.forEach((line, i) => {
+			const rows = this.pictureRows.get(line);
+			if (rows && (i < first || i + rows > first + room)) lines[i] = `    ${this.theme.fg("dim", "▣ a figure: move to it to see it")}`;
+		});
 		this.owners = owners.slice(first, first + room);
 		return lines.slice(first, first + room);
 	}
 
-	/** The open channel's messages and tasks, the newest at the bottom. */
+	/**
+	 * "parser is typing…", for who is writing a message right now; nothing when nobody is. It stands above the
+	 * box of the channel or thread they write in, and under a message of the channel that is being replied to.
+	 */
+	private typing(names: string[]): string[] {
+		if (!names.length) return [];
+		const who = names.map((name) => this.theme.fg(this.colorOf(name), name)).join(this.theme.fg("dim", ", "));
+		return [`    ${who} ${this.theme.fg("dim", `${names.length > 1 ? "are" : "is"} typing…`)}`];
+	}
+
+	/** The open channel's messages and tasks, the newest at the bottom, each with who is replying to it right now. */
 	private streamLines(width: number, room: number, now: number): string[] {
 		const stream = this.stream();
 		this.owners = [];
 		if (!stream.length) return [this.theme.fg("dim", "    Nothing here yet.")];
-		return this.blocks(stream.map((thread) => this.block(thread, width, now)), this.side === "channels" ? undefined : this.message, width, room);
+		return this.blocks(stream.map((thread) => [...this.block(thread, width, now), ...this.typing(this.chat.typingAt({ on: thread.id }, now))]), this.side === "channels" ? undefined : this.message, width, room);
 	}
 
 	/** A thread in full: the message or the task, then every reply, each one to be picked like a message of a channel. */
@@ -317,7 +371,8 @@ export class ChatScreen implements Component, Focusable {
 	private column(head: string, lines: string[], foot: string[], width: number, height: number): string[] {
 		const room = Math.max(0, height - 2 - foot.length);
 		const shown = lines.slice(0, room);
-		return [head, "", ...shown, ...Array.from({ length: room - shown.length }, () => ""), ...foot].map((line) => truncateToWidth(line, width, "…", true));
+		// A line that draws a picture is left as it is, and only filled out to the column's width.
+		return [head, "", ...shown, ...Array.from({ length: room - shown.length }, () => ""), ...foot].map((line) => (line.includes(PICTURE) ? `${line}${" ".repeat(Math.max(0, width - 4))}` : truncateToWidth(line, width, "…", true)));
 	}
 
 	/**
@@ -388,19 +443,19 @@ export class ChatScreen implements Component, Focusable {
 		// A direct message, or a thread with no room beside its channel, takes the middle.
 		if (thread && !beside) {
 			const head = thread.dm ? theme.bold(membersOf(thread).filter((name) => name !== "you").join(", ")) : `${theme.bold("Thread")}  ${theme.fg("dim", `# ${thread.channel}`)}`;
-			const foot = [...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, this.side !== "channels")];
+			const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, this.side !== "channels")];
 			const middle = this.column(head, this.threadLines(thread, rest, Math.max(1, height - 2 - foot.length), now), foot, rest, height);
 			this.regions.push(overThread(left + 3, width, this.owners));
 			return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		}
 		const mid = beside ? Math.floor((rest - 3) * 0.56) : rest;
-		const middleFoot = [...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside && this.side !== "channels")];
+		const middleFoot = [...this.typing(this.chat.typingAt({ channel }, now)), ...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside && this.side !== "channels")];
 		const middle = this.column(theme.bold(`# ${channel}`), this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now), middleFoot, mid, height);
 		const messages = this.owners;
 		this.regions.push({ from: left + 3, to: left + 3 + mid, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.moveMessage(by) });
 		if (!beside || !thread) return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		const right = rest - 3 - mid;
-		const foot = [...failed, ...offered, ...this.box("Reply", right, true)];
+		const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box("Reply", right, true)];
 		const beside_ = this.column(`${theme.bold("Thread")}  ${theme.fg("dim", `# ${channel}`)}`, this.threadLines(thread, right, Math.max(1, height - 2 - foot.length), now), foot, right, height);
 		this.regions.push(overThread(left + 6 + mid, width, this.owners));
 		return sidebar.map((line, i) => `${line}${rule}${middle[i]}${rule}${beside_[i]}`);
