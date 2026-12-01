@@ -9,8 +9,8 @@
 //            columns; in a narrower one the thread takes the middle
 //
 // What I type goes into the box at the bottom, once I am in a channel or a thread: among the
-// channels there is no cursor and nothing to write in. The screen opens inside #main, and a
-// click on a channel goes into it. The keys that move are the ones my lists use everywhere
+// channels there is no cursor and nothing to write in. The screen opens among the channels,
+// on the one where something waits for me if there is one, and a click on a channel goes into it. The keys that move are the ones my lists use everywhere
 // else, and nothing on the screen explains them:
 //
 //   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, another reply
@@ -131,18 +131,11 @@ export class ChatScreen implements Component, Focusable {
 		this.close = close;
 		this.chat = actions.read();
 		this.refresh();
-		// Open on what waits for me, if anything does.
+		// Open among the channels, on the one where something waits for me if there is one. Nothing is gone into for me.
 		const now = Date.now();
 		const waiting = this.chat.threads.find((thread) => thread.task && this.chat.state(thread, now) === "blocked");
 		const place = waiting ? this.places.findIndex((row) => "channel" in row && row.channel === waiting.channel) : -1;
-		if (waiting && place !== -1) {
-			this.at = place;
-			this.side = "messages";
-			this.message = this.stream().indexOf(waiting);
-		} else {
-			// Otherwise inside #main, ready to write.
-			this.enter();
-		}
+		if (place !== -1) this.at = place;
 	}
 
 	get focused(): boolean {
