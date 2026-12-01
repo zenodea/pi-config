@@ -2,16 +2,20 @@
 // messages on the left, the open channel's messages on the right, and a message's thread
 // in place of them when it is opened. chat.ts opens it for /chat over the whole terminal.
 //
-//   up, down        another channel; in a channel, another message; in a thread, scroll
-//   tab             between the channels and the messages
-//   enter           say what is typed: in the open channel, or as a reply in the open thread.
-//                   With nothing typed: go into the channel, open the message's thread, or
-//                   approve the task that waits for it
-//   1-9             with nothing typed in the thread of a task that asks for a decision, decide it
-//   ctrl+x, ctrl+r  in a task's thread: cancel it, reopen it
-//   escape          back out: thread, messages, channels, then close
+// Its keys are vim's, as in my prompt: I move until I press i, and then I write.
 //
-// Tags in what I type decide who is told, as for the agents: @parser, @everyone.
+//   j, k            another channel; in a channel, another message; in a thread, scroll
+//   l, enter        in: the channel's messages, then the picked message's thread
+//   h               back out: thread, messages, channels
+//   i               write: in the open channel, or as a reply in the open thread. enter
+//                   says it, escape leaves writing
+//   enter           in the thread of a task that waits for approval: approve it
+//   1-9             in the thread of a task that asks for a decision: decide it
+//   ctrl+x, ctrl+r  in a task's thread: cancel it, reopen it
+//   escape          back out like h, and from the channels, close. q closes too
+//
+// The arrows and tab move as well. Tags in what I write decide who is told, as for the
+// agents: @parser, @everyone.
 
 import { type Component, type Focusable, Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { receipt } from "./chat-act.ts";
@@ -74,6 +78,9 @@ export class ChatScreen implements Component, Focusable {
 	private back = 0;
 	/** What the last action said, shown until the next key. */
 	private note = "";
+	/** Whether keys are typed into the line at the bottom, or move. */
+	private writing = false;
+	private isFocused = false;
 
 	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void) {
 		this.tui = tui;
@@ -96,11 +103,17 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	get focused(): boolean {
-		return this.input.focused;
+		return this.isFocused;
 	}
 
 	set focused(value: boolean) {
-		this.input.focused = value;
+		this.isFocused = value;
+		this.input.focused = value && this.writing;
+	}
+
+	private write(on: boolean): void {
+		this.writing = on;
+		this.input.focused = this.isFocused && on;
 	}
 
 	private get place(): Place {
@@ -154,7 +167,13 @@ export class ChatScreen implements Component, Focusable {
 	private messageLine(thread: Thread, now: number): string {
 		const { theme } = this;
 		const replies = thread.replies.length ? theme.fg("dim", `  · ${thread.replies.length} ${thread.replies.length === 1 ? "reply" : "replies"}`) : "";
-		if (!thread.task) return `${theme.bold(nameOf(thread.by))}  ${thread.report ? theme.fg("dim", "report · ") : ""}${firstLine(thread.text)}${replies}`;
+		if (thread.report) {
+			// A report opens with its outcome: show that, then how the rest begins.
+			const [first, ...rest] = thread.text.trim().split("\n");
+			const outcome = /^Outcome:\s*(\w+)/i.exec(first ?? "")?.[1];
+			return `${theme.bold(nameOf(thread.by))}  ${theme.fg(outcome === "failed" ? "error" : "dim", `report · ${outcome ? `${outcome} · ` : ""}`)}${firstLine(outcome ? rest.join("\n") : thread.text)}${replies}`;
+		}
+		if (!thread.task) return `${theme.bold(nameOf(thread.by))}  ${firstLine(thread.text)}${replies}`;
 		const state = this.chat.state(thread, now);
 		const [mark, color] = MARK[state];
 		const note = state === "blocked" ? (thread.options.length ? thread.options.join(" / ") : "waits for your approval") : state === "claimed" ? nameOf(thread.holder ?? "") : isOpen(state) ? "" : state;
@@ -207,15 +226,13 @@ export class ChatScreen implements Component, Focusable {
 	private hint(now: number): string {
 		const place = this.place;
 		const thread = this.open();
-		if (!thread) {
-			const channel = "channel" in place ? place.channel : MAIN;
-			return this.side === "messages" ? `enter opens the thread · typing says it in #${channel} · esc back` : `enter goes in · typing says it in #${channel} · @name or @everyone tells them`;
-		}
-		if (thread.dm) return "typing writes to them · esc back";
-		if (!thread.task) return "typing replies · @name tells them · esc back";
-		const state = this.chat.state(thread, now);
-		if (state === "blocked") return `${thread.options.length ? "1-9 decides" : "enter with nothing typed approves"} · ctrl+x cancels the task · esc back`;
-		return `typing replies · ${isOpen(state) ? "ctrl+x cancels the task" : state === "canceled" || state === "failed" ? "ctrl+r reopens" : "it is done"} · esc back`;
+		const where = thread ? (thread.dm ? "to them" : "a reply") : `in #${"channel" in place ? place.channel : MAIN}`;
+		if (this.writing) return `enter says it ${where} · @name or @everyone tells them · esc stops writing`;
+		if (!thread) return this.side === "messages" ? `j k messages · l thread · h back · i write ${where}` : `j k channels · l in · i write ${where} · q close`;
+		const state = thread.task ? this.chat.state(thread, now) : undefined;
+		const task = state === "blocked" ? (thread.options.length ? "1-9 decides · " : "enter approves · ") : "";
+		const more = state && isOpen(state) ? " · ctrl+x cancels the task" : state === "canceled" || state === "failed" ? " · ctrl+r reopens" : "";
+		return `${task}h back · i write ${where} · j k scroll${more}`;
 	}
 
 	render(width: number): string[] {
@@ -245,12 +262,13 @@ export class ChatScreen implements Component, Focusable {
 			shown = this.streamLines(right, body, now);
 		}
 
-		const keys = theme.fg("dim", "↑↓ move · tab switch side · esc back");
+		const keys = theme.fg("dim", this.writing ? "writing" : "h j k l move · i write");
 		const name = theme.bold(theme.fg("accent", `Chat of ${this.title}`));
 		const lines = [pad(`${name}${" ".repeat(Math.max(1, width - visibleWidth(name) - visibleWidth(keys)))}${keys}`, width), pad(theme.fg("borderMuted", "─".repeat(width)), width)];
 		for (let i = 0; i < body; i++) lines.push(`${pad(list[i] ?? "", left)}${theme.fg("borderMuted", " │ ")}${pad(shown[i] ?? "", right)}`);
 		lines.push(pad(this.note ? theme.fg("accent", this.note.split("\n")[0] ?? "") : theme.fg("dim", this.hint(now)), width));
-		lines.push(pad(this.input.render(width)[0] ?? "", width));
+		// The line to write in: mine while I write, and otherwise what I left in it, dimmed.
+		lines.push(pad(this.writing ? (this.input.render(width)[0] ?? "") : theme.fg("dim", `› ${this.input.getValue()}`), width));
 		return lines;
 	}
 
@@ -280,24 +298,50 @@ export class ChatScreen implements Component, Focusable {
 		this.side = "messages";
 	}
 
-	handleInput(data: string): void {
+	/** Say what is typed: in a thread it is a reply; anywhere else, a new message in the open channel. */
+	private send(): void {
 		const typed = this.input.getValue().trim();
+		if (!typed) return;
 		const place = this.place;
-		if (this.keys.matches(data, "tui.select.cancel")) {
-			if (this.side === "channels") return this.close();
-			this.side = this.side === "thread" && "channel" in place ? "messages" : "channels";
-			this.back = 0;
+		const thread = this.open();
+		this.input.setValue("");
+		this.run(() => this.actions.say(typed, thread?.id, thread || !("channel" in place) ? undefined : place.channel));
+		if (!thread) this.message = Math.max(0, this.stream().length - 1);
+	}
+
+	handleInput(data: string): void {
+		const cancel = this.keys.matches(data, "tui.select.cancel");
+		const confirm = this.keys.matches(data, "tui.select.confirm");
+		this.note = "";
+		if (this.writing) {
+			if (cancel) this.write(false);
+			else if (confirm) {
+				this.send();
+				this.write(false);
+			} else this.input.handleInput(data);
 			this.tui.requestRender();
 			return;
 		}
+		const place = this.place;
+		if ((cancel || data === "q") && this.side === "channels") return this.close();
 		const thread = this.open();
 		const state = thread?.task ? this.chat.state(thread, Date.now()) : undefined;
-		const up = this.keys.matches(data, "tui.select.up");
-		this.note = "";
-		if (matchesKey(data, "tab")) {
+		const up = data === "k" || this.keys.matches(data, "tui.select.up");
+		const down = data === "j" || this.keys.matches(data, "tui.select.down");
+		if (cancel || data === "h" || matchesKey(data, "left")) {
+			// Out: from a thread to its channel's messages, from there (or a direct message) to the channels.
+			if (this.side !== "channels") this.side = this.side === "thread" && "channel" in place ? "messages" : "channels";
+			this.back = 0;
+		} else if (thread && state === "blocked" && confirm && !thread.options.length) {
+			this.run(() => this.actions.unblock(thread.id));
+		} else if (data === "l" || confirm || matchesKey(data, "right") || matchesKey(data, "tab")) {
+			// In: a channel's messages, then the picked message's thread.
 			if (this.side === "channels") this.enter();
-			else this.side = "channels";
-		} else if (up || this.keys.matches(data, "tui.select.down")) {
+			else if (this.side === "messages" && this.stream()[this.message]) {
+				this.side = "thread";
+				this.back = 0;
+			}
+		} else if (up || down) {
 			const step = up ? -1 : 1;
 			if (this.side === "channels") {
 				// To the next place that is not a heading; at either end, stay.
@@ -313,28 +357,14 @@ export class ChatScreen implements Component, Focusable {
 		} else if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) {
 			const page = Math.max(1, Math.floor((this.tui.terminal.rows - 4) / 2));
 			this.back = Math.max(0, this.back + (matchesKey(data, "pageUp") ? page : -page));
-		} else if (this.keys.matches(data, "tui.select.confirm")) {
-			if (typed) {
-				// In a thread it is a reply; anywhere else, a new message in the open channel.
-				this.input.setValue("");
-				this.run(() => this.actions.say(typed, thread?.id, thread || !("channel" in place) ? undefined : place.channel));
-				if (!thread) this.message = Math.max(0, this.stream().length - 1);
-			} else if (this.side === "channels") {
-				this.enter();
-			} else if (this.side === "messages" && this.stream()[this.message]) {
-				this.side = "thread";
-				this.back = 0;
-			} else if (thread && state === "blocked" && !thread.options.length) {
-				this.run(() => this.actions.unblock(thread.id));
-			}
+		} else if (data === "i" || data === "a" || data === "o") {
+			this.write(true);
 		} else if (thread && state && isOpen(state) && matchesKey(data, "ctrl+x")) {
 			this.run(() => this.actions.cancel(thread.id));
 		} else if (thread && state && !isOpen(state) && matchesKey(data, "ctrl+r")) {
 			this.run(() => this.actions.reopen(thread.id));
-		} else if (thread && state === "blocked" && !typed && /^[1-9]$/.test(data) && thread.options[Number(data) - 1]) {
+		} else if (thread && state === "blocked" && /^[1-9]$/.test(data) && thread.options[Number(data) - 1]) {
 			this.run(() => this.actions.unblock(thread.id, thread.options[Number(data) - 1]));
-		} else {
-			this.input.handleInput(data);
 		}
 		this.tui.requestRender();
 	}

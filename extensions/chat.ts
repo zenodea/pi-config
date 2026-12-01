@@ -22,7 +22,7 @@
 import { basename } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, wait } from "./lib/chat-act.ts";
 import { acknowledge, Chat, type ChatEvent, chatFile, isFor, nameOf, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
@@ -77,22 +77,30 @@ interface Details {
 	brief: string;
 }
 
-/** A delivered event in a few words. Asked after the event is applied. */
+const firstLine = (text: unknown) => (typeof text === "string" ? (text.trim().split("\n").find((line) => line.trim()) ?? "").trim() : "");
+
+/** A delivered event in a few words, with how it begins. Asked after the event is applied. */
 function brief(chat: Chat, event: ChatEvent): string {
 	const who = nameOf(typeof event.by === "string" ? event.by : "someone");
 	const thread = chat.find(Number(event.id ?? event.on ?? event.task));
 	const task = thread?.task ? `#${thread.id} ${thread.title}` : "";
+	const with_ = (what: string, more: string) => (more ? `${what} · ${more}` : what);
 	switch (event.type) {
-		case "message":
-			return `${thread?.report ? "report" : thread?.dm ? "direct message" : "message"} from ${who}`;
+		case "message": {
+			if (!thread?.report) return with_(`${thread?.dm ? "direct message" : "message"} from ${who}`, firstLine(thread?.text));
+			// A report opens with its outcome: say that, then how the rest begins.
+			const [first, ...rest] = thread.text.trim().split("\n");
+			const outcome = /^Outcome:\s*(\w+)/i.exec(first ?? "")?.[1];
+			return with_(`report from ${who}`, outcome ? with_(outcome, firstLine(rest.join("\n"))) : firstLine(thread.text));
+		}
 		case "task":
-			return `task from ${who}: ${task}`;
+			return with_(`task from ${who}`, task);
 		case "reply":
-			return `${thread?.dm ? "direct message" : "reply"} from ${who}`;
+			return with_(`${thread?.dm ? "direct message" : "reply"} from ${who}`, firstLine(event.text));
 		case "settle":
-			return `${task} ${event.state === "released" ? "released" : event.state} by ${who}`;
+			return with_(`${task} ${event.state === "released" ? "released" : event.state} by ${who}`, firstLine(event.text));
 		default:
-			return `${task} ${event.state === "canceled" ? "canceled" : "decided"} by ${who}`;
+			return with_(`${task} ${event.state === "canceled" ? "canceled" : "decided"} by ${who}`, firstLine(event.choice));
 	}
 }
 
@@ -163,10 +171,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => clearInterval(timer));
 	pi.events.on(POLL, () => poll());
 
-	// What agents tell each other is theirs: in my transcript it is one dim line, and ctrl+o shows it whole.
+	// What agents tell each other is theirs: in my transcript it is one dim line, level with the tool tree's dots, and
+	// ctrl+o shows it whole.
 	pi.registerMessageRenderer<Details>(MESSAGE, (message, { expanded }, theme: Theme) => {
 		const line = theme.fg("dim", `◆ chat · ${message.details?.brief ?? "message"}`);
-		return new Text(expanded ? `${line}\n${typeof message.content === "string" ? message.content : ""}` : line, 1, 0);
+		if (expanded) return new Text(`${line}\n${typeof message.content === "string" ? message.content : ""}`, 0, 0);
+		return { render: (width: number) => [truncateToWidth(line, width, "…")], invalidate() {} };
 	});
 
 	pi.registerTool({
