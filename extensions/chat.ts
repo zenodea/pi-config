@@ -213,7 +213,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerMessageRenderer<Details>(MESSAGE, (message, { expanded }, theme: Theme) => {
 		const details = message.details;
 		const key = details?.seq ?? 0;
-		const mark = details?.from ? theme.fg(nameColor(chat, details.from) as Parameters<Theme["fg"]>[0], "◆") : theme.fg("dim", "◆");
+		const mark = details?.from ? theme.fg(nameColor(chat, details.from) as Parameters<Theme["fg"]>[0], "◉") : theme.fg("dim", "◉");
 		const head = `${mark} ${theme.fg("dim", `chat · ${details?.brief ?? "message"}`)}`;
 		// What was said, without the line in brackets that the head stands for.
 		const said = (typeof message.content === "string" ? message.content : "").split("\n").slice(1);
