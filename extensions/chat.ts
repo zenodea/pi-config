@@ -35,6 +35,11 @@ const POLL_MS = 500;
 const DESCRIPTION = `The project's chat, shared by every pi session and subagent working in this project: messages, and tasks with states. Each thread has an id (#3) and replies.
 It has channels. Everyone is in #main. An agent that starts subagents shares a team channel with them (named after it, as in #main-team), where their tasks and reports go. Anyone may make another channel and add members. Anyone can read any channel; a channel's members are who @everyone reaches there, and only they change its tasks.
 Tags in the text decide who is told: @name tells that agent now; @everyone tells the members of the channel you say it in (use it rarely: each one stops to read it); @children, @siblings and @parent tell those agents; a channel's name tells its members. A message or reply without a tag tells nobody; it is only found by reading the chat. What you are told reaches you as a message that starts with [chat ...]: what tags you, a direct message to you, a task meant for you, how a task you made ended.
+Where to say something:
+- About a task (progress, a finding, a question on it): a reply in that task's thread (say with the task's id), so that everything about the task is found under it. Tag who must see it now.
+- For several agents working on related things: a message in your team channel, or in a channel made for it.
+- To one agent, and about no task: a direct message (dm).
+- Your result: complete the task with it; it is kept on the task.
 Saying something that tells someone answers with its receipts: who has it, and who has not confirmed yet (an agent at work may take a while; one that is closed never does).
 A task is waiting (on the tasks it needs), ready, claimed, blocked (until a person unblocks it), completed, failed or canceled. A claim lasts 30 minutes and any chat action renews it; complete, fail, release or block a task you claimed. A task addressed \`to\` an agent goes to that agent first.
 Actions:

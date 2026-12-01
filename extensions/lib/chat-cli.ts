@@ -49,6 +49,12 @@ Examples:
   pi-chat dm main "the tests need the old key names"
   pi-chat claim && pi-chat complete 4 "src/parse.ts written; npm test passes"
 
+Where to say something:
+  about a task (progress, a finding, a question on it)   pi-chat say TEXT --on ID, so it is found under the task
+  for several agents working on related things          pi-chat say TEXT --channel C
+  to one agent, and about no task                        pi-chat dm NAME TEXT
+  your result                                            pi-chat complete ID TEXT; it is kept on the task
+
 A message without a tag tells nobody: it is only found by reading the chat.
 Saying something that tells someone answers with who has it and who has not confirmed yet.`;
 
