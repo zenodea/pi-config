@@ -334,6 +334,8 @@ export default function (pi: ExtensionAPI) {
 						{
 							read: () => chat,
 							say: (text, id, channel) => done(me({ action: "say", text, id, channel })),
+							channel: (name, members) => done(me({ action: "channel", channel: name, to: members })),
+							dm: (name, text) => done(me({ action: "dm", to: [name], text })),
 							figure: (name) => {
 								try {
 									return readFileSync(join(figuresDir(), basename(name))).toString("base64");
