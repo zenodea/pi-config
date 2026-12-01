@@ -10,7 +10,7 @@
 // What I type goes into the box at the bottom, always. The keys that move are the ones my
 // lists use everywhere else, and nothing on the screen explains them:
 //
-//   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, scroll
+//   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, another reply
 //   ctrl+l          in: the channel's messages, then the picked message's thread
 //   ctrl+h          back out: thread, messages, channels
 //   enter           say what is typed: in the open channel, or as a reply in the open thread.
@@ -91,8 +91,8 @@ export class ChatScreen implements Component, Focusable {
 	private side: "channels" | "messages" | "thread" = "channels";
 	/** The message picked in the open channel. */
 	private message = 0;
-	/** How many lines the open thread is scrolled back from its end. */
-	private back = 0;
+	/** What is picked in the open thread: 0 is the message it hangs under, then its replies. */
+	private reply = 0;
 	/** What the last action could not do, shown until the next key. */
 	private note = "";
 	/** Which of the names offered for the tag being typed is picked. */
@@ -147,6 +147,8 @@ export class ChatScreen implements Component, Focusable {
 	refresh(): void {
 		const was = this.place;
 		const picked = this.stream()[this.message]?.id;
+		// On the newest reply, stay on the newest as more arrive.
+		const newest = this.reply >= (this.open()?.replies.length ?? 0);
 		this.chat = this.actions.read();
 		const dms = this.chat.threads.filter((thread) => thread.dm);
 		this.places = [{ head: "Channels" }, ...[MAIN, ...this.chat.channels.keys()].map((channel) => ({ channel })), ...(dms.length ? [{ head: "" }, { head: "Direct messages" }, ...dms.map((dm) => ({ dm }))] : [])];
@@ -156,6 +158,8 @@ export class ChatScreen implements Component, Focusable {
 		const stream = this.stream();
 		const still = stream.findIndex((thread) => thread.id === picked);
 		this.message = still === -1 ? Math.max(0, stream.length - 1) : still;
+		const replies = this.open()?.replies.length ?? 0;
+		this.reply = newest ? replies : Math.min(this.reply, replies);
 		this.tui.requestRender();
 	}
 
@@ -201,7 +205,7 @@ export class ChatScreen implements Component, Focusable {
 		return `${this.badge(color, name.charAt(0).toUpperCase())} ${this.theme.bold(this.theme.fg(color, name))}  ${this.theme.fg("dim", clock(at))}`;
 	}
 
-	/** A task, as what its author said: under their name, the task with its mark, then where it stands and through whom. */
+	/** A task, as what its author said: under their name, the task with its mark in a square, then where it stands and through whom. */
 	private card(thread: Thread, width: number, now: number): string[] {
 		const { theme } = this;
 		const state = this.chat.state(thread, now);
@@ -213,9 +217,9 @@ export class ChatScreen implements Component, Focusable {
 				: state === "claimed"
 					? theme.fg("dim", `${nameOf(thread.holder ?? "someone")} is on it`)
 					: theme.fg(state === "failed" ? "error" : "dim", state === "completed" || state === "failed" ? `${state}${through}` : thread.to.length ? `for ${thread.to.join(", ")}` : "open");
-		const lines = [this.who(thread.by, thread.at), `    ${theme.fg(color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `      ${stands}`];
-		if (thread.outcome && (state === "blocked" || state === "completed" || state === "failed")) lines.push(...this.body(thread.outcome, width - 2).map((line) => `  ${line}`));
-		if (thread.choice) lines.push(`      ${theme.fg("dim", `decided: ${thread.choice}`)}`);
+		const lines = [this.who(thread.by, thread.at), `    ${this.badge(color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `        ${stands}`];
+		if (thread.outcome && (state === "blocked" || state === "completed" || state === "failed")) lines.push(...this.body(thread.outcome, width - 4).map((line) => `    ${line}`));
+		if (thread.choice) lines.push(`        ${theme.fg("dim", `decided: ${thread.choice}`)}`);
 		return lines;
 	}
 
@@ -226,31 +230,33 @@ export class ChatScreen implements Component, Focusable {
 		return replies ? [...lines, `    ${this.theme.fg("mdLink", `↳ ${replies} ${replies === 1 ? "reply" : "replies"}`)}`] : lines;
 	}
 
-	/** The open channel's blocks, the newest at the bottom, with the picked one lit and kept in view. */
-	private streamLines(width: number, room: number, now: number): string[] {
-		const { theme } = this;
-		const stream = this.stream();
-		if (!stream.length) return [theme.fg("dim", "    Nothing here yet.")];
-		const picking = this.side !== "channels";
+	/** Blocks one under the other, as many lines as there is room for: their end, or with one picked, that one lit and in view. */
+	private blocks(blocks: string[][], picked: number | undefined, width: number, room: number): string[] {
 		const lines: string[] = [];
 		let from = 0;
 		let to = 0;
-		stream.forEach((thread, i) => {
-			const block = this.block(thread, width, now);
-			const on = picking && i === this.message;
+		blocks.forEach((block, i) => {
+			const on = i === picked;
 			if (on) from = lines.length;
-			lines.push(...(on ? block.map((line) => theme.bg("selectedBg", truncateToWidth(line, width, "…", true))) : block), "");
+			lines.push(...(on ? block.map((line) => this.theme.bg("selectedBg", truncateToWidth(line, width, "…", true))) : block), "");
 			if (on) to = lines.length - 1;
 		});
-		// The end of the channel, or as much further back as the picked block needs.
-		const first = picking ? Math.max(0, Math.min(from, Math.max(to - room, lines.length - room))) : Math.max(0, lines.length - room);
+		// The end, or as much further back as the picked block needs.
+		const first = picked === undefined ? Math.max(0, lines.length - room) : Math.max(0, Math.min(from, Math.max(to - room, lines.length - room)));
 		return lines.slice(first, first + room);
 	}
 
-	/** A thread in full: the message or the task, then every reply. */
-	private threadLines(thread: Thread, width: number, now: number): string[] {
+	/** The open channel's messages and tasks, the newest at the bottom. */
+	private streamLines(width: number, room: number, now: number): string[] {
+		const stream = this.stream();
+		if (!stream.length) return [this.theme.fg("dim", "    Nothing here yet.")];
+		return this.blocks(stream.map((thread) => this.block(thread, width, now)), this.side === "channels" ? undefined : this.message, width, room);
+	}
+
+	/** A thread in full: the message or the task, then every reply, each one to be picked like a message of a channel. */
+	private threadLines(thread: Thread, width: number, room: number, now: number): string[] {
 		const root = thread.task ? [...this.card(thread, width, now), ...this.body(thread.text, width)] : this.said(thread, width, thread.report);
-		return [...root, "", ...thread.replies.flatMap((reply) => [...this.said(reply, width), ""])];
+		return this.blocks([root, ...thread.replies.map((reply) => this.said(reply, width))], this.side === "thread" ? this.reply : undefined, width, room);
 	}
 
 	/** The box I write in: its label on the top edge, lit while it is where my typing goes. */
@@ -262,11 +268,10 @@ export class ChatScreen implements Component, Focusable {
 		return [edge(`╭${top}${"─".repeat(Math.max(0, width - 2 - visibleWidth(top)))}╮`), `${edge("│")} ${truncateToWidth(inside, Math.max(0, width - 4), "", true)} ${edge("│")}`, edge(`╰${"─".repeat(Math.max(0, width - 2))}╯`)];
 	}
 
-	/** A column: its heading, its lines (the end of them, or further back), then what stands at its foot. */
-	private column(head: string, lines: string[], foot: string[], width: number, height: number, back = 0): string[] {
+	/** A column: its heading, its lines, then what stands at its foot. */
+	private column(head: string, lines: string[], foot: string[], width: number, height: number): string[] {
 		const room = Math.max(0, height - 2 - foot.length);
-		const end = Math.max(room, lines.length - back);
-		const shown = lines.slice(Math.max(0, end - room), end);
+		const shown = lines.slice(0, room);
 		return [head, "", ...shown, ...Array.from({ length: room - shown.length }, () => ""), ...foot].map((line) => truncateToWidth(line, width, "…", true));
 	}
 
@@ -327,7 +332,8 @@ export class ChatScreen implements Component, Focusable {
 		// A direct message, or a thread with no room beside its channel, takes the middle.
 		if (thread && !beside) {
 			const head = thread.dm ? theme.bold(membersOf(thread).filter((name) => name !== "you").join(", ")) : `${theme.bold("Thread")}  ${theme.fg("dim", `# ${thread.channel}`)}`;
-			const middle = this.column(head, this.threadLines(thread, rest, now), [...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, true)], rest, height, this.back);
+			const foot = [...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, true)];
+			const middle = this.column(head, this.threadLines(thread, rest, Math.max(1, height - 2 - foot.length), now), foot, rest, height);
 			return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		}
 		const mid = beside ? Math.floor((rest - 3) * 0.56) : rest;
@@ -335,7 +341,8 @@ export class ChatScreen implements Component, Focusable {
 		const middle = this.column(theme.bold(`# ${channel}`), this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now), middleFoot, mid, height);
 		if (!beside || !thread) return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		const right = rest - 3 - mid;
-		const beside_ = this.column(`${theme.bold("Thread")}  ${theme.fg("dim", `# ${channel}`)}`, this.threadLines(thread, right, now), [...failed, ...offered, ...this.box("Reply", right, true)], right, height, this.back);
+		const foot = [...failed, ...offered, ...this.box("Reply", right, true)];
+		const beside_ = this.column(`${theme.bold("Thread")}  ${theme.fg("dim", `# ${channel}`)}`, this.threadLines(thread, right, Math.max(1, height - 2 - foot.length), now), foot, right, height);
 		return sidebar.map((line, i) => `${line}${rule}${middle[i]}${rule}${beside_[i]}`);
 	}
 
@@ -348,7 +355,6 @@ export class ChatScreen implements Component, Focusable {
 		} catch (error) {
 			this.note = error instanceof Error ? error.message : String(error);
 		}
-		this.back = 0;
 		this.refresh();
 	}
 
@@ -356,6 +362,7 @@ export class ChatScreen implements Component, Focusable {
 	private enter(): void {
 		if ("dm" in this.place) {
 			this.side = "thread";
+			this.reply = this.place.dm.replies.length;
 			return;
 		}
 		const stream = this.stream();
@@ -374,7 +381,9 @@ export class ChatScreen implements Component, Focusable {
 		const thread = this.open();
 		this.input.setValue("");
 		this.run(() => this.actions.say(typed, thread?.id, thread || !("channel" in place) ? undefined : place.channel));
-		if (!thread) this.message = Math.max(0, this.stream().length - 1);
+		// What I said is the newest: it is what is picked now.
+		if (thread) this.reply = this.open()?.replies.length ?? 0;
+		else this.message = Math.max(0, this.stream().length - 1);
 	}
 
 	handleInput(data: string): void {
@@ -399,7 +408,6 @@ export class ChatScreen implements Component, Focusable {
 		if (cancel || matchesKey(data, "ctrl+h")) {
 			// Out: from a thread to its channel's messages, from there (or a direct message) to the channels.
 			if (this.side !== "channels") this.side = this.side === "thread" && "channel" in place ? "messages" : "channels";
-			this.back = 0;
 		} else if (confirm && typed) {
 			this.send();
 		} else if (thread && state === "blocked" && confirm && !thread.options.length) {
@@ -409,7 +417,7 @@ export class ChatScreen implements Component, Focusable {
 			if (this.side === "channels") this.enter();
 			else if (this.side === "messages" && this.stream()[this.message]) {
 				this.side = "thread";
-				this.back = 0;
+				this.reply = this.stream()[this.message]!.replies.length;
 			}
 		} else if (up || down) {
 			const step = up ? -1 : 1;
@@ -422,11 +430,13 @@ export class ChatScreen implements Component, Focusable {
 			} else if (this.side === "messages") {
 				this.message = Math.max(0, Math.min(this.stream().length - 1, this.message + step));
 			} else {
-				this.back = Math.max(0, this.back - step);
+				this.reply = Math.max(0, Math.min(thread?.replies.length ?? 0, this.reply + step));
 			}
 		} else if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) {
-			const page = Math.max(1, Math.floor(this.tui.terminal.rows / 2));
-			this.back = Math.max(0, this.back + (matchesKey(data, "pageUp") ? page : -page));
+			// A handful at a time, among the replies of a thread or the messages of a channel.
+			const jump = matchesKey(data, "pageUp") ? -5 : 5;
+			if (this.side === "thread") this.reply = Math.max(0, Math.min(thread?.replies.length ?? 0, this.reply + jump));
+			else if (this.side === "messages") this.message = Math.max(0, Math.min(this.stream().length - 1, this.message + jump));
 		} else if (thread && state && isOpen(state) && matchesKey(data, "ctrl+x")) {
 			this.run(() => this.actions.cancel(thread.id));
 		} else if (thread && state && !isOpen(state) && matchesKey(data, "ctrl+r")) {
