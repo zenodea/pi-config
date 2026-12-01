@@ -367,15 +367,15 @@ export class Reader {
 }
 
 // Wrap columns [start, end) of a line in `open`, re-opening it after every escape inside,
-// then restore whatever background was active at `end`.
-export function paintColumns(line: string, start: number, end: number, open: string): string {
+// then `close` it; without one, restore whatever background was active at `end`.
+export function paintColumns(line: string, start: number, end: number, open: string, close?: string): string {
 	const width = visibleWidth(line);
 	if (end <= start || start >= width) return line;
 	end = Math.min(end, width);
 	const head = sliceByColumn(line, 0, start, true);
 	const body = sliceByColumn(line, start, end - start, true);
 	const tail = sliceByColumn(line, end, width - end, true);
-	const restore = open === "\x1b[7m" ? "\x1b[27m" : lastBackground(head + body);
+	const restore = close ?? (open === "\x1b[7m" ? "\x1b[27m" : lastBackground(head + body));
 	return `${head}${open}${body.replace(ANSI, (code) => code + open)}${restore}${tail}`;
 }
 

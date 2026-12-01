@@ -70,4 +70,18 @@ if (JSON.stringify(merged) !== JSON.stringify(current)) {
 }
 ' "$agent/settings.json" "$repo/settings.json"
 
+# voice/ runs a speech model: the toolkit comes from npm, the model from Git LFS.
+# Without them everything else still works; holding space then says what is missing.
+voice() {
+  if [[ ! -d "$repo/node_modules/sherpa-onnx-node" ]]; then
+    # A checkout that is only used, not worked on, needs no dev packages.
+    if [[ -d "$repo/node_modules" ]]; then npm --prefix "$repo" install; else npm --prefix "$repo" install --omit=dev; fi
+  fi
+  if [[ "$(stat -c %s "$repo/extensions/voice/model/encoder.int8.onnx" 2>/dev/null || echo 0)" -lt 1000000 ]]; then
+    git -C "$repo" lfs install --local >/dev/null
+    git -C "$repo" lfs pull
+  fi
+}
+voice || echo "voice is off: it needs npm and git-lfs"
+
 echo "done: run /reload in pi"

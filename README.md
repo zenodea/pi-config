@@ -16,6 +16,10 @@ and `models.json` into the agent folder (`$PI_CODING_AGENT_DIR`, or
 `settings.json` are merged into pi's own settings file, because pi writes to
 that file too. `./install.sh --uninstall` removes the links.
 
+`voice/` is the one extension that needs more than pi: `install.sh` runs
+`npm install` for the speech toolkit (`sherpa-onnx-node`) and `git lfs pull`
+for the model, which is stored in this repo through Git LFS.
+
 ## Extensions
 
 Tools the agent gets:
@@ -41,6 +45,7 @@ How pi behaves:
 | `vocab.ts` | Collects the jargon a reply defines into a dictionary. `/vocab` |
 | `option.ts` | On a Mac whose terminal sends Option+r as "®": turns that back into alt+r, for the keys a shortcut uses. |
 | `rex.ts` | Tells pi which Rex terminal pane it runs in. |
+| `voice/` | Hold space in the prompt and talk: the words appear at the cursor, dim until a pause settles them. A local model in a box with no network; the microphone is open only while space is held. |
 
 How pi looks:
 

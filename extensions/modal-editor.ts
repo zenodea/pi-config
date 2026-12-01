@@ -14,6 +14,7 @@
  *               the sentence or table cell under it (lib/reader.ts):
  *               h j k l move   [ ] sentences   { } paragraphs   ( ) messages
  *               gg G first / last   0 $ line   y copy what is lit   Escape hide
+ *   voice       hold space and talk (voice/): the words land at the cursor, the label says LISTEN
  * Also: the terminal cursor's shape shows the mode, pi's working indicator sits on
  * the top border, footer.ts's status line is drawn into the bottom border, and the
  * terminal title drops pi's "π - " prefix.
@@ -30,6 +31,10 @@ const READER_KEYS = new Set(["h", "j", "k", "l", "[", "]", "{", "}", "(", ")", "
 const READER_MARGIN = 2;
 
 const STATUS_LINE = Symbol.for("dotfiles.pi.status-line");
+// voice/ publishes its space-key handler here.
+const VOICE = Symbol.for("dotfiles.pi.voice");
+const DIM = "\x1b[2m";
+const DIM_OFF = "\x1b[22m";
 
 // DECSCUSR cursor shapes (steady), and the reset to the terminal's default.
 const CURSOR_SHAPE = { insert: "\x1b[6 q", normal: "\x1b[2 q", visual: "\x1b[2 q", vline: "\x1b[2 q" };
@@ -37,7 +42,7 @@ const CURSOR_SHAPE_RESET = "\x1b[0 q";
 const UP = "\x1b[A";
 const DOWN = "\x1b[B";
 
-const MODE_LABEL = { insert: " INSERT ", normal: " NORMAL ", visual: " VISUAL ", vline: " V-LINE ", reading: " READING " };
+const MODE_LABEL = { insert: " INSERT ", normal: " NORMAL ", visual: " VISUAL ", vline: " V-LINE ", reading: " READING ", listening: " LISTEN " };
 // Theme colours each mode's label may be filled with, first choice first. A choice that
 // looks the same as NORMAL's accent is skipped, so the modes never share a colour.
 const MODE_COLORS = {
@@ -46,6 +51,7 @@ const MODE_COLORS = {
 	visual: ["syntaxKeyword", "error"],
 	vline: ["syntaxKeyword", "error"],
 	reading: ["syntaxFunction", "syntaxNumber"],
+	listening: ["error", "warning"],
 } as const;
 
 // A command that is still being typed: a count, an operator, g, f/t/r, or i/a of a text object.
@@ -61,8 +67,9 @@ const SCROLLS: [key: KeyId, pages: number, lines: number][] = [
 	["ctrl+e", 0, 1],
 ];
 
-// READING is only a label: normal mode while the reading cursor is out.
-type Mode = Exclude<keyof typeof MODE_LABEL, "reading">;
+// READING and LISTEN are only labels: normal mode while the reading cursor is out, and
+// any mode while voice/ has the microphone open.
+type Mode = Exclude<keyof typeof MODE_LABEL, "reading" | "listening">;
 type Snapshot = { text: string; pos: number };
 type Change = { keys: string; typed: string[] };
 
@@ -81,6 +88,9 @@ class ModalEditor extends CustomEditor {
 	private lastChange: Change | undefined;
 	private typing: Change | undefined;
 	private replaying = false;
+	// The words voice/ has heard in this hold: where they sit in the text, and how many
+	// characters at their end the model may still change (drawn dim).
+	private heard: { at: number; text: string; dim: number; saved?: boolean } | undefined;
 
 	// The cursor as an offset into the text.
 	private get pos(): number {
@@ -169,6 +179,30 @@ class ModalEditor extends CustomEditor {
 			this.replaying = false;
 		}
 	}
+
+	// voice/ dictates through this while space is held; a call without words ends it.
+	// The words go after the cursor (at it in insert mode), and take the place of the
+	// space the hold typed. A hold that hears nothing leaves that space.
+	private hear = (words?: { done: string; guess: string }): void => {
+		this.tui.requestRender();
+		if (!words) return void (this.heard = undefined);
+		const t = this.getText();
+		if (!this.heard) {
+			const p = this.pos;
+			const typed = this.mode === "insert" && t[p - 1] === " ";
+			this.heard = { at: typed ? p - 1 : this.mode === "insert" || !t ? p : p + 1, text: typed ? " " : "", dim: 0 };
+		}
+		const h = this.heard;
+		const said = [words.done, words.guess].filter(Boolean).join(" ");
+		// Text edited under the words: leave it alone.
+		if (!said || t.slice(h.at, h.at + h.text.length) !== h.text) return;
+		if (!h.saved) this.snapshot();
+		const text = (h.at > 0 && !/\s/.test(t[h.at - 1]!) ? " " : "") + said;
+		this.write(t.slice(0, h.at) + text + t.slice(h.at + h.text.length));
+		this.heard = { at: h.at, text, dim: words.guess.length, saved: true };
+		this.place(h.at + text.length);
+		reader.stop();
+	};
 
 	// [from, to) of the visual selection; V takes whole lines.
 	private selected(): Range {
@@ -395,7 +429,7 @@ class ModalEditor extends CustomEditor {
 	// Paint [from, to) onto the rendered rows. Rows between the borders are padding
 	// plus one wrapped chunk of the text, styled however pi likes, so ranges are
 	// placed by visible columns and painted around any escapes.
-	private paintRange(lines: string[], width: number, [from, to]: Range, open: string): void {
+	private paintRange(lines: string[], width: number, [from, to]: Range, open: string, close?: string): void {
 		const editor = this as any;
 		const pad = Math.min(editor.paddingX ?? 0, Math.max(0, Math.floor((width - 1) / 2)));
 		const text = this.getLines();
@@ -425,7 +459,7 @@ class ModalEditor extends CustomEditor {
 			// An empty stretch (a blank line, or the newline itself) still shows one cell.
 			const x = pad + visibleWidth(line.slice(row.from, Math.min(a, row.to)));
 			const y = b > a ? pad + visibleWidth(line.slice(row.from, b)) : x + 1;
-			lines[index + 1] = paintColumns(rendered, x, y, open);
+			lines[index + 1] = paintColumns(rendered, x, y, open, close);
 		}
 	}
 
@@ -454,6 +488,7 @@ class ModalEditor extends CustomEditor {
 	}
 
 	private shownMode(): keyof typeof MODE_LABEL {
+		if (this.heard) return "listening";
 		return this.mode === "normal" && reader.active ? "reading" : this.mode;
 	}
 
@@ -500,6 +535,8 @@ class ModalEditor extends CustomEditor {
 	}
 
 	handleInput(data: string): void {
+		// A held space belongs to voice/: it types nothing.
+		if ((globalThis as any)[VOICE]?.(data, this.hear)) return;
 		this.handleKey(data);
 		// The reading cursor belongs to an empty prompt in normal mode.
 		if (reader.active && (this.mode !== "normal" || this.getText() !== "")) {
@@ -576,6 +613,10 @@ class ModalEditor extends CustomEditor {
 		if (hardwareCursor) {
 			this.syncCursor();
 			if (this.mode === "visual" || this.mode === "vline") this.paintRange(lines, width, this.selected(), "\x1b[7m");
+		}
+		if (this.heard?.dim) {
+			const end = this.heard.at + this.heard.text.length;
+			this.paintRange(lines, width, [end - this.heard.dim, end], DIM, DIM_OFF);
 		}
 
 		// Add mode indicator to bottom border
