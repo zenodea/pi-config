@@ -8,8 +8,10 @@
 //   right    a message's thread, when one is open and the terminal is wide enough for three
 //            columns; in a narrower one the thread takes the middle
 //
-// What I type goes into the box at the bottom, always. The keys that move are the ones my
-// lists use everywhere else, and nothing on the screen explains them:
+// What I type goes into the box at the bottom, once I am in a channel or a thread: among the
+// channels there is no cursor and nothing to write in. The screen opens inside #main, and a
+// click on a channel goes into it. The keys that move are the ones my lists use everywhere
+// else, and nothing on the screen explains them:
 //
 //   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, another reply
 //   ctrl+l          in: the channel's messages, then the picked message's thread
@@ -137,6 +139,9 @@ export class ChatScreen implements Component, Focusable {
 			this.at = place;
 			this.side = "messages";
 			this.message = this.stream().indexOf(waiting);
+		} else {
+			// Otherwise inside #main, ready to write.
+			this.enter();
 		}
 	}
 
@@ -322,7 +327,7 @@ export class ChatScreen implements Component, Focusable {
 	 * agents and the channels. None when the last word is not a tag, or is already the only name it can be.
 	 */
 	private offers(): string[] {
-		const tag = /(?:^|\s)@([a-z0-9_-]*)$/i.exec(this.input.getValue())?.[1]?.toLowerCase();
+		const tag = this.side === "channels" ? undefined : /(?:^|\s)@([a-z0-9_-]*)$/i.exec(this.input.getValue())?.[1]?.toLowerCase();
 		if (tag === undefined) return [];
 		const place = this.place;
 		const channel = this.open()?.channel || ("channel" in place ? place.channel : MAIN);
@@ -366,7 +371,7 @@ export class ChatScreen implements Component, Focusable {
 		const first = Math.max(0, Math.min(this.at - Math.floor((height - 2) / 2), rows.length - (height - 2)));
 		const sidebar = this.column(theme.bold(this.title), rows.slice(first), [], left, height);
 		const overThread = (from: number, to: number, owners: number[]) => ({ from, to, pick: (row: number) => this.pickReply(owners[row] ?? -1), move: (by: number) => this.moveReply(by) });
-		this.regions = [{ from: 0, to: left, pick: (row) => this.pickPlace(first + row), move: (by) => this.movePlace(by) }];
+		this.regions = [{ from: 0, to: left, pick: (row) => this.pickPlace(first + row, true), move: (by) => this.movePlace(by) }];
 
 		// The names offered for a tag stand above the box that is being written in.
 		const offers = this.offers();
@@ -385,13 +390,13 @@ export class ChatScreen implements Component, Focusable {
 		// A direct message, or a thread with no room beside its channel, takes the middle.
 		if (thread && !beside) {
 			const head = thread.dm ? theme.bold(membersOf(thread).filter((name) => name !== "you").join(", ")) : `${theme.bold("Thread")}  ${theme.fg("dim", `# ${thread.channel}`)}`;
-			const foot = [...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, true)];
+			const foot = [...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, this.side !== "channels")];
 			const middle = this.column(head, this.threadLines(thread, rest, Math.max(1, height - 2 - foot.length), now), foot, rest, height);
 			this.regions.push(overThread(left + 3, width, this.owners));
 			return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		}
 		const mid = beside ? Math.floor((rest - 3) * 0.56) : rest;
-		const middleFoot = [...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside)];
+		const middleFoot = [...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside && this.side !== "channels")];
 		const middle = this.column(theme.bold(`# ${channel}`), this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now), middleFoot, mid, height);
 		const messages = this.owners;
 		this.regions.push({ from: left + 3, to: left + 3 + mid, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.moveMessage(by) });
@@ -413,15 +418,20 @@ export class ChatScreen implements Component, Focusable {
 		if (step && this.places[next]) this.pickPlace(next);
 	}
 
-	private pickPlace(index: number): void {
+	/** Move to a place among the channels. With `into`, a click, also go into it: that is choosing it. */
+	private pickPlace(index: number, into = false): void {
 		const place = this.places[index];
 		if (!place || "head" in place) return;
 		// A click on the fold opens and closes it, like going into it does.
-		if ("fold" in place && this.at === index) return this.fold();
+		if ("fold" in place && (into || this.at === index)) {
+			this.at = index;
+			return this.fold();
+		}
 		this.at = index;
 		this.side = "channels";
 		this.message = Math.max(0, this.stream().length - 1);
 		this.read();
+		if (into) this.enter();
 	}
 
 	/** List the direct messages between agents, or fold them away again. */
@@ -493,11 +503,11 @@ export class ChatScreen implements Component, Focusable {
 			this.reply = this.place.dm.replies.length;
 			return;
 		}
+		// An empty channel can be gone into as well: that is how its first message is written.
 		const stream = this.stream();
-		if (!stream.length) return;
 		const now = Date.now();
 		const waiting = stream.findIndex((thread) => thread.task && this.chat.state(thread, now) === "blocked");
-		this.message = waiting === -1 ? stream.length - 1 : waiting;
+		this.message = waiting === -1 ? Math.max(0, stream.length - 1) : waiting;
 		this.side = "messages";
 	}
 
@@ -517,7 +527,8 @@ export class ChatScreen implements Component, Focusable {
 	handleInput(data: string): void {
 		const cancel = this.keys.matches(data, "tui.select.cancel");
 		const confirm = this.keys.matches(data, "tui.select.confirm");
-		const typed = this.input.getValue().trim();
+		// Among the channels nothing is being written, whatever was left in the box.
+		const typed = this.side === "channels" ? "" : this.input.getValue().trim();
 		const place = this.place;
 		this.note = "";
 		// While names are offered for a tag, the keys that move pick among them, and enter or tab takes one.
@@ -564,7 +575,8 @@ export class ChatScreen implements Component, Focusable {
 			this.run(() => this.actions.reopen(thread.id));
 		} else if (thread && state === "blocked" && !typed && /^[1-9]$/.test(data) && thread.options[Number(data) - 1]) {
 			this.run(() => this.actions.unblock(thread.id, thread.options[Number(data) - 1]));
-		} else {
+		} else if (this.side !== "channels") {
+			// Among the channels there is nothing to write in: going into one comes first.
 			this.input.handleInput(data);
 		}
 		this.tui.requestRender();
