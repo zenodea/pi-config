@@ -4,6 +4,9 @@
  * The first pi I start in a project is main. One started while that one runs
  * is main-2, and so on; a name is free again once its pi quit, and a pi
  * started again in the same Rex pane takes its old name, with its subagents.
+ * Once its session has a name ("Fix login redirect", from the first request
+ * or /name), the pi goes by that: fix-login-redirect. Its old name still
+ * reaches it.
  *
  * Agents talk and hand out work through the `chat` tool: messages in channels,
  * replies in a message's thread, direct messages, and tasks that are planned,
@@ -29,7 +32,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } fro
 import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
-import { acknowledge, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
+import { acknowledge, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen } from "./lib/chat-screen.ts";
 import { shortcut } from "./lib/shortcuts.ts";
 
@@ -137,12 +140,19 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus("chat", [blocked ? `⚑ ${blocked} blocked` : "", forMe ? `● ${forMe} for you` : ""].filter(Boolean).join(" · ") || undefined);
 	};
 
+	/** A pi I started myself goes by its session's name in the chat, once the session has one. */
+	const goBySessionName = (ctx: ExtensionContext) => {
+		const named = process.env.PI_SUBAGENT ? undefined : pi.getSessionName();
+		if (named) renameLead(file(ctx), whoAmI(ctx), named);
+	};
+	pi.on("session_info_changed", (_event, ctx) => goBySessionName(ctx));
+
 	pi.on("session_start", (event, ctx) => {
 		clearInterval(timer);
 		const path = file(ctx);
 		// A pi I started myself takes its name now: main, or main-2 when a main is running here already.
 		if (!process.env.PI_SUBAGENT) takeLeadName(path, ctx.sessionManager.getSessionId());
-		const me = whoAmI(ctx);
+		goBySessionName(ctx);
 		// A subagent starts where its parent stood when it opened the tab, so it gets its first message.
 		const from = event.reason === "startup" && process.env.PI_CHAT_FROM ? Number(process.env.PI_CHAT_FROM) || 0 : sizeOf(path);
 		chat = new Chat();
@@ -151,6 +161,8 @@ export default function (pi: ExtensionAPI) {
 		poll = () => {
 			const read = readEvents(path, offset);
 			if (!read.events.length) return;
+			// Asked each time: a pi I started takes its session's name once it has one.
+			const me = whoAmI(ctx);
 			offset = read.offset;
 			const now = Date.now();
 			// The messages this session is told now: saying so is the sender's receipt.

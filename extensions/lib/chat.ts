@@ -41,6 +41,7 @@
 //   settle   task, epoch, state (completed, failed, released, blocked), text, options
 //   set      task, state (open, canceled), choice
 //   lead     name, block, pid: a pi that I started myself took this name (main, main-2)
+//   rename   from, to: that pi now goes by the name of its session; the old name still reaches it
 //   left     name: that pi quit, so its name is free
 //   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files
 //   idle     name: the agent's run ended with nothing to report
@@ -191,15 +192,22 @@ export class Chat {
 	threads: Thread[] = [];
 	agents = new Map<string, Agent>();
 	leads = new Map<string, Lead>();
+	/** Names that pis I started used to go by, and what each is called now: the old name still reaches it. */
+	aliases = new Map<string, string>();
 	channels = new Map<string, Channel>();
 	/** Receipts: for a message's or reply's place in the chat, the names that were told it. */
 	got = new Map<number, Set<string>>();
 	/** How many events have been applied: a place in the chat. */
 	seq = 0;
 
+	/** The name an agent goes by now, for one it may have gone by before. */
+	nameNow(name: string): string {
+		return this.aliases.get(name) ?? name;
+	}
+
 	/** Whether a name is that of a pi I started myself. */
 	isLead(name: string): boolean {
-		return name === MAIN || this.leads.has(name);
+		return name === MAIN || this.leads.has(this.nameNow(name));
 	}
 
 	/** Who is in a channel. Everyone working in the project is in main. */
@@ -356,8 +364,32 @@ export class Chat {
 		if (kind === "lead" || kind === "left") {
 			const name = textOf(event, "name");
 			if (!name) return;
-			if (kind === "lead") this.leads.set(name, { name, block: textOf(event, "block") ?? "", pid: numberOf(event, "pid") ?? 0, gone: false });
-			else if (this.leads.has(name)) this.leads.get(name)!.gone = true;
+			if (kind === "lead") {
+				this.leads.set(name, { name, block: textOf(event, "block") ?? "", pid: numberOf(event, "pid") ?? 0, gone: false });
+				// The name is someone's own again, not another's old one.
+				this.aliases.delete(name);
+			} else if (this.leads.has(name)) this.leads.get(name)!.gone = true;
+			return;
+		}
+		if (kind === "rename") {
+			const from = textOf(event, "from");
+			const to = textOf(event, "to");
+			const lead = from ? this.leads.get(from) : undefined;
+			if (!from || !to || !lead) return;
+			// Everything that says the old name says the new one from here on, so it is one agent throughout.
+			const name = (one: string) => (one === from ? to : one);
+			const id = <T extends string | undefined>(one: T): T => (one !== undefined && nameOf(one) === from ? (`${to}${one.slice(from.length)}` as T) : one);
+			this.leads.delete(from);
+			this.leads.set(to, { ...lead, name: to });
+			for (const [old, now] of this.aliases) if (now === from) this.aliases.set(old, to);
+			this.aliases.set(from, to);
+			for (const agent of this.agents.values()) agent.parent = name(agent.parent);
+			for (const channel of this.channels.values()) channel.members = channel.members.map(name);
+			for (const thread of this.threads) {
+				Object.assign(thread, { by: id(thread.by), to: thread.to.map(name), holder: id(thread.holder), blocker: id(thread.blocker), settledBy: id(thread.settledBy) });
+				for (const reply of thread.replies) Object.assign(reply, { by: id(reply.by), to: reply.to.map(name) });
+			}
+			for (const told of this.got.values()) if (told.delete(from)) told.add(to);
 			return;
 		}
 		if (kind === "idle" || kind === "gone") {
@@ -531,8 +563,10 @@ export function say(file: string, me: Who, text: string, to: string[], report = 
 export function report(file: string, me: Who, parent: string, text: string): number {
 	return change(file, (chat, add, now) => {
 		const id = chat.nextId();
-		const channel = chat.teamOf(parent) ?? MAIN;
-		add({ type: "message", by: me.id, at: now, id, text, ...(channel !== MAIN ? { channel } : {}), to: [parent], report: true });
+		// The parent may have taken its session's name since this subagent was told who started it.
+		const to = chat.nameNow(parent);
+		const channel = chat.teamOf(to) ?? MAIN;
+		add({ type: "message", by: me.id, at: now, id, text, ...(channel !== MAIN ? { channel } : {}), to: [to], report: true });
 		return id;
 	});
 }
@@ -560,10 +594,30 @@ export function takeLeadName(file: string, sessionId: string): string {
 		let taken = before?.name;
 		for (let n = 1; !taken; n++) {
 			const candidate = n === 1 ? MAIN : `${MAIN}-${n}`;
-			if (chat.leads.get(candidate)?.gone !== false) taken = candidate;
+			// Free: no pi runs under it, and it is not the old name of one that runs, whose subagents still call it that.
+			if (chat.leads.get(candidate)?.gone !== false && chat.leads.get(chat.aliases.get(candidate) ?? "")?.gone !== false) taken = candidate;
 		}
 		add({ type: "lead", by: `${taken}@${sessionId.slice(-4)}`, at: now, name: taken, block: pane, pid: process.pid });
 		return taken;
+	});
+	process.env.PI_CHAT_NAME = name;
+	return name;
+}
+
+/**
+ * Go by the name of the session from now on: "Fix login redirect" is fix-login-redirect. The old name
+ * still reaches this pi, so subagents that were told it keep reporting here. Returns the name it has now.
+ */
+export function renameLead(file: string, me: Who, sessionName: string): string {
+	const wanted = sessionName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+	if (!wanted || wanted === me.name) return me.name;
+	const name = change(file, (chat, add, now) => {
+		if (chat.leads.get(me.name)?.pid !== process.pid) return me.name;
+		const taken = (one: string) => one === MAIN || one === EVERYONE || one === "you" || chat.leads.has(one) || chat.agents.has(one) || chat.channels.has(one) || chat.aliases.has(one);
+		let free = wanted;
+		for (let n = 2; taken(free); n++) free = `${wanted}-${n}`;
+		add({ type: "rename", by: me.id, at: now, from: me.name, to: free });
+		return free;
 	});
 	process.env.PI_CHAT_NAME = name;
 	return name;

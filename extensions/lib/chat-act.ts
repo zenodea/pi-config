@@ -182,7 +182,9 @@ function tell(chat: Chat, me: Who, channel: string, tags: string[]): { to: strin
 	const closed: string[] = [];
 	const running = [...chat.agents.values()].filter((agent) => !agent.gone);
 	const self = chat.agents.get(me.name);
-	for (const tag of tags) {
+	for (const typed of tags) {
+		// A name an agent went by before still means that agent.
+		const tag = chat.nameNow(typed);
 		const agent = chat.agents.get(tag);
 		if (tag === EVERYONE) chat.members(channel).forEach((name) => to.add(name));
 		else if (tag === "children") running.filter((other) => other.parent === me.name).forEach((other) => to.add(other.name));
@@ -265,7 +267,8 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 					if (!to.length) throw new Error("to is required: name who the direct message is for");
 					// To several, it is one direct message each: a conversation of more is a channel.
 					return to
-						.map((name) => {
+						.map((typed) => {
+							const name = chat.nameNow(typed);
 							const agent = chat.agents.get(name);
 							if (agent?.gone) return `${name} is closed: nothing was sent to it.`;
 							if (!agent && !chat.isLead(name) && name !== "you") return `No agent is named ${name}: nothing was sent.`;

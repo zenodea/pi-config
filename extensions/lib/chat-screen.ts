@@ -13,6 +13,8 @@
 //
 //   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, another reply
 //   ctrl+l          in: the channel's messages, then the picked message's thread
+//   ctrl+enter      the same, for what is picked: into the channel, the thread, the fold. Unlike
+//                   enter, it never sends what is typed
 //   ctrl+h          back out: thread, messages, channels
 //   enter           say what is typed: in the open channel, or as a reply in the open thread.
 //                   With nothing typed: in, like ctrl+l, or approve the task that waits for it
@@ -208,7 +210,7 @@ export class ChatScreen implements Component, Focusable {
 	/** A name's colour: mine, main's, and one per agent in the order they were started. */
 	private colorOf(name: string): string {
 		if (name === "you") return "syntaxKeyword";
-		if (name === MAIN) return "accent";
+		if (this.chat.isLead(name)) return "accent";
 		const index = [...this.chat.agents.keys()].indexOf(name);
 		return NAME_COLORS[(index === -1 ? name.length : index) % NAME_COLORS.length]!;
 	}
@@ -531,14 +533,15 @@ export class ChatScreen implements Component, Focusable {
 		const state = thread?.task ? this.chat.state(thread, Date.now()) : undefined;
 		const up = this.keys.matches(data, "tui.select.up");
 		const down = this.keys.matches(data, "tui.select.down");
+		const into = matchesKey(data, "ctrl+enter") || matchesKey(data, "ctrl+l") || matchesKey(data, "tab");
 		if (cancel || matchesKey(data, "ctrl+h")) {
 			// Out: from a thread to its channel's messages, from there (or a direct message) to the channels.
 			if (this.side !== "channels") this.side = this.side === "thread" && "channel" in place ? "messages" : "channels";
-		} else if (confirm && typed) {
+		} else if (confirm && typed && !into) {
 			this.send();
 		} else if (thread && state === "blocked" && confirm && !thread.options.length) {
 			this.run(() => this.actions.unblock(thread.id));
-		} else if (confirm || matchesKey(data, "ctrl+l") || matchesKey(data, "tab")) {
+		} else if (confirm || into) {
 			// In: a channel's messages, then the picked message's thread.
 			if (this.side === "channels") this.enter();
 			else if (this.side === "messages" && this.stream()[this.message]) {
