@@ -1,26 +1,22 @@
 /**
- * Chat - the room every pi session and subagent working in one project shares.
+ * Chat - what every pi session and subagent working in one project shares.
  *
- * Agents talk and hand out work through the `chat` tool: a message to everyone
- * or to named agents, a reply on a thread, and tasks that are planned, claimed
- * and completed. It is all one file per project (lib/chat.ts has the format and
- * the rules of a claim).
- *
- * Who is told about a message is decided by the tags in its text: @parser
- * tells the agent parser, @everyone tells every session, and a message or
- * reply without a tag tells nobody: it is in the chat for whoever reads it.
- * That holds for agents and for me.
+ * Agents talk and hand out work through the `chat` tool: messages in channels,
+ * replies in a message's thread, direct messages, and tasks that are planned,
+ * claimed and completed. It is all one file per project (lib/chat.ts has the
+ * format and the rules; lib/chat-act.ts what can be done).
  *
  * Each session reads what the others append, twice a second. What it is told
- * arrives in its conversation as a message that starts with [chat ...] and
- * starts a run: a message or reply that tags it, a direct message it is a
- * member of, a task meant for it, how a task it made ended, and the decision
- * on a task it blocked.
+ * (lib/chat.ts says who is told what) arrives in its conversation as a message
+ * that starts with [chat ...] and starts a run. That traffic is the agents'
+ * own business, so in my transcript it is one dim line each, "chat · report
+ * from parser"; ctrl+o opens it.
  *
- * /chat is the chat for me, as a screen of its own (lib/chat-screen.ts): the
- * threads on the left, the open one on the right, a line to write in; I
- * approve or decide what waits for me there. "/chat @worker are you done?"
- * says something without opening it. The footer says how many tasks wait for me.
+ * /chat is the chat for me, as a screen of its own (lib/chat-screen.ts), laid
+ * out like Slack: channels on the left, the open channel's messages on the
+ * right, a message's thread when I open it. I approve or decide what waits for
+ * me there. "/chat @worker are you done?" says something without opening it.
+ * The footer says how many tasks wait for me.
  */
 
 import { basename } from "node:path";
@@ -29,7 +25,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } fro
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, wait } from "./lib/chat-act.ts";
-import { acknowledge, Chat, chatFile, isFor, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
+import { acknowledge, Chat, type ChatEvent, chatFile, isFor, nameOf, POLL, projectOf, readChat, readEvents, sizeOf, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen } from "./lib/chat-screen.ts";
 
 const MESSAGE = "chat";
@@ -77,10 +73,27 @@ const PARAMETERS = Type.Object({
 });
 
 interface Details {
-	/** The first line's bracket, without the brackets: "chat #4 report from worker@ab12 to main". */
-	head: string;
-	/** What follows the bracket on that line: a task's title. */
-	rest: string;
+	/** What it is, in a few words, for the one line my transcript shows: "report from parser". */
+	brief: string;
+}
+
+/** A delivered event in a few words. Asked after the event is applied. */
+function brief(chat: Chat, event: ChatEvent): string {
+	const who = nameOf(typeof event.by === "string" ? event.by : "someone");
+	const thread = chat.find(Number(event.id ?? event.on ?? event.task));
+	const task = thread?.task ? `#${thread.id} ${thread.title}` : "";
+	switch (event.type) {
+		case "message":
+			return `${thread?.report ? "report" : thread?.dm ? "direct message" : "message"} from ${who}`;
+		case "task":
+			return `task from ${who}: ${task}`;
+		case "reply":
+			return `${thread?.dm ? "direct message" : "reply"} from ${who}`;
+		case "settle":
+			return `${task} ${event.state === "released" ? "released" : event.state} by ${who}`;
+		default:
+			return `${task} ${event.state === "canceled" ? "canceled" : "decided"} by ${who}`;
+	}
 }
 
 export default function (pi: ExtensionAPI) {
@@ -128,8 +141,7 @@ export default function (pi: ExtensionAPI) {
 				// Only what is for this session is told to it; the rest waits in the chat for whoever reads it.
 				const text = isFor(me, woken) ? announce(chat, next, now) : undefined;
 				if (!text) continue;
-				const first = text.split("\n")[0] ?? "";
-				const details: Details = { head: first.slice(1, first.indexOf("]")), rest: first.slice(first.indexOf("]") + 1).trim() };
+				const details: Details = { brief: brief(chat, next) };
 				pi.sendMessage({ customType: MESSAGE, content: text, display: true, details }, { deliverAs: "steer", triggerTurn: true });
 				if (next.type === "message" || next.type === "reply" || next.type === "task") told.push(chat.seq);
 			}
@@ -151,13 +163,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => clearInterval(timer));
 	pi.events.on(POLL, () => poll());
 
-	// A chat message in the transcript: one header line and the first lines; ctrl+o shows it all.
+	// What agents tell each other is theirs: in my transcript it is one dim line, and ctrl+o shows it whole.
 	pi.registerMessageRenderer<Details>(MESSAGE, (message, { expanded }, theme: Theme) => {
-		const body = (typeof message.content === "string" ? message.content : "").split("\n").slice(1);
-		const details = message.details;
-		const head = `${theme.fg("accent", "◆")} ${theme.bold(details?.head ?? "chat")}${details?.rest ? ` ${details.rest}` : ""}`;
-		const shown = expanded || body.length <= 5 ? body : [...body.slice(0, 4), theme.fg("muted", `… ${body.length - 4} more lines`)];
-		return new Text([head, ...shown].join("\n"), 1, 0);
+		const line = theme.fg("dim", `◆ chat · ${message.details?.brief ?? "message"}`);
+		return new Text(expanded ? `${line}\n${typeof message.content === "string" ? message.content : ""}` : line, 1, 0);
 	});
 
 	pi.registerTool({
