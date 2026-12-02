@@ -432,7 +432,7 @@ export class ChatScreen implements Component, Focusable {
 	private said(one: Said, width: number, report = false): string[] {
 		const { theme } = this;
 		const head = this.who(one.by, one.at);
-		const outcome = report ? /^Outcome:\s*(\w+)\s*\n?/i.exec(one.text.trimStart()) : null;
+		const outcome = report ? /^Outcome:\s*(\w+)[.:;,]?\s*/i.exec(one.text.trimStart()) : null;
 		if (!outcome) return [head, ...this.body(one.text, width), ...this.picture(one.figure, width)];
 		const failed = outcome[1]!.toLowerCase() === "failed";
 		return [head, `    ${theme.fg(failed ? "error" : "success", `${failed ? "✗" : "✓"} ${outcome[1]!.toLowerCase()}`)}`, ...this.body(one.text.trimStart().slice(outcome[0].length), width)];
@@ -529,6 +529,12 @@ export class ChatScreen implements Component, Focusable {
 	private threadLines(thread: Thread, width: number, room: number, now: number): string[] {
 		const root = thread.task ? [...this.card(thread, width, now), ...this.body(thread.text, width)] : this.said(thread, width, thread.report);
 		return this.blocks([root, ...thread.replies.map((reply) => this.said(reply, width))], this.before([thread, ...thread.replies], width, now), this.side === "thread" && this.reply >= 0 ? this.reply : undefined, width, room);
+	}
+
+	/** What stands on the box of a thread: who a reply there reaches without a tag. */
+	private replyTo(thread: Thread): string {
+		const hear = this.chat.partOf(thread);
+		return hear.length ? `Reply to ${hear.join(", ")}` : "Reply";
 	}
 
 	/** The box I write in: its label on the top edge, lit while it is where my typing goes. */
@@ -658,7 +664,7 @@ export class ChatScreen implements Component, Focusable {
 		// A direct message, or a thread with no room beside its channel, takes the middle.
 		if (thread && !beside) {
 			const head = thread.dm ? theme.bold(membersOf(thread).filter((name) => name !== "you").join(", ")) : `${theme.bold("Thread")}  ${theme.fg("dim", `# ${thread.channel}`)}`;
-			const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box(thread.dm ? "Message" : "Reply", rest, this.side !== "channels")];
+			const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box(thread.dm ? "Message" : this.replyTo(thread), rest, this.side !== "channels")];
 			const middle = this.column(head, this.threadLines(thread, rest, Math.max(1, height - 2 - foot.length), now), foot, rest, height);
 			this.regions.push(overThread(left + 3, width, this.owners));
 			return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
@@ -671,7 +677,7 @@ export class ChatScreen implements Component, Focusable {
 		this.regions.push({ from: left + 3, to: left + 3 + mid, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.moveMessage(by) });
 		if (!beside || !thread) return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		const right = rest - 3 - mid;
-		const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box("Reply", right, true)];
+		const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box(this.replyTo(thread), right, true)];
 		const beside_ = this.column(`${theme.bold("Thread")}  ${theme.fg("dim", `# ${channel}`)}`, this.threadLines(thread, right, Math.max(1, height - 2 - foot.length), now), foot, right, height);
 		this.regions.push(overThread(left + 6 + mid, width, this.owners));
 		return sidebar.map((line, i) => `${line}${rule}${middle[i]}${rule}${beside_[i]}`);

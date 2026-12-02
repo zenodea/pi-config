@@ -55,7 +55,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseFrontmatter
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
-import { type Agent, change, type Chat, chatFile, isFor, isWorking, LEAD_NAME, POLL, projectOf, readChat, report, sizeOf, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
+import { type Agent, change, type Chat, chatFile, isFor, isWorking, LEAD_NAME, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
 const NAME = /^[a-z0-9_-]{1,64}$/;
@@ -298,6 +298,9 @@ function asChild(pi: ExtensionAPI, name: string): void {
 	// Set when the profile's turn limit ended the run; it outranks the abort that ended it.
 	let limit: string | undefined;
 	let turns = 0;
+	// Who wrote to me in the chat during this run.
+	const askers = new Set<string>();
+	pi.events.on(TOLD, (from) => askers.add(String(from)));
 
 	pi.on("message_end", (event) => {
 		const message = event.message as { role?: string; content?: unknown; stopReason?: string; errorMessage?: string };
@@ -317,9 +320,12 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		const file = chatFile(getAgentDir(), projectOf(ctx));
 		const me = whoAmI(ctx);
 		const failed = limit ?? failure;
-		// A run that was stopped (by its parent, or by me pressing Escape in its tab) has nothing to report.
-		if (event.aborted && !limit) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name }));
+		// A run that was stopped (by its parent, or by me pressing Escape in its tab) has nothing to report. Neither
+		// has one that only answered someone else in the chat: the answer is there, and the parent did not ask.
+		const quiet = (event.aborted && !limit) || (!failed && !ranForParent(readChat(file), parent, [...askers]));
+		if (quiet) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name }));
 		else report(file, me, parent, failed ? `Failed: ${failed}` : lastText || "(the subagent ended without a reply)");
+		askers.clear();
 		lastText = "";
 		failure = undefined;
 		limit = undefined;

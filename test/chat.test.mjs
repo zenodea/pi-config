@@ -40,7 +40,8 @@ test("chat: plan, claim in order of needs, complete, and what becomes ready", as
 		const [file] = readdirSync(join(pi.agentDir, "chats"));
 		assert.match(file, /^--.*project--\.jsonl$/);
 		const kinds = readFileSync(join(pi.agentDir, "chats", file), "utf8").trim().split("\n").map((line) => JSON.parse(line).type);
-		assert.deepEqual(kinds, ["task", "task", "claim", "settle"]);
+		// The first line is the pi itself taking its name in the chat.
+		assert.deepEqual(kinds, ["lead", "task", "task", "claim", "settle"]);
 	} finally {
 		await pi.close();
 	}

@@ -215,6 +215,16 @@ export class Chat {
 		return this.aliases.get(name) ?? name;
 	}
 
+	/**
+	 * Who took part in a thread and is still here: who wrote it, who replied, who was told in it, and
+	 * who holds the task it is. The person is not among them.
+	 */
+	partOf(thread: Thread): string[] {
+		const said = [thread, ...thread.replies];
+		const names = [...said.map((one) => nameOf(one.by)), ...said.flatMap((one) => one.to), ...(thread.holder ? [nameOf(thread.holder)] : [])].map((name) => this.nameNow(name));
+		return [...new Set(names)].filter((name) => name !== YOU.name && (this.agents.has(name) ? !this.agents.get(name)!.gone : this.isLead(name)));
+	}
+
 	/** Whether a name is that of a pi I started myself. */
 	isLead(name: string): boolean {
 		return name === MAIN || this.leads.has(this.nameNow(name));
@@ -660,3 +670,11 @@ export function acknowledge(file: string, me: Who, seqs: number[]): void {
 
 /** Tell chat.ts, in this same pi, to read the file now: what a tool is about to announce is then already delivered. */
 export const POLL = "chat:poll";
+/** The event, on pi's bus, that says this session was just told something from the chat, with who wrote it. */
+export const TOLD = "chat:told";
+
+/**
+ * Whether a subagent's run was its parent's business, given who wrote to it during the run. It was,
+ * unless only others wrote to it: then it answered them where they wrote, and has nothing for its parent.
+ */
+export const ranForParent = (chat: Chat, parent: string, askers: string[]) => !askers.length || askers.some((from) => chat.nameNow(from) === chat.nameNow(parent));

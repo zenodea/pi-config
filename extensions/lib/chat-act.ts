@@ -254,6 +254,8 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 						if (found.dm && !person && !isMember(me, found)) throw new Error(`Only its members (${membersOf(found).join(", ")}) can write in #${found.id}. Send them a direct message of your own with dm.`);
 						// In a direct message the other member is told; elsewhere, who the reply tags.
 						const who = found.dm ? { to: membersOf(found).filter((name) => name !== me.name), nobody: [], closed: [] } : tell(chat, me, found.channel, tagsIn(text));
+						// What the person says in a thread reaches everyone who took part in it, tagged or not. An agent's reply tells only who it tags.
+						if (person && !found.dm) who.to = [...new Set([...who.to, ...chat.partOf(found)])];
 						record("reply", { on: found.id, text, ...(who.to.length ? { to: who.to } : {}), ...(params.figure ? { figure: params.figure } : {}) });
 						sent.push({ seq: chat.seq, to: who.to });
 						return `Replied on #${found.id}${told(who)}`;

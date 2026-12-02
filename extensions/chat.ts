@@ -35,7 +35,7 @@ import { Markdown, Text, truncateToWidth, type TuiMouseEvent } from "@earendil-w
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
 import { membersOf, TYPING_MS } from "./lib/chat.ts";
-import { acknowledge, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, whoAmI, YOU } from "./lib/chat.ts";
+import { acknowledge, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, TOLD, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
 import { shortcut } from "./lib/shortcuts.ts";
 
@@ -192,6 +192,7 @@ export default function (pi: ExtensionAPI) {
 				if (!text) continue;
 				const details: Details = { brief: brief(chat, next), from: nameOf(typeof next.by === "string" ? next.by : ""), seq: chat.seq };
 				pi.sendMessage({ customType: MESSAGE, content: text, display: true, details }, { deliverAs: "steer", triggerTurn: true });
+				pi.events.emit(TOLD, details.from);
 				if (next.type === "message" || next.type === "reply" || next.type === "task") told.push(chat.seq);
 			}
 			if (ctx.hasUI) showBlocked(ctx);

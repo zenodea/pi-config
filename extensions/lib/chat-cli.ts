@@ -21,10 +21,10 @@
 //                   at every prompt, tool call and stop, and one stays
 //   hook end        says I am gone
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { actConfirmed, announce, type ChatCall, wait } from "./chat-act.ts";
-import { change, Chat, isFor, nameOf, readEvents, report, type Who } from "./chat.ts";
+import { change, Chat, isFor, nameOf, ranForParent, readChat, readEvents, report, type Who } from "./chat.ts";
 
 const HELP = `pi-chat: the project's chat, shared with the other agents working here.
 
@@ -132,6 +132,7 @@ function inbox(file: string, me: Who, state: string): string[] {
 		for (const past of readEvents(file, 0, from).events) chat.apply(past);
 		const read = readEvents(file, from);
 		const told: string[] = [];
+		mkdirSync(state, { recursive: true });
 		for (const event of read.events) {
 			const woken = chat.wakes(event);
 			chat.apply(event);
@@ -139,6 +140,8 @@ function inbox(file: string, me: Who, state: string): string[] {
 			const text = announce(chat, event, now);
 			if (!text) continue;
 			told.push(text);
+			// Who wrote to me during this run: the stop hook reads it to know whether the run was my parent's business.
+			appendFileSync(join(state, "askers"), `${nameOf(typeof event.by === "string" ? event.by : "")}\n`);
 			if (event.type === "message" || event.type === "reply" || event.type === "task") add({ type: "got", by: me.id, at: now, seq: chat.seq });
 		}
 		mkdirSync(state, { recursive: true });
@@ -190,7 +193,12 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 			return 0;
 		}
 		const answer = typeof input.last_assistant_message === "string" ? input.last_assistant_message.trim() : "";
-		report(file, me, need("PI_CHAT_PARENT"), answer || "(the subagent ended without a reply)");
+		const asked = join(state, "askers");
+		const askers = existsSync(asked) ? readFileSync(asked, "utf8").split("\n").filter(Boolean) : [];
+		rmSync(asked, { force: true });
+		// A run that only answered someone else in the chat has nothing for the parent, who did not ask.
+		if (ranForParent(readChat(file), need("PI_CHAT_PARENT"), askers)) report(file, me, need("PI_CHAT_PARENT"), answer || "(the subagent ended without a reply)");
+		else change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name }));
 		setBusy(false);
 		return 0;
 	}
