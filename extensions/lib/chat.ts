@@ -33,7 +33,11 @@
 //   message  id, text, channel, to (who it tells; none tells nobody), report (a subagent's
 //            result), dm (a direct message: `to` is its other member), figure (the file of a
 //            picture that goes with it, in chats/figures)
-//   task     id, title, text, channel, needs, to
+//   task     id, title, text, channel, needs, to, tell (who of those it is for is told now, when
+//            not all of them: one that is free. The others take it when they finish)
+//   offer    task, to: an agent that is free is told of a task that was for it and that nobody took.
+//            It writes that itself when it finishes; the keeper writes it when who was told let it lie
+//   lapse    task, epoch, holder: a claim ran out, so the task is open again, and who made it is told
 //   reply    on (thread id), text, to, figure
 //   got      seq (the place in the chat of the message or reply it was told)
 //   typing   on (a thread) or channel: this agent is writing a message there now; off: it gave up.
@@ -48,7 +52,8 @@
 //   left     name: that pi quit, so its name is free
 //   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files
 //   idle     name: the agent's run ended with nothing to report
-//   gone     name: its tab is closed
+//   gone     name: its tab is closed. With `lost`, it was at work when the keeper found the tab gone,
+//            and who started it is told
 //   stop     name: end your current run
 // Each also carries `by` (the session that wrote it, as name@abcd) and `at`.
 
@@ -57,6 +62,13 @@ import { dirname, join } from "node:path";
 
 /** How long "is typing" stands without the message it announced: after that the agent is taken to have dropped it. */
 export const TYPING_MS = 30_000;
+/** How long a task lies unclaimed with the agent that was told of it before the next free one is told. */
+export const OFFER_MS = 3 * 60 * 1000;
+/**
+ * Who writes what no agent does: the keeper, a round of housekeeping that a pi I started myself makes
+ * every half minute. It passes on tasks that lie unclaimed, and says when a claim ran out or a tab is gone.
+ */
+export const KEEPER = "keeper";
 /** How long a claim lasts without a renewal; any chat action renews it. */
 export const LEASE_MS = 30 * 60 * 1000;
 /** Failures after which an agent may not reopen a task: it should be rewritten instead. */
@@ -105,6 +117,9 @@ export interface Thread {
 	by: string;
 	/** The names it tells: who it tags, who a direct message is to, or who a task is meant for; empty for nobody in particular. */
 	to: string[];
+	/** Who was told of it: of a task for several agents, not all of them. And when the last of them was. */
+	told: string[];
+	toldAt: number;
 	/** A subagent's result, sent when its run ended. */
 	report: boolean;
 	/** A direct message: its author and `to` are its members. */
@@ -225,6 +240,59 @@ export class Chat {
 		return [...new Set(names)].filter((name) => name !== YOU.name && (this.agents.has(name) ? !this.agents.get(name)!.gone : this.isLead(name)));
 	}
 
+	/**
+	 * Who is told of a new task for these: all of them, unless several are agents. Then of the agents
+	 * only the first that is free is told, so one task does not start a run in each of them. The others
+	 * can still claim it, and are told of it when they finish (nextFor).
+	 */
+	offerTo(to: string[]): string[] {
+		const agents = to.filter((name) => this.agents.has(name) && !this.agents.get(name)!.gone);
+		if (agents.length < 2) return to;
+		const free = agents.find((name) => !isWorking(this.agents.get(name)!));
+		return to.filter((name) => !this.agents.has(name) || name === free);
+	}
+
+	/**
+	 * The next task for an agent that has finished: one that is for it, that nobody has claimed, and
+	 * that it was not told of before. Not one that an agent still at work was told of: that one may be
+	 * about to claim it.
+	 */
+	nextFor(name: string, now: number): Thread | undefined {
+		const atWork = (told: string) => {
+			const agent = this.agents.get(told);
+			return agent !== undefined && isWorking(agent);
+		};
+		return this.threads.find((thread) => thread.task && thread.to.includes(name) && !thread.told.includes(name) && !thread.told.some(atWork) && this.state(thread, now) === "ready");
+	}
+
+	/**
+	 * A task to pass on, and the agent to tell of it: one for agents that nobody claimed, some minutes
+	 * after the last of them was told, or of which none was. It goes to the next of them that is free and
+	 * was not told. None when there is no such task.
+	 */
+	overdue(now: number): { thread: Thread; name: string } | undefined {
+		for (const thread of this.threads) {
+			if (!thread.task || this.state(thread, now) !== "ready") continue;
+			if (thread.told.some((name) => this.agents.has(name)) && now - thread.toldAt < OFFER_MS) continue;
+			const name = thread.to.find((one) => {
+				const agent = this.agents.get(one);
+				return agent !== undefined && !agent.gone && !isWorking(agent) && !thread.told.includes(one);
+			});
+			if (name) return { thread, name };
+		}
+		return undefined;
+	}
+
+	/** The tasks whose claim ran out and that nobody was told of yet. */
+	lapsed(now: number): Thread[] {
+		return this.threads.filter((thread) => thread.task && thread.base === "claimed" && thread.until <= now);
+	}
+
+	/** Whether an agent has something unfinished: a run it has not reported from, or a task it holds. */
+	busy(agent: Agent, now: number): boolean {
+		return isWorking(agent) || this.threads.some((thread) => thread.base === "claimed" && thread.until > now && nameOf(thread.holder ?? "") === agent.name);
+	}
+
 	/** Whether a name is that of a pi I started myself. */
 	isLead(name: string): boolean {
 		return name === MAIN || this.leads.has(this.nameNow(name));
@@ -292,9 +360,19 @@ export class Chat {
 	 */
 	wakes(event: ChatEvent): string[] {
 		const kind = textOf(event, "type");
+		// A task for several tells who it names in `tell`: not every agent it is for.
+		if (kind === "task" && Array.isArray(event.tell)) return namesOf(event, "tell");
 		if (kind === "message" || kind === "task") return namesOf(event, "to");
+		// A tab that went while its agent was at work: who started the agent.
+		if (kind === "gone") {
+			const lost = event.lost === true ? this.agents.get(textOf(event, "name") ?? "") : undefined;
+			return lost && !lost.gone ? [this.nameNow(lost.parent)] : [];
+		}
 		const thread = this.thread(event);
 		if (!thread) return [];
+		if (kind === "offer") return namesOf(event, "to");
+		// A claim that ran out goes to who made the task.
+		if (kind === "lapse") return thread.base === "claimed" && numberOf(event, "epoch") === thread.epoch ? [thread.by] : [];
 		// What is said in a direct message goes to its members.
 		if (kind === "reply" && thread.dm) return membersOf(thread);
 		// A reply goes to who it tags, and to nobody else.
@@ -315,7 +393,23 @@ export class Chat {
 		const kind = textOf(event, "type");
 		const by = textOf(event, "by") ?? "";
 		for (const agent of this.agents.values()) {
-			if (agent.name !== nameOf(by) && woken.some((who) => nameOf(who) === agent.name)) agent.told = this.seq;
+			// An agent that takes the next task itself is at work again, though the offer is its own.
+			if ((agent.name !== nameOf(by) || kind === "offer") && woken.some((who) => nameOf(who) === agent.name)) agent.told = this.seq;
+		}
+		if (kind === "offer") {
+			const offered = this.thread(event);
+			if (!offered) return;
+			offered.told.push(...namesOf(event, "to"));
+			offered.toldAt = numberOf(event, "at") ?? offered.toldAt;
+			return;
+		}
+		if (kind === "lapse") {
+			const lapsed = this.thread(event);
+			if (lapsed?.base === "claimed" && numberOf(event, "epoch") === lapsed.epoch) {
+				lapsed.base = "open";
+				lapsed.holder = undefined;
+			}
+			return;
 		}
 		// What an agent was writing has arrived.
 		if (kind === "message" || kind === "reply") this.typing.delete(by);
@@ -338,6 +432,8 @@ export class Chat {
 				figure: textOf(event, "figure"),
 				by,
 				to: namesOf(event, "to"),
+				told: woken,
+				toldAt: numberOf(event, "at") ?? 0,
 				report: event.report === true,
 				dm: event.dm === true,
 				needs: Array.isArray(event.needs) ? event.needs.filter((need): need is number => typeof need === "number") : [],
@@ -669,6 +765,39 @@ export function acknowledge(file: string, me: Who, seqs: number[]): void {
 }
 
 /** Tell chat.ts, in this same pi, to read the file now: what a tool is about to announce is then already delivered. */
+/**
+ * An agent that has finished takes the next task that was for it and that nobody took: it is told of
+ * it like of any task. Returns whether there was one.
+ */
+export function offerNext(file: string, me: Who): boolean {
+	return change(file, (chat, add, now) => {
+		const next = chat.agents.has(me.name) ? chat.nextFor(me.name, now) : undefined;
+		if (next) add({ type: "offer", by: me.id, at: now, task: next.id, to: [me.name] });
+		return next !== undefined;
+	});
+}
+
+/**
+ * One round of the keeper: the agents whose tabs are gone are marked so, and who started one that was
+ * at work is told; who made a task is told when its claim ran out; and a task that lies unclaimed is
+ * passed on to the next free agent it is for. Returns whether anything was written. Each of these is
+ * decided under the chat's lock from what the chat says then, so two pis keeping do not say it twice.
+ */
+export function keep(file: string, closed: string[]): boolean {
+	const due = (chat: Chat, now: number) => closed.some((name) => chat.agents.get(name)?.gone === false) || chat.lapsed(now).length > 0 || chat.overdue(now) !== undefined;
+	if (!due(readChat(file), Date.now())) return false;
+	return change(file, (chat, add, now) => {
+		const before = chat.seq;
+		for (const name of closed) {
+			const agent = chat.agents.get(name);
+			if (agent && !agent.gone) add({ type: "gone", by: KEEPER, at: now, name, ...(chat.busy(agent, now) ? { lost: true } : {}) });
+		}
+		for (const thread of chat.lapsed(now)) add({ type: "lapse", by: KEEPER, at: now, task: thread.id, epoch: thread.epoch, holder: nameOf(thread.holder ?? "") });
+		for (let next = chat.overdue(now); next; next = chat.overdue(now)) add({ type: "offer", by: KEEPER, at: now, task: next.thread.id, to: [next.name] });
+		return chat.seq > before;
+	});
+}
+
 export const POLL = "chat:poll";
 /** The event, on pi's bus, that says this session was just told something from the chat, with who wrote it. */
 export const TOLD = "chat:told";

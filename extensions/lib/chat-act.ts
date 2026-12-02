@@ -3,7 +3,7 @@
 // that an agent in another harness runs in its shell (chat-cli.ts). Nothing here
 // needs pi, so the command can run it with plain node.
 
-import { change, type Chat, type ChatEvent, EVERYONE, isFor, isMember, isOpen, LEASE_MS, MAIN, membersOf, orderedTasks, readChat, RETRY_LIMIT, type State, tagsIn, type Thread, type Who } from "./chat.ts";
+import { change, type Chat, type ChatEvent, EVERYONE, isFor, isMember, isOpen, LEASE_MS, MAIN, membersOf, nameOf, orderedTasks, readChat, RETRY_LIMIT, type State, tagsIn, type Thread, type Who } from "./chat.ts";
 
 /** How many messages a listing shows per channel; tasks are all shown. */
 const RECENT = 20;
@@ -149,6 +149,11 @@ export function describe(chat: Chat, thread: Thread, now: number): string {
 /** What a session is told about an event another session wrote. Asked after the event is applied. */
 export function announce(chat: Chat, event: ChatEvent, now: number): string | undefined {
 	const by = typeof event.by === "string" ? event.by : "someone";
+	if (event.type === "gone") {
+		if (event.lost !== true) return undefined;
+		const held = chat.threads.filter((one) => one.base === "claimed" && nameOf(one.holder ?? "") === event.name).map((one) => `#${one.id} ${one.title}`);
+		return `[chat] The tab of ${String(event.name)} is gone. It was at work and did not report.${held.length ? ` It held ${held.join(", ")}.` : ""}`;
+	}
 	const thread = chat.find(Number(event.id ?? event.on ?? event.task));
 	if (!thread) return undefined;
 	const to = thread.to.length ? ` to ${thread.to.join(", ")}` : "";
@@ -159,6 +164,10 @@ export function announce(chat: Chat, event: ChatEvent, now: number): string | un
 	switch (event.type) {
 		case "message":
 			return `[chat #${thread.id} ${thread.report ? "report " : thread.dm ? "dm " : ""}from ${by}${to}${where}]\n${thread.text}${pictured}`;
+		case "lapse":
+			return `[chat #${thread.id} is free again${where}] ${thread.title}\n${typeof event.holder === "string" && event.holder ? event.holder : "Its holder"} claimed it and was not heard from for ${Math.round(LEASE_MS / 60_000)} minutes.`;
+		case "offer":
+			return `[chat #${thread.id} task from ${thread.by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}\nIt is for you and nobody has taken it. Claim it before you work on it: chat claim, id ${thread.id}.`;
 		case "task":
 			return `[chat #${thread.id} task from ${by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}${thread.to.length ? `\nClaim it before you work on it: chat claim, id ${thread.id}.` : ""}`;
 		case "reply":
@@ -234,10 +243,15 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 		const inside = (name: string) => (name === MAIN ? {} : { channel: name });
 		const told = (who: { to: string[]; nobody: string[]; closed: string[] }) =>
 			`${who.to.length ? `, telling ${who.to.join(", ")}.` : ". Nobody is told: tag who must see it now (@name or @everyone)."}${who.nobody.length ? ` No agent is named ${who.nobody.join(", ")}.` : ""}${who.closed.length ? ` Closed: ${who.closed.join(", ")}.` : ""}`;
+		/** For the tasks that not everyone they are for was told of: who was. */
+		const offers: string[] = [];
 		const create = (item: { title: string; text?: string; needs: number[]; to?: string[] }, where: string) => {
 			const id = chat.nextId();
 			const to = names(item.to);
-			record("task", { id, title: item.title, ...inside(where), ...(item.text ? { text: item.text } : {}), ...(item.needs.length ? { needs: item.needs } : {}), ...(to.length ? { to } : {}) });
+			// For several agents, one that is free is told; the others take it when they finish.
+			const tell = chat.offerTo(to);
+			record("task", { id, title: item.title, ...inside(where), ...(item.text ? { text: item.text } : {}), ...(item.needs.length ? { needs: item.needs } : {}), ...(to.length ? { to } : {}), ...(tell.length < to.length ? { tell } : {}) });
+			if (tell.length < to.length) offers.push(`#${id}: ${tell.length ? `told to ${tell.join(", ")}` : "all it is for are at work"}; the others take it when they finish.`);
 			return id;
 		};
 		const text = params.text?.trim() ?? "";
@@ -328,7 +342,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 						if (!other.task) throw new Error(`needs: #${need} is a message`);
 					}
 					const id = create({ title: params.title, text, needs: params.needs ?? [], to: params.to }, where);
-					return `Added task #${id} ${params.title}${where === MAIN ? "" : ` in #${where}`}`;
+					return `Added task #${id} ${params.title}${where === MAIN ? "" : ` in #${where}`}${offers.length ? `\n${offers.join("\n")}` : ""}`;
 				}
 				case "plan": {
 					const items = params.tasks ?? [];

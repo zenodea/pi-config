@@ -119,6 +119,8 @@ function day(at: number, now: number): string {
  * this stands in for one until the message is sent.
  */
 const BREAK = "\u2028";
+/** Marks the lines Markdown draws around a code block (```python and ```), so that a box can be drawn in their place. */
+const FENCE = "\uE000";
 /** How many rows the box I write in may grow to. */
 const BOX_ROWS = 5;
 /**
@@ -180,6 +182,8 @@ export class ChatScreen implements Component, Focusable {
 	private readonly toggle: KeyId | undefined;
 	/** How Markdown is drawn, and what was drawn already: a message is laid out once per width, not on every key. */
 	private readonly markdown: MarkdownTheme;
+	/** The same, for a message with code in it: the lines around a code block are marked, and the code is not moved in. */
+	private readonly fenced: MarkdownTheme;
 	private readonly laid = new Map<string, string[]>();
 	/** The pictures drawn so far, by file and width, and how many rows each line that starts one covers. */
 	private readonly pictures = new Map<string, Image>();
@@ -221,6 +225,7 @@ export class ChatScreen implements Component, Focusable {
 
 	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId) {
 		this.markdown = markdown;
+		this.fenced = { ...markdown, codeBlockIndent: "", codeBlockBorder: (text) => `${FENCE}${text}` };
 		this.toggle = toggle;
 		this.tui = tui;
 		this.theme = theme;
@@ -417,13 +422,41 @@ export class ChatScreen implements Component, Focusable {
 		const known = this.laid.get(key);
 		if (known) return known;
 		const tag = (line: string) => line.replace(/(^|[\s(])@([a-z0-9_-]+)/gi, (_match, before: string, name: string) => `${before}${this.theme.fg("mdLink", `@${name}`)}`);
-		const lines = text.trim() ? new Markdown(text.trim(), 0, 0, this.markdown).render(Math.max(1, width - 4)).map((line) => `    ${tag(line)}`) : [];
+		// Code stands in a box of its own, which takes four columns: a message with code is laid out that much narrower.
+		const code = text.includes("```");
+		const drawn = text.trim() ? new Markdown(text.trim(), 0, 0, code ? this.fenced : this.markdown).render(Math.max(1, width - (code ? 8 : 4))) : [];
+		const lines = (code ? this.boxed(drawn) : drawn).map((line) => `    ${tag(line)}`);
 		if (this.laid.size > 400) this.laid.clear();
 		this.laid.set(key, lines);
 		return lines;
 	}
 
-	/** The picture that goes with something said, four columns in: the line that draws it, then the rows it covers. */
+	/** Each code block in a dashed box as wide as its longest line, in place of the lines Markdown draws around it. */
+	private boxed(lines: readonly string[]): string[] {
+		const edge = (text: string) => this.theme.fg("borderMuted", text);
+		const out: string[] = [];
+		let code: string[] | undefined;
+		// What stands before the block on its lines: the indent of a list it is in.
+		let lead = "";
+		for (const line of lines) {
+			const at = line.indexOf(FENCE);
+			if (at === -1) (code ?? out).push(line);
+			else if (!code) {
+				code = [];
+				lead = line.slice(0, at);
+			} else {
+				// Markdown fills each line out to the column: without that, the box is as wide as the code.
+				const rows = code.map((row) => (row.startsWith(lead) ? row.slice(lead.length) : row).replace(/ +$/, ""));
+				const wide = Math.max(8, ...rows.map((row) => visibleWidth(row)));
+				out.push(`${lead}${edge(`╭${"┄".repeat(wide + 2)}╮`)}`, ...rows.map((row) => `${lead}${edge("┆")} ${row}${" ".repeat(wide - visibleWidth(row))} ${edge("┆")}`), `${lead}${edge(`╰${"┄".repeat(wide + 2)}╯`)}`);
+				code = undefined;
+			}
+		}
+		// A block that was never closed stays as it was written.
+		return code ? [...out, ...code] : out;
+	}
+
+	/** The picture that goes with something said, in the middle of the column: the line that draws it, then the rows it covers. */
 	private picture(name: string | undefined, width: number): string[] {
 		if (!name) return [];
 		const cells = Math.max(8, Math.min(width - 4, 96));
@@ -435,7 +468,10 @@ export class ChatScreen implements Component, Focusable {
 			image = new Image(data, "image/png", { fallbackColor: (text) => this.theme.fg("dim", text) }, { maxWidthCells: cells, maxHeightCells: PICTURE_ROWS });
 			this.pictures.set(key, image);
 		}
-		const lines = image.render(cells).map((line) => `    ${line}`);
+		const drawn = image.render(cells);
+		// The line that draws a picture says how many columns it takes: with that, it stands in the middle. What stands in for one that cannot be drawn is text, four columns in like the rest.
+		const columns = Number(/\x1b_G[^;\x1b]*\bc=(\d+)/.exec(drawn[0] ?? "")?.[1]);
+		const lines = drawn.map((line) => `${" ".repeat(columns ? Math.max(0, Math.floor((width - columns) / 2)) : 4)}${line}`);
 		if (lines[0]?.includes(PICTURE)) this.pictureRows.set(lines[0], lines.length);
 		return lines;
 	}
@@ -585,7 +621,7 @@ export class ChatScreen implements Component, Focusable {
 		const room = Math.max(0, height - 2 - foot.length);
 		const shown = lines.slice(0, room);
 		// A line that draws a picture is left as it is, and only filled out to the column's width.
-		return [head, "", ...shown, ...Array.from({ length: room - shown.length }, () => ""), ...foot].map((line) => (line.includes(PICTURE) ? `${line}${" ".repeat(Math.max(0, width - 4))}` : truncateToWidth(line, width, "…", true)));
+		return [head, "", ...shown, ...Array.from({ length: room - shown.length }, () => ""), ...foot].map((line) => (line.includes(PICTURE) ? `${line}${" ".repeat(Math.max(0, width - line.indexOf(PICTURE)))}` : truncateToWidth(line, width, "…", true)));
 	}
 
 	/**

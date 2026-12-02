@@ -55,9 +55,11 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseFrontmatter
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
-import { type Agent, change, type Chat, chatFile, isFor, isWorking, LEAD_NAME, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
+import { type Agent, change, type Chat, chatFile, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
+/** How often a pi I started myself keeps house. */
+const KEEP_MS = 30_000;
 const NAME = /^[a-z0-9_-]{1,64}$/;
 /** Set in a child's environment: it holds the child's name, and stops it from starting children. */
 const CHILD_ENV = "PI_SUBAGENT";
@@ -326,6 +328,8 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		if (quiet) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name }));
 		else report(file, me, parent, failed ? `Failed: ${failed}` : lastText || "(the subagent ended without a reply)");
 		askers.clear();
+		// Free again: if a task was for me and nobody took it, I am told of it now.
+		if (!event.aborted && !failed && offerNext(file, me)) pi.events.emit(POLL, undefined);
 		lastText = "";
 		failure = undefined;
 		limit = undefined;
@@ -609,10 +613,30 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 
+	/**
+	 * A pi I started myself keeps house, every half minute for as long as it runs: it looks whether the
+	 * agents' tabs are still there, and has the chat say what no agent says by itself (keep).
+	 */
+	let keeping: ReturnType<typeof setInterval> | undefined;
+	const round = async (ctx: ExtensionContext) => {
+		try {
+			const file = chatFile(getAgentDir(), projectOf(ctx));
+			const checked = await Promise.all(live(readChat(file)).map(async (agent) => ({ name: agent.name, code: (await onBlock(agent, "block", "inspect")).code })));
+			if (keep(file, checked.filter((check) => check.code === REX_MISSING).map((check) => check.name))) pi.events.emit(POLL, undefined);
+		} catch {
+			// The next round tries again.
+		}
+	};
+
 	pi.on("session_start", (_event, ctx) => {
 		profiles = loadProfiles(ctx);
 		register();
+		if (child) return;
+		clearInterval(keeping);
+		keeping = setInterval(() => void round(ctx), KEEP_MS);
+		keeping.unref();
 	});
+	pi.on("session_shutdown", () => clearInterval(keeping));
 
 	pi.registerCommand("agents", {
 		description: "List the subagents: task, state and time. Pick one to go to its tab, stop it or close it",

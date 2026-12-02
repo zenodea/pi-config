@@ -59,7 +59,7 @@ Where to say something:
 - To the user, for what they must see themselves and soon: a direct message to them (dm, to: ["you"]). It interrupts a person, so keep it for what matters.
 - Your result: complete the task with it; it is kept on the task.
 Saying something that tells someone answers with its receipts: who has it, and who has not confirmed yet (an agent at work may take a while; one that is closed never does).
-A task is waiting (on the tasks it needs), ready, claimed, blocked (until a person unblocks it), completed, failed or canceled. A claim lasts 30 minutes and any chat action renews it; complete, fail, release or block a task you claimed. A task addressed \`to\` an agent goes to that agent first.
+A task is waiting (on the tasks it needs), ready, claimed, blocked (until a person unblocks it), completed, failed or canceled. A claim lasts 30 minutes and any chat action renews it; complete, fail, release or block a task you claimed. A task addressed \`to\` an agent goes to that agent first. Addressed to several, it is told to one that is free, and the others are told of it when they finish, if nobody took it.
 Actions:
 - read: your channels, each with its open tasks and latest messages, and your direct messages (state: "all" also shows finished tasks; channel: just that one, also one you are not in); with id, one thread in full, with who has been told each message.
 - say (text, with tags for who must see it now; channel: where, #main if left out; id: reply on that thread). Everyone can read what is said.
@@ -127,6 +127,12 @@ function brief(chat: Chat, event: ChatEvent): string {
 			return with_(`${thread?.dm ? "direct message" : "reply"} from ${who}`, firstLine(event.text));
 		case "settle":
 			return with_(`${task} ${event.state === "released" ? "released" : event.state} by ${who}`, firstLine(event.text));
+		case "offer":
+			return with_(`task from ${nameOf(thread?.by ?? "someone")}`, `${task} · nobody has taken it`);
+		case "lapse":
+			return `${task} is free again · ${typeof event.holder === "string" && event.holder ? event.holder : "its holder"} went silent`;
+		case "gone":
+			return `the tab of ${String(event.name)} is gone · it was at work`;
 		default:
 			return with_(`${task} ${event.state === "canceled" ? "canceled" : "decided"} by ${who}`, firstLine(event.choice));
 	}
@@ -182,7 +188,8 @@ export default function (pi: ExtensionAPI) {
 			for (const next of read.events) {
 				const woken = chat.wakes(next);
 				chat.apply(next);
-				if (next.by === me.id) continue;
+				// What I wrote myself I am not told, but for the next task I took when I finished.
+				if (next.by === me.id && next.type !== "offer") continue;
 				if (next.type === "stop") {
 					if (next.name === me.name) ctx.abort();
 					continue;

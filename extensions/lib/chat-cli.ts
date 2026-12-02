@@ -24,7 +24,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { actConfirmed, announce, type ChatCall, wait } from "./chat-act.ts";
-import { change, Chat, isFor, nameOf, ranForParent, readChat, readEvents, report, type Who } from "./chat.ts";
+import { change, Chat, isFor, nameOf, offerNext, ranForParent, readChat, readEvents, report, type Who } from "./chat.ts";
 
 const HELP = `pi-chat: the project's chat, shared with the other agents working here.
 
@@ -136,7 +136,8 @@ function inbox(file: string, me: Who, state: string): string[] {
 		for (const event of read.events) {
 			const woken = chat.wakes(event);
 			chat.apply(event);
-			if (event.by === me.id || !isFor(me, woken)) continue;
+			// What I wrote myself I am not told, but for the next task I took when I finished.
+			if ((event.by === me.id && event.type !== "offer") || !isFor(me, woken)) continue;
 			const text = announce(chat, event, now);
 			if (!text) continue;
 			told.push(text);
@@ -199,6 +200,12 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		// A run that only answered someone else in the chat has nothing for the parent, who did not ask.
 		if (ranForParent(readChat(file), need("PI_CHAT_PARENT"), askers)) report(file, me, need("PI_CHAT_PARENT"), answer || "(the subagent ended without a reply)");
 		else change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name }));
+		// Free again: if a task was for me and nobody took it, I go on with it.
+		const next = offerNext(file, me) ? inbox(file, me, state) : [];
+		if (next.length) {
+			process.stdout.write(JSON.stringify({ decision: "block", reason: `You are free, and this task in the chat is for you:\n\n${next.join("\n\n")}` }));
+			return 0;
+		}
 		setBusy(false);
 		return 0;
 	}
