@@ -26,6 +26,7 @@
 //   1-9             with nothing typed, in the thread of a task that asks for a decision: decide it
 //   ctrl+x, ctrl+r  in a task's thread: cancel it, reopen it
 //   escape          back out like ctrl+h, and from the channels, close
+//   shift+enter     a new line in what is being written (alt+enter too)
 //   n, m            among the channels: a new channel, a new direct message. The box asks for the
 //                   channel's name (and, after it, who is in it: release @parser), or for who the
 //                   message is to. A click on the + of a heading does the same
@@ -38,7 +39,7 @@
 // agents: @parser, @everyone. While the word I am typing starts with @, the names it can
 // become are listed above the box: ctrl+j and ctrl+k pick one, enter or tab takes it.
 
-import { type Component, type Focusable, Image, Input, type KeyId, Markdown, type MarkdownTheme, matchesKey, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, CURSOR_MARKER, type Focusable, Image, Input, type KeyId, Markdown, type MarkdownTheme, matchesKey, renderFakeCursor, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { unseen } from "./chat-act.ts";
 import { type Chat, EVERYONE, isOpen, MAIN, membersOf, nameOf, type State, type Thread } from "./chat.ts";
 
@@ -66,6 +67,10 @@ export interface ChatActions {
 	channel(name: string, members: string[]): string;
 	/** Say `text` to one agent directly. */
 	dm(name: string, text: string): string;
+	/** How far I have read in each channel and direct message, as kept from the last time; undefined when nothing was kept. */
+	marks(): Record<string, number> | undefined;
+	/** Keep how far I have read. */
+	mark(marks: Record<string, number>): void;
 	/** I have read the messages at these places in the chat. */
 	seen(seqs: number[]): void;
 	/** The picture kept under this file name, as base64 PNG; undefined when the file is gone. */
@@ -98,6 +103,48 @@ export function nameColor(chat: Chat, name: string): string {
 }
 
 const clock = (at: number) => (at ? new Date(at).toTimeString().slice(0, 5) : "");
+const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+/** The day something was said, as it is called today: Today, Yesterday, or its date. */
+function day(at: number, now: number): string {
+	const ago = Math.round((midnight(now) - midnight(at)) / 86_400_000);
+	return ago === 0 ? "Today" : ago === 1 ? "Yesterday" : new Date(at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}
+
+/**
+ * A line break in what is being typed. The box I type in holds one line and takes no real break, so
+ * this stands in for one until the message is sent.
+ */
+const BREAK = "\u2028";
+/** How many rows the box I write in may grow to. */
+const BOX_ROWS = 5;
+/**
+ * What was typed somewhere and not sent, by where: a channel, a direct message, a thread. It is kept
+ * while I am elsewhere, and while the screen is closed.
+ */
+const DRAFTS = new Map<string, string>();
+
+/** Cut text into rows of at most `width` columns, at its line breaks and at spaces where there are any. Each row is where it starts and ends. */
+function wrap(text: string, width: number): [from: number, to: number][] {
+	const rows: [number, number][] = [];
+	let from = 0;
+	while (text.length - from > 0) {
+		let to = from;
+		let space = -1;
+		while (to < text.length && text[to] !== BREAK && visibleWidth(text.slice(from, to + 1)) <= width) {
+			if (text[to] === " ") space = to;
+			to++;
+		}
+		// A line break ends its row and stays on it. Any other row that is not the last ends after its last space, so no word is cut that fits on a row.
+		if (text[to] === BREAK) to++;
+		else if (to < text.length && space >= from) to = space + 1;
+		if (to === from) to++;
+		rows.push([from, to]);
+		from = to;
+	}
+	// After a line break at the very end there is an empty row, for the cursor.
+	if (!rows.length || text.endsWith(BREAK)) rows.push([text.length, text.length]);
+	return rows;
+}
 
 /**
  * A row of the left column: a heading, a channel, a direct message, or the fold that holds the direct
@@ -108,6 +155,7 @@ type Place = { head: string; makes?: "channel" | "dm" } | { channel: string } | 
 interface Said {
 	by: string;
 	at: number;
+	seq: number;
 	text: string;
 	figure?: string;
 }
@@ -156,6 +204,14 @@ export class ChatScreen implements Component, Focusable {
 	private asking: "channel" | "dm" | undefined;
 	/** The agent a direct message is being written to, before its first message makes the conversation. */
 	private draft: string | undefined;
+	/** How far I have read, by channel (#name) and direct message (@id); under "", how far the chat was when I first looked. */
+	private marks: Record<string, number>;
+	/** The place I am at, and how far I had read there when I came: what was said after that is new on this visit. */
+	private visiting = "";
+	private since = Number.POSITIVE_INFINITY;
+	/** Where what is in the box was typed. */
+	private writing: string | undefined;
+	private closed = false;
 
 	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId) {
 		this.markdown = markdown;
@@ -167,12 +223,17 @@ export class ChatScreen implements Component, Focusable {
 		this.title = title;
 		this.close = close;
 		this.chat = actions.read();
-		this.refresh();
+		// The first time, everything said so far counts as read: only what comes after is new.
+		const kept = actions.marks();
+		this.marks = kept ?? { "": this.chat.seq };
+		if (!kept) actions.mark(this.marks);
+		this.refresh(false);
 		// Open among the channels, on the one where something waits for me if there is one. Nothing is gone into for me.
 		const now = Date.now();
 		const waiting = this.chat.threads.find((thread) => thread.task && this.chat.state(thread, now) === "blocked");
 		const place = waiting ? this.places.findIndex((row) => "channel" in row && row.channel === waiting.channel) : -1;
 		if (place !== -1) this.at = place;
+		this.read();
 	}
 
 	get focused(): boolean {
@@ -201,7 +262,7 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	/** Take the chat as it is now, keeping what is open. */
-	refresh(): void {
+	refresh(read = true): void {
 		const was = this.place;
 		const picked = this.stream()[this.message]?.id;
 		this.chat = this.actions.read();
@@ -225,7 +286,8 @@ export class ChatScreen implements Component, Focusable {
 		// The picked message stays picked while others arrive; with none picked, none is, and the newest shows.
 		this.message = picked === undefined ? -1 : this.stream().findIndex((thread) => thread.id === picked);
 		this.reply = Math.min(this.reply, this.open()?.replies.length ?? -1);
-		this.read();
+		if (read) this.read();
+		this.sync();
 		this.tui.requestRender();
 	}
 
@@ -233,11 +295,96 @@ export class ChatScreen implements Component, Focusable {
 		this.input.invalidate();
 	}
 
-	/** The direct message that is open has been read by me: say so, once. */
+	/** Everything said in a channel or a direct message, replies too. */
+	private saidIn(place: Place): Said[] {
+		const threads = "dm" in place ? [place.dm] : "channel" in place ? this.chat.threads.filter((thread) => !thread.dm && thread.channel === place.channel) : [];
+		return threads.flatMap((thread) => [thread, ...thread.replies]);
+	}
+
+	/** What a place's reading and its unsent message are kept under. */
+	private keyOf(place: Place): string | undefined {
+		return "channel" in place ? `#${place.channel}` : "dm" in place ? `@${place.dm.id}` : undefined;
+	}
+
+	/** Whether something was said by someone else after `mark`. */
+	private isNew(said: Said, mark: number): boolean {
+		return said.seq > mark && nameOf(said.by) !== "you";
+	}
+
+	/** How many things others said in a place that I have not read. */
+	private unread(place: Place): number {
+		const key = this.keyOf(place);
+		const mark = key ? (this.marks[key] ?? this.marks[""] ?? 0) : Number.POSITIVE_INFINITY;
+		return this.saidIn(place).filter((said) => this.isNew(said, mark)).length;
+	}
+
+	/**
+	 * The place that is open is read by me, as far as it goes. Coming to it, where I had read to is kept
+	 * for the visit: that is where "new" is drawn. A direct message is also told that I read it, once.
+	 */
 	private read(): void {
 		const place = this.place;
+		const key = this.keyOf(place);
+		if ((key ?? "") !== this.visiting) {
+			this.visiting = key ?? "";
+			this.since = key && this.unread(place) ? (this.marks[key] ?? this.marks[""] ?? 0) : Number.POSITIVE_INFINITY;
+		}
+		if (!key) return;
+		const newest = Math.max(0, ...this.saidIn(place).map((said) => said.seq));
+		if (newest > (this.marks[key] ?? this.marks[""] ?? 0)) {
+			this.marks[key] = newest;
+			this.actions.mark(this.marks);
+		}
 		const seqs = "dm" in place ? unseen(this.chat, "you", place.dm) : [];
 		if (seqs.length) this.actions.seen(seqs);
+	}
+
+	/** Where what I type goes: a channel, a direct message, a thread; nowhere among the channels. */
+	private target(): string | undefined {
+		if (this.asking || this.side === "channels") return undefined;
+		const place = this.place;
+		if ("draft" in place) return `to ${place.draft}`;
+		if (this.side === "thread" && "channel" in place) return this.open() ? `thread ${this.open()!.id}` : undefined;
+		return this.keyOf(place);
+	}
+
+	/** What is typed belongs to where it was typed: leaving, it is put away; coming back, it is in the box again. */
+	private sync(closing = false): void {
+		if (this.closed) return;
+		const now = closing ? undefined : this.target();
+		if (now === this.writing) return;
+		if (this.writing) {
+			const left = this.input.getValue();
+			if (left.trim()) DRAFTS.set(this.writing, left);
+			else DRAFTS.delete(this.writing);
+		}
+		this.writing = now;
+		this.input.setValue("");
+		const kept = now ? DRAFTS.get(now) : undefined;
+		if (!now || !kept) return;
+		DRAFTS.delete(now);
+		// Put in as a paste, which leaves the cursor at its end.
+		this.input.handleInput(`\x1b[200~${kept}\x1b[201~`);
+	}
+
+	/** A line across a column with a word in it: in the middle for a day, at the end for "new". */
+	private rule(label: string, width: number, fresh: boolean): string {
+		const { theme } = this;
+		const line = Math.max(0, width - label.length - 3);
+		if (fresh) return theme.fg("accent", `${"─".repeat(line)} ${label}`);
+		const before = Math.floor(line / 2);
+		return `${theme.fg("borderMuted", "─".repeat(before))} ${theme.fg("dim", label)} ${theme.fg("borderMuted", "─".repeat(line - before))}`;
+	}
+
+	/** What stands before each thing said in a list: the day where a new one starts, and "new" before the first I had not read. */
+	private before(said: Said[], width: number, now: number): string[][] {
+		const fresh = said.findIndex((one) => this.isNew(one, this.since));
+		return said.map((one, i) => {
+			const lines: string[] = [];
+			if (one.at && (i === 0 || midnight(one.at) !== midnight(said[i - 1]!.at))) lines.push(this.rule(day(one.at, now), width, false));
+			if (i === fresh) lines.push(this.rule("new", width, true));
+			return lines;
+		});
 	}
 
 	// ── drawing ─────────────────────────────────────────────────────────────
@@ -320,16 +467,21 @@ export class ChatScreen implements Component, Focusable {
 	private block(thread: Thread, width: number, now: number): string[] {
 		const lines = thread.task ? this.card(thread, width, now) : this.said(thread, width, thread.report);
 		const replies = thread.replies.length;
-		return replies ? [...lines, `    ${this.theme.fg("mdLink", `↳ ${replies} ${replies === 1 ? "reply" : "replies"}`)}`] : lines;
+		const fresh = thread.replies.filter((reply) => this.isNew(reply, this.since)).length;
+		return replies ? [...lines, `    ${this.theme.fg("mdLink", `↳ ${replies} ${replies === 1 ? "reply" : "replies"}`)}${fresh ? `  ${this.theme.fg("accent", `● ${fresh} new`)}` : ""}`] : lines;
 	}
 
 	/** Blocks one under the other, as many lines as there is room for: their end, or with one picked, that one lit and in view. */
-	private blocks(blocks: string[][], picked: number | undefined, width: number, room: number): string[] {
+	private blocks(blocks: string[][], before: string[][], picked: number | undefined, width: number, room: number): string[] {
 		const lines: string[] = [];
 		const owners: number[] = [];
 		let from = 0;
 		let to = 0;
 		blocks.forEach((block, i) => {
+			for (const line of before[i] ?? []) {
+				lines.push(line, "");
+				owners.push(-1, -1);
+			}
 			const on = i === picked;
 			if (on) from = lines.length;
 			// The picked block is lit, but not the rows its picture covers: a picture stands on the plain ground.
@@ -370,13 +522,13 @@ export class ChatScreen implements Component, Focusable {
 		const stream = this.stream();
 		this.owners = [];
 		if (!stream.length) return [this.theme.fg("dim", "    Nothing here yet.")];
-		return this.blocks(stream.map((thread) => [...this.block(thread, width, now), ...this.typing(this.chat.typingAt({ on: thread.id }, now))]), this.side === "channels" || this.message < 0 ? undefined : this.message, width, room);
+		return this.blocks(stream.map((thread) => [...this.block(thread, width, now), ...this.typing(this.chat.typingAt({ on: thread.id }, now))]), this.before(stream, width, now), this.side === "channels" || this.message < 0 ? undefined : this.message, width, room);
 	}
 
 	/** A thread in full: the message or the task, then every reply, each one to be picked like a message of a channel. */
 	private threadLines(thread: Thread, width: number, room: number, now: number): string[] {
 		const root = thread.task ? [...this.card(thread, width, now), ...this.body(thread.text, width)] : this.said(thread, width, thread.report);
-		return this.blocks([root, ...thread.replies.map((reply) => this.said(reply, width))], this.side === "thread" && this.reply >= 0 ? this.reply : undefined, width, room);
+		return this.blocks([root, ...thread.replies.map((reply) => this.said(reply, width))], this.before([thread, ...thread.replies], width, now), this.side === "thread" && this.reply >= 0 ? this.reply : undefined, width, room);
 	}
 
 	/** The box I write in: its label on the top edge, lit while it is where my typing goes. */
@@ -384,8 +536,27 @@ export class ChatScreen implements Component, Focusable {
 		const { theme } = this;
 		const edge = (text: string) => theme.fg(active ? "accent" : "borderMuted", text);
 		const top = truncateToWidth(`─ ${label} `, Math.max(0, width - 2), "");
-		const inside = active ? (this.input.render(Math.max(1, width - 4))[0] ?? "") : "";
-		return [edge(`╭${top}${"─".repeat(Math.max(0, width - 2 - visibleWidth(top)))}╮`), `${edge("│")} ${truncateToWidth(inside, Math.max(0, width - 4), "", true)} ${edge("│")}`, edge(`╰${"─".repeat(Math.max(0, width - 2))}╯`)];
+		const inner = Math.max(1, width - 4);
+		const rows = active ? this.typed(inner) : [""];
+		return [edge(`╭${top}${"─".repeat(Math.max(0, width - 2 - visibleWidth(top)))}╮`), ...rows.map((row) => `${edge("│")} ${row}${" ".repeat(Math.max(0, inner - visibleWidth(row)))} ${edge("│")}`), edge(`╰${"─".repeat(Math.max(0, width - 2))}╯`)];
+	}
+
+	/** What is typed, on as many rows as it takes up to a handful, with the cursor in it and its row always among them. */
+	private typed(width: number): string[] {
+		const value = this.input.getValue();
+		const cursor = Math.min(value.length, (this.input as unknown as { cursor?: number }).cursor ?? value.length);
+		// One column is kept free, for the cursor after the last letter of a full row.
+		const rows = wrap(value, Math.max(1, width - 1));
+		let on = rows.findIndex(([from, to]) => cursor >= from && cursor < to);
+		if (on === -1) on = rows.length - 1;
+		// The last rows show, or the cursor's row and those after it when it is further up.
+		const first = Math.max(0, Math.min(on, rows.length - BOX_ROWS));
+		return rows.slice(first, first + BOX_ROWS).map(([from, to], i) => {
+			if (first + i !== on) return value.slice(from, to).replace(BREAK, "");
+			const rest = value.slice(cursor, to).replace(BREAK, "");
+			const at = [...rest][0];
+			return `${value.slice(from, cursor)}${this.input.focused ? CURSOR_MARKER : ""}${renderFakeCursor(at ?? " ")}${rest.slice(at?.length ?? 0)}`;
+		});
 	}
 
 	/** A column: its heading, its lines, then what stands at its foot. */
@@ -442,15 +613,16 @@ export class ChatScreen implements Component, Focusable {
 			const on = i === this.at;
 			let line: string;
 			if ("head" in row) line = theme.fg("dim", row.head) + (row.makes ? theme.fg("accent", "  +") : "");
-			else if ("draft" in row) line = `  ${row.draft}`;
+			else if ("draft" in row) line = `  ${row.draft}${DRAFTS.has(`to ${row.draft}`) ? theme.fg("dim", "  ✎") : ""}`;
 			else if ("fold" in row) line = theme.fg("dim", `${this.others ? "▾" : "▸"} Between agents  ${row.fold}`);
 			else if ("dm" in row) {
 				const unread = unseen(this.chat, "you", row.dm).length;
-				line = `  ${membersOf(row.dm).filter((name) => name !== "you").join(", ")}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}`;
+				line = `  ${membersOf(row.dm).filter((name) => name !== "you").join(", ")}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}${DRAFTS.has(`@${row.dm.id}`) ? theme.fg("dim", "  ✎") : ""}`;
 			}
 			else {
 				const waiting = this.chat.threads.filter((one) => one.task && one.channel === row.channel && this.chat.state(one, now) === "blocked").length;
-				line = `  ${theme.fg("dim", "#")} ${row.channel}${waiting ? `  ${theme.fg("warning", `⚑ ${waiting}`)}` : ""}`;
+				const unread = this.unread(row);
+				line = `  ${theme.fg("dim", "#")} ${row.channel}${waiting ? `  ${theme.fg("warning", `⚑ ${waiting}`)}` : ""}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}${DRAFTS.has(`#${row.channel}`) ? theme.fg("dim", "  ✎") : ""}`;
 			}
 			return on ? theme.bg("selectedBg", truncateToWidth(theme.bold(line), left, "…", true)) : line;
 		});
@@ -493,7 +665,8 @@ export class ChatScreen implements Component, Focusable {
 		}
 		const mid = beside ? Math.floor((rest - 3) * 0.56) : rest;
 		const middleFoot = [...this.typing(this.chat.typingAt({ channel }, now)), ...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside && this.side !== "channels")];
-		const middle = this.column(theme.bold(`# ${channel}`), this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now), middleFoot, mid, height);
+		const inIt = this.chat.members(channel).filter((name) => name !== "you").map((name) => theme.fg(this.colorOf(name), name)).join("  ");
+		const middle = this.column(`${theme.bold(`# ${channel}`)}${inIt ? `   ${inIt}` : ""}`, this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now), middleFoot, mid, height);
 		const messages = this.owners;
 		this.regions.push({ from: left + 3, to: left + 3 + mid, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.moveMessage(by) });
 		if (!beside || !thread) return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
@@ -536,6 +709,7 @@ export class ChatScreen implements Component, Focusable {
 	private ask(what: "channel" | "dm"): void {
 		this.asking = what;
 		this.side = "channels";
+		this.sync();
 		this.input.setValue("");
 	}
 
@@ -618,6 +792,7 @@ export class ChatScreen implements Component, Focusable {
 		if (event.type === "wheel") region.move(Math.sign(event.wheelDelta ?? 0));
 		else if (event.type === "click" && event.button === "left") region.pick(event.y - 2, (event.clickCount ?? 1) > 1);
 		else return undefined;
+		this.sync();
 		this.tui.requestRender();
 		return { handled: true };
 	}
@@ -649,7 +824,7 @@ export class ChatScreen implements Component, Focusable {
 
 	/** Say what is typed: in a thread it is a reply; anywhere else, a new message in the open channel. */
 	private send(): void {
-		const typed = this.input.getValue().trim();
+		const typed = this.input.getValue().replaceAll(BREAK, "\n").trim();
 		const place = this.place;
 		if (!typed || "fold" in place) return;
 		const thread = this.open();
@@ -666,6 +841,19 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	handleInput(data: string): void {
+		this.key(data);
+		this.sync();
+		this.tui.requestRender();
+	}
+
+	/** Close the screen, with what is typed put away for the next time. */
+	private shut(): void {
+		this.sync(true);
+		this.closed = true;
+		this.close();
+	}
+
+	private key(data: string): void {
 		const cancel = this.keys.matches(data, "tui.select.cancel");
 		const confirm = this.keys.matches(data, "tui.select.confirm");
 		this.note = "";
@@ -703,7 +891,10 @@ export class ChatScreen implements Component, Focusable {
 			this.tui.requestRender();
 			return;
 		}
-		if ((cancel && this.side === "channels") || (this.toggle && matchesKey(data, this.toggle))) return this.close();
+		if ((cancel && this.side === "channels") || (this.toggle && matchesKey(data, this.toggle))) return this.shut();
+		// A new line in what is being written; pasted text keeps its lines the same way.
+		if (this.side !== "channels" && (matchesKey(data, "shift+enter") || matchesKey(data, "alt+enter"))) return this.input.handleInput(BREAK);
+		if (this.side !== "channels" && data.includes("\x1b[200~")) return this.input.handleInput(data.replace(/\r\n|\r|\n/g, BREAK));
 		const thread = this.open();
 		const state = thread?.task ? this.chat.state(thread, Date.now()) : undefined;
 		const up = this.keys.matches(data, "tui.select.up");

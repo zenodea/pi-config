@@ -343,6 +343,14 @@ export default function (pi: ExtensionAPI) {
 									return undefined;
 								}
 							},
+							marks: () => {
+								try {
+									return JSON.parse(readFileSync(`${file(ctx)}.read`, "utf8")) as Record<string, number>;
+								} catch {
+									return undefined;
+								}
+							},
+							mark: (marks) => writeFileSync(`${file(ctx)}.read`, JSON.stringify(marks)),
 							seen: (seqs) => {
 								acknowledge(file(ctx), YOU, seqs);
 								poll();
