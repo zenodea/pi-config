@@ -104,7 +104,7 @@ export default function (pi: ExtensionAPI) {
 	function showPanel(ctx: ExtensionContext) {
 		if (!ctx.hasUI) return;
 		if (!tasks.some((t) => t.status !== "completed")) return ctx.ui.setWidget(PANEL, undefined);
-		const snapshot = tasks.map((t) => ({ ...t }));
+		const snapshot = tasks;
 		ctx.ui.setWidget(PANEL, (_tui, theme) => ({
 			render: (width: number) => panelLines(snapshot, theme, width, open),
 			invalidate() {},
@@ -152,7 +152,7 @@ export default function (pi: ExtensionAPI) {
 				showPanel(ctx);
 				return {
 					content: [{ type: "text" as const, text: error ? `Error: ${error}` : text }],
-					details: { action: params.action, tasks: tasks.map((t) => ({ ...t })), nextId, error } as TodoDetails,
+					details: { action: params.action, tasks, nextId, error } as TodoDetails,
 				};
 			};
 			const find = () => (params.id === undefined ? undefined : tasks.find((t) => t.id === params.id));
@@ -168,9 +168,11 @@ export default function (pi: ExtensionAPI) {
 				case "update": {
 					const task = find();
 					if (!task) return result("", `task #${params.id} not found`);
-					if (params.status) task.status = params.status;
-					if (params.subject) task.subject = params.subject;
-					if (params.activeForm !== undefined) task.activeForm = params.activeForm;
+					const updated = { ...task };
+					if (params.status) updated.status = params.status;
+					if (params.subject) updated.subject = params.subject;
+					if (params.activeForm !== undefined) updated.activeForm = params.activeForm;
+					tasks = tasks.map((t) => t === task ? updated : t);
 					return result(`Updated #${task.id}\n${summary(tasks)}`);
 				}
 				case "delete": {
