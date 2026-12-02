@@ -24,7 +24,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { actConfirmed, announce, type ChatCall, wait } from "./chat-act.ts";
-import { type Asker, askerOf, change, Chat, isFor, nameOf, offerNext, ranForParent, readChat, readEvents, report, type Who } from "./chat.ts";
+import { type Asker, askerOf, change, Chat, isFor, nameOf, offerNext, ranForParent, readChat, readEvents, report, sizeOf, type Who } from "./chat.ts";
 
 const HELP = `pi-chat: the project's chat, shared with the other agents working here.
 
@@ -125,10 +125,12 @@ function call(command: string, words: string[], flags: Record<string, string>): 
 
 /** What I was told since the last time I asked, oldest first. Each event is given out once, and the sender gets its receipt. */
 function inbox(file: string, me: Who, state: string): string[] {
-	// Under the chat's lock, so two hooks running at once do not tell me the same thing twice.
+	const cursor = join(state, "cursor");
+	const readCursor = () => (existsSync(cursor) ? Number(readFileSync(cursor, "utf8")) || 0 : Number(process.env.PI_CHAT_FROM) || 0);
+	if (readCursor() === sizeOf(file)) return [];
+	// Another hook may deliver between the check and the lock. Read the cursor again before replaying.
 	return change(file, (_chat, add, now) => {
-		const cursor = join(state, "cursor");
-		const from = existsSync(cursor) ? Number(readFileSync(cursor, "utf8")) || 0 : Number(process.env.PI_CHAT_FROM) || 0;
+		const from = readCursor();
 		const chat = new Chat();
 		for (const past of readEvents(file, 0, from).events) chat.apply(past);
 		const read = readEvents(file, from);
@@ -146,7 +148,6 @@ function inbox(file: string, me: Who, state: string): string[] {
 			appendFileSync(join(state, "askers"), `${JSON.stringify(askerOf(event, chat.seq))}\n`);
 			if (event.type === "message" || event.type === "reply" || event.type === "task") add({ type: "got", by: me.id, at: now, seq: chat.seq });
 		}
-		mkdirSync(state, { recursive: true });
 		// What was just added lies after this place, and is passed over as my own next time.
 		writeFileSync(cursor, String(read.offset));
 		return told;
