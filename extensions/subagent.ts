@@ -55,7 +55,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseFrontmatter
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
-import { type Agent, change, type Chat, chatFile, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
+import { type Agent, type Asker, change, type Chat, chatFile, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
 /** How often a pi I started myself keeps house. */
@@ -208,7 +208,7 @@ You are the subagent "${name}", started by the agent "${parent}". You run in you
 Your report:
 - Starts with "Outcome: succeeded" or "Outcome: failed". Never leave a failure only in the prose.
 - Then says what changed (the files), how you checked it (the command you ran and what it showed), and what is left.
-- Is your final answer, once, when the task is done or cannot go on. To ask ${parent} or another agent something and keep working, use the chat tool instead of ending your run. What you find on the way about a task goes in that task's thread, not in a direct message.
+- Is your final answer, once, when the task is done or cannot go on. It reaches ${parent} by itself: do not also send it, or an acknowledgement, through the chat. To ask ${parent} or another agent something and keep working, use the chat tool instead of ending your run. What you find on the way about a task goes in that task's thread, not in a direct message.
 
 Stay within the files your task owns. If the task is wrong, unclear, or clashes with other work, say so in your report instead of guessing. Run the task's acceptance check yourself before you report success.
 </subagent_role>
@@ -275,7 +275,7 @@ Use it to ask ${parent} or another agent something and keep working. A message f
 Your report:
 - Starts with "Outcome: succeeded" or "Outcome: failed". Never leave a failure only in the prose.
 - Then says what changed (the files), how you checked it (the command you ran and what it showed), and what is left.
-- Is your final answer, once, when the task is done or cannot go on.
+- Is your final answer, once, when the task is done or cannot go on. It reaches ${parent} by itself: do not also send it, or an acknowledgement, through the chat.
 
 Stay within the files your task owns. If the task is wrong, unclear, or clashes with other work, say so in your report instead of guessing. Run the task's acceptance check yourself before you report success.
 </subagent_role>
@@ -301,8 +301,8 @@ function asChild(pi: ExtensionAPI, name: string): void {
 	let limit: string | undefined;
 	let turns = 0;
 	// Who wrote to me in the chat during this run.
-	const askers = new Set<string>();
-	pi.events.on(TOLD, (from) => askers.add(String(from)));
+	const askers: Asker[] = [];
+	pi.events.on(TOLD, (asker) => askers.push(asker as Asker));
 
 	pi.on("message_end", (event) => {
 		const message = event.message as { role?: string; content?: unknown; stopReason?: string; errorMessage?: string };
@@ -323,11 +323,12 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		const me = whoAmI(ctx);
 		const failed = limit ?? failure;
 		// A run that was stopped (by its parent, or by me pressing Escape in its tab) has nothing to report. Neither
-		// has one that only answered someone else in the chat: the answer is there, and the parent did not ask.
-		const quiet = (event.aborted && !limit) || (!failed && !ranForParent(readChat(file), parent, [...askers]));
+		// has one that only answered in the chat what was written to it there: the answer is there already.
+		// And one that ended with nothing said has nothing to say to its parent either.
+		const quiet = (event.aborted && !limit) || (!failed && (!lastText || !ranForParent(readChat(file), name, parent, askers)));
 		if (quiet) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name }));
-		else report(file, me, parent, failed ? `Failed: ${failed}` : lastText || "(the subagent ended without a reply)");
-		askers.clear();
+		else report(file, me, parent, failed ? `Failed: ${failed}` : lastText);
+		askers.length = 0;
 		// Free again: if a task was for me and nobody took it, I am told of it now.
 		if (!event.aborted && !failed && offerNext(file, me)) pi.events.emit(POLL, undefined);
 		lastText = "";
@@ -429,7 +430,7 @@ export default function (pi: ExtensionAPI) {
 			const team = chat.isLead(me.name) ? undefined : (chat.teamOf(me.name) ?? `${me.name}-team`);
 			if (team && !chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
 			if (team) add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
-			add({ type: "agent", by: me.id, at: now, name, parent: me.name, block, harness: options.harness, purpose: firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
+			add({ type: "agent", by: me.id, at: now, name, parent: me.name, color: chat.freeColor(name), block, harness: options.harness, purpose: firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
 			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [name] });
 		});
 	};

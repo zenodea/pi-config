@@ -24,7 +24,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { actConfirmed, announce, type ChatCall, wait } from "./chat-act.ts";
-import { change, Chat, isFor, nameOf, offerNext, ranForParent, readChat, readEvents, report, type Who } from "./chat.ts";
+import { type Asker, askerOf, change, Chat, isFor, nameOf, offerNext, ranForParent, readChat, readEvents, report, type Who } from "./chat.ts";
 
 const HELP = `pi-chat: the project's chat, shared with the other agents working here.
 
@@ -55,6 +55,7 @@ Where to say something:
   to one agent, and about no task                        pi-chat dm NAME TEXT
   to the user, for what they must see themselves, soon  pi-chat dm you TEXT (it interrupts a person)
   your result                                            pi-chat complete ID TEXT; it is kept on the task
+  only that you got a message                            nothing: an acknowledgement starts a run in whoever it tells
 
 A message without a tag tells nobody: it is only found by reading the chat.
 Saying something that tells someone answers with who has it and who has not confirmed yet.`;
@@ -142,7 +143,7 @@ function inbox(file: string, me: Who, state: string): string[] {
 			if (!text) continue;
 			told.push(text);
 			// Who wrote to me during this run: the stop hook reads it to know whether the run was my parent's business.
-			appendFileSync(join(state, "askers"), `${nameOf(typeof event.by === "string" ? event.by : "")}\n`);
+			appendFileSync(join(state, "askers"), `${JSON.stringify(askerOf(event, chat.seq))}\n`);
 			if (event.type === "message" || event.type === "reply" || event.type === "task") add({ type: "got", by: me.id, at: now, seq: chat.seq });
 		}
 		mkdirSync(state, { recursive: true });
@@ -195,10 +196,11 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		}
 		const answer = typeof input.last_assistant_message === "string" ? input.last_assistant_message.trim() : "";
 		const asked = join(state, "askers");
-		const askers = existsSync(asked) ? readFileSync(asked, "utf8").split("\n").filter(Boolean) : [];
+		const askers = existsSync(asked) ? readFileSync(asked, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Asker) : [];
 		rmSync(asked, { force: true });
-		// A run that only answered someone else in the chat has nothing for the parent, who did not ask.
-		if (ranForParent(readChat(file), need("PI_CHAT_PARENT"), askers)) report(file, me, need("PI_CHAT_PARENT"), answer || "(the subagent ended without a reply)");
+		// A run that only answered in the chat what was written to it there has nothing more for the parent.
+		// Nor has a run that ended with nothing said.
+		if (answer && ranForParent(readChat(file), me.name, need("PI_CHAT_PARENT"), askers)) report(file, me, need("PI_CHAT_PARENT"), answer);
 		else change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name }));
 		// Free again: if a task was for me and nobody took it, I go on with it.
 		const next = offerNext(file, me) ? inbox(file, me, state) : [];

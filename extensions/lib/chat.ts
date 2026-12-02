@@ -50,7 +50,8 @@
 //   lead     name, block, pid: a pi that I started myself took this name (main, main-2)
 //   rename   from, to: that pi now goes by the name of its session; the old name still reaches it
 //   left     name: that pi quit, so its name is free
-//   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files
+//   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files,
+//            color (which of the agents' colours its name takes)
 //   idle     name: the agent's run ended with nothing to report
 //   gone     name: its tab is closed. With `lost`, it was at work when the keeper found the tab gone,
 //            and who started it is told
@@ -198,7 +199,11 @@ export interface Agent {
 	told: number;
 	reported: number;
 	gone: boolean;
+	/** Which of the agents' colours its name takes. */
+	color: number;
 }
+/** How many colours there are for agents' names. */
+export const AGENT_COLORS = 12;
 /** The names of a direct message's members: who wrote it and who it is to. */
 export const membersOf = (thread: Thread) => [...new Set([nameOf(thread.by), ...thread.to.map(nameOf)])];
 export const isMember = (who: Who, thread: Thread) => membersOf(thread).includes(who.name);
@@ -291,6 +296,18 @@ export class Chat {
 	/** Whether an agent has something unfinished: a run it has not reported from, or a task it holds. */
 	busy(agent: Agent, now: number): boolean {
 		return isWorking(agent) || this.threads.some((thread) => thread.base === "claimed" && thread.until > now && nameOf(thread.holder ?? "") === agent.name);
+	}
+
+	/**
+	 * The colour for an agent that starts now: the one it had, if it ran before; otherwise the one the
+	 * fewest running agents have, so that no two share one while a colour is free.
+	 */
+	freeColor(name: string): number {
+		const had = this.agents.get(name)?.color;
+		if (had !== undefined) return had;
+		const used = Array.from({ length: AGENT_COLORS }, () => 0);
+		for (const agent of this.agents.values()) if (!agent.gone) used[agent.color % AGENT_COLORS]!++;
+		return used.indexOf(Math.min(...used));
 	}
 
 	/** Whether a name is that of a pi I started myself. */
@@ -467,6 +484,8 @@ export class Chat {
 				told: this.seq,
 				reported: 0,
 				gone: false,
+				// One that was started before colours were handed out takes them in turn.
+				color: numberOf(event, "color") ?? this.agents.get(name)?.color ?? this.agents.size % AGENT_COLORS,
 			});
 			return;
 		}
@@ -802,8 +821,26 @@ export const POLL = "chat:poll";
 /** The event, on pi's bus, that says this session was just told something from the chat, with who wrote it. */
 export const TOLD = "chat:told";
 
+/** What reached an agent from the chat during a run: who wrote it, where in the chat it is, and whether it was work (a new message of its own, not a reply in a thread or a direct message). */
+export interface Asker {
+	from: string;
+	seq: number;
+	work: boolean;
+}
+/** What an event told to an agent was, for the above. A task is not work to report on: its result is kept on the task. */
+export const askerOf = (event: ChatEvent, seq: number): Asker => ({ from: nameOf(textOf(event, "by") ?? ""), seq, work: event.type === "message" && event.dm !== true });
+
 /**
- * Whether a subagent's run was its parent's business, given who wrote to it during the run. It was,
- * unless only others wrote to it: then it answered them where they wrote, and has nothing for its parent.
+ * Whether a subagent's run was its parent's business, given what reached it from the chat during the
+ * run. It was when nothing did (it was started, or typed to in its tab), or when its parent gave it
+ * work. When its parent only talked with it, what it answered in the chat is the answer, and its final
+ * answer goes to its parent only if it answered nothing there. When only others wrote to it, it was not.
  */
-export const ranForParent = (chat: Chat, parent: string, askers: string[]) => !askers.length || askers.some((from) => chat.nameNow(from) === chat.nameNow(parent));
+export function ranForParent(chat: Chat, me: string, parent: string, askers: Asker[]): boolean {
+	const isParent = (name: string) => chat.nameNow(nameOf(name)) === chat.nameNow(parent);
+	const asked = askers.filter((asker) => isParent(asker.from));
+	if (!askers.length || asked.some((asker) => asker.work)) return true;
+	if (!asked.length) return false;
+	const answered = (said: { by: string; seq: number; to: string[] }) => said.seq > asked[0]!.seq && nameOf(said.by) === me && said.to.some(isParent);
+	return !chat.threads.some((thread) => answered(thread) || thread.replies.some(answered));
+}

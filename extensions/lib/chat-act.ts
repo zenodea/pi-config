@@ -252,6 +252,8 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 			const tell = chat.offerTo(to);
 			record("task", { id, title: item.title, ...inside(where), ...(item.text ? { text: item.text } : {}), ...(item.needs.length ? { needs: item.needs } : {}), ...(to.length ? { to } : {}), ...(tell.length < to.length ? { tell } : {}) });
 			if (tell.length < to.length) offers.push(`#${id}: ${tell.length ? `told to ${tell.join(", ")}` : "all it is for are at work"}; the others take it when they finish.`);
+			// Who made the task knows it reached its agent, and does not send it again as a message.
+			else if (to.length) offers.push(`#${id}: ${to.join(", ")} ${to.length > 1 ? "were" : "was"} told of it and claims it: no message is needed as well.`);
 			return id;
 		};
 		const text = params.text?.trim() ?? "";
@@ -276,6 +278,11 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 					}
 					const where = channel();
 					const who = tell(chat, me, where, tagsIn(text));
+					// What the person says without a tag is still for someone: the agent whose team the channel is, or else the agent whose pi it was typed in.
+					if (person && !tagsIn(text).length) {
+						const lead = chat.nameNow(chat.channels.get(where)?.team ?? names(params.to)[0] ?? "");
+						if (chat.isLead(lead) || chat.agents.get(lead)?.gone === false) who.to = [lead];
+					}
 					const id = chat.nextId();
 					record("message", { id, text, ...inside(where), ...(who.to.length ? { to: who.to } : {}), ...(params.figure ? { figure: params.figure } : {}) });
 					sent.push({ seq: chat.seq, to: who.to });
@@ -374,7 +381,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 						keys.set(item.key, id);
 						return `#${id} ${item.key} (${chat.state(chat.find(id)!, now)}) ${item.title}`;
 					});
-					return `Added ${items.length} tasks${where === MAIN ? "" : ` in #${where}`}:\n${lines.join("\n")}`;
+					return `Added ${items.length} tasks${where === MAIN ? "" : ` in #${where}`}:\n${lines.join("\n")}${offers.length ? `\n${offers.join("\n")}` : ""}`;
 				}
 				case "claim": {
 					// The next task for me, in a channel I am in: one meant for me first, then one for anyone.

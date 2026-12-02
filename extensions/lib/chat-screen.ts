@@ -94,18 +94,26 @@ const MARK: Record<State, [mark: string, color: string]> = {
 	failed: ["✗", "error"],
 	canceled: ["–", "muted"],
 };
-/** The colours agents' names take, in the order the agents were started. */
-const NAME_COLORS = ["mdLink", "success", "syntaxType", "error", "syntaxNumber"];
+/**
+ * The colours agents' names take: twelve that are far apart, in an order that keeps neighbours apart
+ * too. They are the terminal's own numbered colours, not the theme's, which has too few that differ.
+ */
+const NAME_COLORS = [39, 208, 41, 170, 220, 203, 44, 141, 149, 175, 67, 180].map((color) => `\x1b[38;5;${color}m`);
 /** From this width on, a thread opens beside its channel and not in its place. */
 const THREE_COLUMNS = 110;
 
-/** A name's colour: mine, that of a pi I started, and one per subagent in the order they were started. */
+/**
+ * A name's colour: mine and that of a pi I started are the theme's; a subagent has the one it was given
+ * when it started. It is a colour of the theme by name, or the code that turns one of the agents' colours on.
+ */
 export function nameColor(chat: Chat, name: string): string {
 	if (name === "you") return "syntaxKeyword";
 	if (chat.isLead(name)) return "accent";
-	const index = [...chat.agents.keys()].indexOf(name);
-	return NAME_COLORS[(index === -1 ? name.length : index) % NAME_COLORS.length]!;
+	return NAME_COLORS[(chat.agents.get(name)?.color ?? name.length) % NAME_COLORS.length]!;
 }
+
+/** Text in a name's colour. */
+export const inked = (theme: Paint, color: string, text: string) => (color.startsWith("\x1b") ? `${color}${text}\x1b[39m` : theme.fg(color, text));
 
 /** The mark of the program an agent runs in: pi, Claude Code, Codex, Antigravity. It stands before the agent's name among the direct messages. */
 const HARNESS: Record<string, string> = { pi: "π", claude: "✻", codex: "⬡", agy: "Λ" };
@@ -441,12 +449,12 @@ export class ChatScreen implements Component, Focusable {
 	/** An agent's name with the mark of the program it runs in before it, in the agent's colour. A pi I started myself is a pi. */
 	private named(name: string): string {
 		const mark = HARNESS[this.chat.agents.get(name)?.harness ?? (this.chat.isLead(name) ? "pi" : "")];
-		return mark ? `${this.theme.fg(this.colorOf(name), mark)} ${name}` : name;
+		return mark ? `${inked(this.theme, this.colorOf(name), mark)} ${name}` : name;
 	}
 
 	/** A square in a colour with a letter or a mark in it, in front of who said something. */
 	private badge(color: string, letter: string): string {
-		return this.theme.inverse(this.theme.fg(color, this.theme.bold(` ${letter} `)));
+		return this.theme.inverse(inked(this.theme, color, this.theme.bold(` ${letter} `)));
 	}
 
 	/** What was said, as Markdown, under a name: four columns in, tags in the colour of links. */
@@ -544,7 +552,7 @@ export class ChatScreen implements Component, Focusable {
 	private who(by: string, at: number): string {
 		const name = nameOf(by);
 		const color = this.colorOf(name);
-		return `${this.badge(color, name.charAt(0).toUpperCase())} ${this.theme.bold(this.theme.fg(color, name))}  ${this.theme.fg("dim", clock(at))}`;
+		return `${this.badge(color, name.charAt(0).toUpperCase())} ${this.theme.bold(inked(this.theme, color, name))}  ${this.theme.fg("dim", clock(at))}`;
 	}
 
 	/** A task, as what its author said: under their name, the task with its mark in a square, then where it stands and through whom. */
@@ -621,7 +629,7 @@ export class ChatScreen implements Component, Focusable {
 	 */
 	private typing(names: string[]): string[] {
 		if (!names.length) return [];
-		const who = names.map((name) => this.theme.fg(this.colorOf(name), name)).join(this.theme.fg("dim", ", "));
+		const who = names.map((name) => inked(this.theme, this.colorOf(name), name)).join(this.theme.fg("dim", ", "));
 		// Three dots that fill up and start over, a step each time the screen is drawn again while someone types.
 		const dots = "•".repeat(1 + (Math.floor(Date.now() / 400) % 3)).padEnd(3);
 		return [`    ${who} ${this.theme.fg("dim", `${names.length > 1 ? "are" : "is"} typing`)} ${this.theme.fg("accent", dots)}`];
@@ -818,7 +826,7 @@ export class ChatScreen implements Component, Focusable {
 		const mid = beside ? Math.floor((rest - 3) * 0.56) : rest;
 		const middleFoot = [...this.typing(this.chat.typingAt({ channel }, now)), ...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside && this.side !== "channels")];
 		const stream = this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now);
-		const inIt = this.chat.members(channel).filter((name) => name !== "you").map((name) => theme.fg(this.colorOf(name), name)).join("  ");
+		const inIt = this.chat.members(channel).filter((name) => name !== "you").map((name) => inked(theme, this.colorOf(name), name)).join("  ");
 		const middle = this.lit(this.column(`${theme.bold(`# ${channel}`)}${inIt ? `   ${inIt}` : ""}`, stream, middleFoot, mid, height), left + 3, mid);
 		const messages = this.owners;
 		this.regions.push({ from: left + 3, to: left + 3 + mid, lines: stream, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.moveMessage(by) });

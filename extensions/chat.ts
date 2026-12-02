@@ -35,8 +35,8 @@ import { Markdown, Text, truncateToWidth, type TuiMouseEvent } from "@earendil-w
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
 import { membersOf, TYPING_MS } from "./lib/chat.ts";
-import { acknowledge, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, TOLD, whoAmI, YOU } from "./lib/chat.ts";
-import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
+import { acknowledge, askerOf, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, TOLD, whoAmI, YOU } from "./lib/chat.ts";
+import { ChatScreen, inked, nameColor } from "./lib/chat-screen.ts";
 import { shortcut } from "./lib/shortcuts.ts";
 
 const MESSAGE = "chat";
@@ -58,6 +58,7 @@ Where to say something:
 - To one agent, and about no task: a direct message (dm).
 - To the user, for what they must see themselves and soon: a direct message to them (dm, to: ["you"]). It interrupts a person, so keep it for what matters.
 - Your result: complete the task with it; it is kept on the task.
+- Nothing, when all you would say is that you got a message: an acknowledgement starts a run in whoever it tells.
 Saying something that tells someone answers with its receipts: who has it, and who has not confirmed yet (an agent at work may take a while; one that is closed never does).
 A task is waiting (on the tasks it needs), ready, claimed, blocked (until a person unblocks it), completed, failed or canceled. A claim lasts 30 minutes and any chat action renews it; complete, fail, release or block a task you claimed. A task addressed \`to\` an agent goes to that agent first. Addressed to several, it is told to one that is free, and the others are told of it when they finish, if nobody took it.
 Actions:
@@ -199,7 +200,7 @@ export default function (pi: ExtensionAPI) {
 				if (!text) continue;
 				const details: Details = { brief: brief(chat, next), from: nameOf(typeof next.by === "string" ? next.by : ""), seq: chat.seq };
 				pi.sendMessage({ customType: MESSAGE, content: text, display: true, details }, { deliverAs: "steer", triggerTurn: true });
-				pi.events.emit(TOLD, details.from);
+				pi.events.emit(TOLD, askerOf(next, chat.seq));
 				if (next.type === "message" || next.type === "reply" || next.type === "task") told.push(chat.seq);
 			}
 			if (ctx.hasUI) showBlocked(ctx);
@@ -271,7 +272,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerMessageRenderer<Details>(MESSAGE, (message, { expanded }, theme: Theme) => {
 		const details = message.details;
 		const key = details?.seq ?? 0;
-		const mark = details?.from ? theme.fg(nameColor(chat, details.from) as Parameters<Theme["fg"]>[0], "◉") : theme.fg("dim", "◉");
+		const mark = details?.from ? inked(theme as unknown as Parameters<typeof inked>[0], nameColor(chat, details.from), "◉") : theme.fg("dim", "◉");
 		const head = `${mark} ${theme.fg("dim", `chat · ${details?.brief ?? "message"}`)}`;
 		// What was said, without the line in brackets that the head stands for, as Markdown.
 		const said = new Markdown((typeof message.content === "string" ? message.content : "").split("\n").slice(1).join("\n").trim(), 2, 0, getMarkdownTheme());
@@ -341,7 +342,8 @@ export default function (pi: ExtensionAPI) {
 						keys,
 						{
 							read: () => chat,
-							say: (text, id, channel) => done(me({ action: "say", text, id, channel })),
+							// What I say without a tag is for the agent whose pi I typed it in, unless the channel is another agent's team.
+							say: (text, id, channel) => done(me({ action: "say", text, id, channel, to: [whoAmI(ctx).name] })),
 							channel: (name, members) => done(me({ action: "channel", channel: name, to: members })),
 							dm: (name, text) => done(me({ action: "dm", to: [name], text })),
 							copy: (text) => void copyToClipboard(text).catch(() => undefined),
