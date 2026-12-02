@@ -3,17 +3,6 @@
   const encodedPath = file => file.split('/').map(encodeURIComponent).join('/');
   const jsonForMarkup = value => JSON.stringify(value).replaceAll('<', '\\u003c');
   const PATCH = 'pi-page-overrides';
-  const markdownPatch = /\n<!-- pi-page-overrides:([\w+/=]+) -->\s*$/;
-  const getMarkdownEdits = source => {
-    try {
-      const match = source.match(markdownPatch);
-      return match ? JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(match[1]), ch => ch.charCodeAt(0)))) : [];
-    } catch { return []; }
-  };
-  const withMarkdownEdits = (source, edits) => {
-    const base64 = btoa(Array.from(new TextEncoder().encode(JSON.stringify(edits)), byte => String.fromCharCode(byte)).join(''));
-    return `${source.replace(markdownPatch, '').trimEnd()}\n\n<!-- pi-page-overrides:${base64} -->\n`;
-  };
   function locator(el) {
     const doc = el.ownerDocument, esc = doc.defaultView.CSS.escape;
     const parts = [];
@@ -27,11 +16,6 @@
   }
   function query(doc, selector) {
     try { return selector ? doc.querySelector(selector) : null; } catch { return null; }
-  }
-  function replaceUnique(text, before, after) {
-    if (!before) return null;
-    const i = text.indexOf(before);
-    return i >= 0 && text.indexOf(before, i + before.length) < 0 ? text.slice(0, i) + after + text.slice(i + before.length) : null;
   }
   // For built-in kinds without HTML source, preserve the renderer's model and
   // replace a source value only if the rendered string is unambiguous.
@@ -153,7 +137,7 @@
     return rows.reverse();
   }
   if (typeof module === 'object') {
-    module.exports = { encodedPath, jsonForMarkup, replaceUnique, replaceModelValue, linkUrl, withMarkdownEdits, getMarkdownEdits, putPatch, foldVersions };
+    module.exports = { encodedPath, jsonForMarkup, replaceModelValue, linkUrl, putPatch, foldVersions };
     return;
   }
 
@@ -175,7 +159,7 @@
         </div></details><span class="readonly" id="readonly" hidden>Read-only version</span>
         <details class="menu"><summary>Comments</summary><div class="popup"><button id="comment" aria-expanded="false">Show comment list</button><button id="toggle-pins" aria-pressed="false">Show pins</button><button id="add-pin" aria-pressed="false">Pin comments</button></div></details>
         <button id="chat" aria-expanded="false" aria-controls="chat-drawer" hidden>Chat</button><button id="focus" title="Back to the pi chat that made this artifact">Chat</button>
-        <button id="edit" aria-pressed="false">Edit text</button><output id="canvas-edit-status" class="muted" aria-live="polite" hidden></output><span class="grow"></span>
+        <button id="edit" aria-pressed="false">Edit text</button><output id="edit-status" class="pi-editor-status" aria-live="polite" hidden></output><span class="grow"></span>
         <button id="play" aria-pressed="false" hidden>▷ Play</button><button id="tweaks" aria-expanded="false" aria-controls="tweaks-drawer" hidden>Tweaks</button>
         <details class="menu zoom"><summary aria-label="Zoom"><output id="zoom">100%</output></summary><div class="popup"><button id="fit">Fit</button><button id="actual">100%</button><button id="zoom-out">Zoom out</button><button id="zoom-in">Zoom in</button></div></details>
       </header>
@@ -228,14 +212,21 @@
   $('play').hidden = !canvasPage && kind !== 'slides'; $('tweaks').hidden = !canvasPage;
   if (canvasPage) $('play').disabled = true;
   const canvas = () => canvasPage ? iframe.contentWindow?.piCanvas : null;
-  async function flushCanvas() { return await canvas()?.flush?.() !== false && await canvasEditor?.flush() !== false && await iframe.contentWindow?.piKind?.flush?.() !== false; }
+  async function flushEdits() {
+    return await finishEdit() && await canvas()?.flush() !== false && await elementEditor?.flush() !== false && await iframe.contentWindow?.piKind?.flush?.() !== false;
+  }
+  ui.querySelector('.brand').addEventListener('click', safely(async e => {
+    if (e.button || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    e.preventDefault();
+    if (await flushEdits()) location.assign('/');
+  }));
   action('rename', async () => {
     const value = prompt('Artifact name', runtime.artifact.title)?.trim();
-    if (!value || value === runtime.artifact.title || !await flushCanvas()) return;
+    if (!value || value === runtime.artifact.title || !await flushEdits()) return;
     await runtime.manage.rename(value); location.reload();
   });
   action('duplicate', async () => {
-    if (!await flushCanvas()) return;
+    if (!await flushEdits()) return;
     const { id } = await runtime.manage.duplicate(); location.assign(`/a/${id}/`);
   });
   action('delete', async () => {
@@ -272,16 +263,15 @@
   selectVersion();
   action('view-version', async () => {
     const row = selectedVersion;
-    if (!row || (edit && !await finishEdit()) || !await flushCanvas() || (standaloneEditor && !await standaloneEditor.flush())) return;
+    if (!row || !await flushEdits()) return;
     location.href = historyUrl(row.n === 'current' || (!readOnly && (row.unpublished || row.n === shown)) ? current : `${current}v/${row.n}/`);
   });
   action('restore', async () => {
     const row = selectedVersion;
-    if (!row || row.unpublished || row.n === 'current' || !confirm(`Restore version ${row.n} as a new current version?`) || !await flushCanvas()) return;
+    if (!row || row.unpublished || row.n === 'current' || !confirm(`Restore version ${row.n} as a new current version?`) || !await flushEdits()) return;
     await runtime.versions.restore(row.n); location.href = historyUrl(current);
   });
   action('focus', async () => { await runtime.focusPi(); notice('Asked the owning pi session to focus this artifact.'); });
-  runtime.onVersion(next => { shown = next; safely(versions)(); });
   safely(versions)();
 
   let mode = 'browse', zoom = 1, drawer = '', pinDraft = null, pinVisibility, chatSubscribed = false, drawerChosen = false;
@@ -330,11 +320,11 @@
   async function toggleEdit() {
     if (edit && !await finishEdit()) return;
     if (mode === 'edit') { setMode('browse'); return; }
-    setMode('edit'); notice(standaloneEditor ? 'Select an element, or double-click text to type.' : 'Click text to edit, or Tab to a text element and press Enter.');
+    setMode('edit'); notice(elementEditor ? 'Select an element, or double-click text to type.' : 'Click text to edit, or Tab to a text element and press Enter.');
   }
   function setMode(next) {
-    standaloneEditor?.setEnabled(next === 'edit');
     mode = next;
+    if (!canvasPage) elementEditor?.setEnabled(mode === 'edit');
     $('add-pin').setAttribute('aria-pressed', mode === 'comment'); syncPins();
     if (canvasPage) { iframe.contentWindow?.piCanvas?.setCommenting(mode === 'comment'); refreshCanvasEditor(); }
     const canvas = iframe.contentWindow?.piCanvas;
@@ -497,28 +487,21 @@
   action('cancel-pin', () => { pinDraft = null; $('comment-input').value = ''; $('comment-form').hidden = true; $('comment').focus(); });
   runtime.comments.onChange(safely(refreshComments)); safely(refreshComments)();
 
-  // The canvas page binds its nested board frames separately. Direct board
-  // URLs and free-form pages use this identical engine for their main frame.
-  const standaloneEditor = !readOnly && (kind === 'html' || (kind === 'canvas' && path !== 'index.html'))
-    ? window.ArtifactEditor.create({
-      root: ui, stage: $('stage'), version: shown,
-      readFile: (file, version) => runtime.readFile(file, {version}),
-      saveFile: (file, text, version) => runtime.saveFile(file, text, {version}),
-      onComment(node) { const box = node.getBoundingClientRect(); composePin(capture(node.ownerDocument, node, box.right, box.top)); },
-      notice, onStatus(state) {
-        editStatus.dataset.state = state.status;
-        editStatus.value = ({pending: 'Unsaved', saving: 'Saving…', saved: 'Saved', error: 'Save failed · retrying'})[state.status] ?? '';
-        editStatus.title = state.error;
-      },
-    }) : null;
-  const editStatus = el('output', '', 'pi-editor-status');
-  if (standaloneEditor) {
-    editStatus.setAttribute('aria-live', 'polite');
-    $('edit').before(editStatus);
-    $('edit').textContent = 'Edit elements';
-    runtime.onVersion(n => standaloneEditor.onVersion(n));
-    window.addEventListener('pi:saved', ({detail}) => { shown = Math.max(shown, detail); standaloneEditor.onVersion(detail); safely(versions)(); });
-  }
+  // One source history per workspace: the main HTML document or its canvas boards.
+  const elementEditor = !readOnly && (kind === 'html' || kind === 'canvas') ? window.ArtifactEditor.create({
+    root: ui, stage: $('stage'), version: shown, notice,
+    readFile: (file, version) => runtime.readFile(file, {version}),
+    saveFile: (file, text, version) => runtime.saveFile(file, text, {version}),
+    onComment(node) { const box = node.getBoundingClientRect(); composePin(capture(node.ownerDocument, node, box.right, box.top)); },
+    onStatus({status, error}) {
+      const out = $('edit-status');
+      out.dataset.state = status; out.title = error;
+      out.value = ({pending: 'Unsaved', saving: 'Saving…', saved: 'Saved', error: 'Save failed · retrying'})[status] ?? '';
+      out.hidden = !out.value;
+      if (status === 'error') notice(error);
+    },
+  }) : null;
+  if (elementEditor && !canvasPage) { $('edit').textContent = 'Edit elements'; elementEditor.setEnabled(false); }
 
   function textTarget(target) {
     if (!target?.closest || target.closest('.ask,input,textarea,select,canvas,script,style,[data-pi-ui]')) return null;
@@ -537,19 +520,13 @@
     state.fallback?.remove(); state.controller.abort(); $('toolbar').hidden = $('outline').hidden = true;
   }
   function sourceFor(ctx) {
-    if (ctx.board || kind === 'html') return ctx.file;
-    return kind === 'document' ? 'content.md' : 'content.json';
+    return ctx.board || kind === 'html' ? ctx.file : 'content.json';
   }
   function fileRuntime(ctx) {
     try { return iframe.contentWindow?.pi ?? runtime; } catch { return runtime; }
   }
   function editSource(ctx, source, patch) {
     if (ctx.board || kind === 'html') return patchHtml(source, patch);
-    if (kind === 'document') {
-      const edits = getMarkdownEdits(source), raw = source.replace(markdownPatch, '');
-      const safePlain = patch.text.replace(/[\\`*_\[\]{}<>#+!|~-]/g, '\\$&').replace(/\n/g, ' ');
-      return withMarkdownEdits(replaceUnique(raw, patch.before, safePlain) ?? raw, putPatch(edits, patch));
-    }
     const model = JSON.parse(source);
     if (kind !== 'canvas' && patch.text.trim()) replaceModelValue(model, patch.before, patch.text);
     putPatch(model._piEdits ??= [], patch);
@@ -636,42 +613,52 @@
 
   function detach(ctx) {
     if (edit?.ctx === ctx) { notice('The page changed. The unsaved edit was closed.'); leaveEdit(); }
+    if (ctx.frame === iframe) for (const child of frames.values()) if (child.frame.ownerDocument === ctx.doc) detach(child);
     ctx.stopElementEditor?.();
     resetKeys(ctx); ctx.observer.disconnect(); ctx.controller.abort(); frames.delete(ctx.doc);
   }
   function watch(frame, board = null) {
     let doc;
     try { doc = frame.contentDocument; } catch { return; }
+    if (frames.has(doc)) return;
+    for (const ctx of frames.values()) if (ctx.frame === frame) detach(ctx);
     if (!doc?.body || doc.URL === 'about:blank') return;
-    for (const ctx of frames.values()) if (ctx.frame === frame) { if (ctx.doc === doc) return; detach(ctx); }
     const provider = doc.defaultView.pi;
     const file = board || provider?.page.path || path;
     const ctx = { frame, doc, file, board: board || (file !== 'index.html' ? file : null), keys: [], edits: [], controller: new AbortController() };
     const { signal } = ctx.controller; frames.set(doc, ctx);
-    if (frame === iframe && standaloneEditor) ctx.stopElementEditor = standaloneEditor.watch(frame, {
-      file, board: ctx.board ?? (kind === 'canvas' ? file : null), enabled: () => mode === 'edit', version: provider?.artifact.version ?? shown,
-    });
+    // New canvas boards show srcdoc until their versioned backing file exists.
+    const sourceFrame = canvasPage ? board && !frame.hasAttribute('srcdoc') && doc.URL !== 'about:srcdoc' : frame === iframe;
+    if (elementEditor && sourceFrame) {
+      ctx.stopElementEditor = elementEditor.watch(frame, {
+        file, board: ctx.board, enabled: canvasPage ? () => canvas()?.isBoardEditable(frame) : true,
+        version: Number(frame.dataset.piBoardVersion) || provider?.artifact.version || shown,
+      });
+    }
     const sync = () => {
       for (const entry of ctx.edits) {
         const node = query(doc, entry.selector);
         if (node && edit?.node !== node) decorate(node, entry);
       }
       if (frame === iframe) {
-        for (const nested of doc.querySelectorAll('iframe[data-pi-board]')) {
-          if (nested.piWatched) continue;
-          nested.piWatched = true;
-          const bind = () => watch(nested, nested.dataset.piBoard);
-          nested.addEventListener('load', bind, { signal }); bind();
-        }
-        for (const nested of frames.values()) if (!nested.frame.isConnected || (nested.frame !== frame && nested.frame.ownerDocument !== doc)) detach(nested);
+        for (const nested of frames.values()) if (!nested.frame.isConnected) detach(nested);
       }
       schedule();
     };
     ctx.observer = new MutationObserver(sync); ctx.observer.observe(doc.body, { subtree: true, childList: true, characterData: true });
+    if (frame === iframe) {
+      const bind = nested => watch(nested, nested.dataset.piBoard);
+      doc.addEventListener('load', e => { if (e.target.matches?.('iframe[data-pi-board]')) bind(e.target); }, {capture: true, signal});
+      doc.querySelectorAll('iframe[data-pi-board]').forEach(bind);
+      if (canvas()) wireCanvas(doc, signal);
+      const z = doc.defaultView.piCanvas?.zoom;
+      if (z) $('zoom').value = `${Math.round(z * 100)}%`;
+    }
     if (!ctx.board && kind === 'diagram') {
       const fetchEdits = safely(async () => {
         const source = await provider?.readFile(sourceFor(ctx));
-        ctx.edits = typeof source !== 'string' ? [] : kind === 'document' ? getMarkdownEdits(source) : JSON.parse(source)._piEdits || [];
+        if (signal.aborted) return;
+        ctx.edits = typeof source !== 'string' ? [] : JSON.parse(source)._piEdits || [];
         sync();
       });
       fetchEdits(); provider?.onVersion(fetchEdits);
@@ -682,7 +669,7 @@
         e.preventDefault(); e.stopImmediatePropagation();
         const box = e.target.getBoundingClientRect();
         composePin(capture(doc, e.target, e.type === 'keydown' ? box.right : e.clientX, e.type === 'keydown' ? box.top : e.clientY));
-      } else if (!readOnly && !canvasPage && !standaloneEditor && !structuredKind && mode === 'edit' && textTarget(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); startEdit(ctx, e.target); }
+      } else if (!readOnly && !elementEditor && !structuredKind && mode === 'edit' && textTarget(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); startEdit(ctx, e.target); }
     }
     doc.addEventListener('click', choose, { capture: true, signal });
     doc.addEventListener('keydown', e => {
@@ -692,83 +679,43 @@
     doc.defaultView.addEventListener('scroll', schedule, { capture: true, signal });
     doc.defaultView.addEventListener('resize', schedule, { signal });
     doc.defaultView.addEventListener('pi:saved', e => { if (e.detail > shown) { shown = e.detail; safely(versions)(); } }, { signal });
-    doc.defaultView.addEventListener('pi:geometry', e => { if (e.detail?.zoom) $('zoom').value = `${Math.round(e.detail.zoom * 100)}%`; schedule(); }, { signal });
+    doc.defaultView.addEventListener('pi:geometry', e => { if (e.detail?.zoom) $('zoom').value = `${Math.round(e.detail.zoom * 100)}%`; elementEditor?.invalidateGeometry(); schedule(); }, { signal });
     doc.defaultView.addEventListener('pi:tool', e => { if (!readOnly && !canvasPage) setMode(e.detail === 'text' ? 'edit' : 'browse'); }, { signal });
     if (mode !== 'browse') setMode(mode);
     sync();
-    if (frame === iframe) {
-      const z = doc.defaultView.piCanvas?.zoom;
-      if (z) $('zoom').value = `${Math.round(z * 100)}%`;
-    }
   }
-  // Canvas consumes the shared element editor; the board app itself just owns frames and tools.
-  const canvasEditor = canvasPage && !readOnly ? window.ArtifactEditor?.create({
-    root: ui, stage: $('stage'), version: runtime.artifact.version, notice,
-    readFile: (file, version) => runtime.readFile(file, { version }),
-    saveFile: (file, text, version) => runtime.saveFile(file, text, { version }),
-    onComment: element => {
-      const box = element.getBoundingClientRect(); composePin(capture(element.ownerDocument, element, box.right, box.top));
-    },
-    onStatus: state => {
-      const output = $('canvas-edit-status');
-      output.value = { pending:'Unsaved', saving:'Saving…', saved:'Saved', error:'Save failed' }[state.status] || '';
-      output.hidden = !output.value;
-      if (state.status === 'error') notice(state.error);
-    },
-  }) : null;
-  const canvasBindings = new Map();
   function refreshCanvasEditor() {
     const page = canvas();
-    if (!canvasEditor || !page) return;
-    canvasEditor.setEnabled(mode !== 'comment' && page.tool === 'select' && !page.state.playing);
+    if (page) elementEditor?.setEnabled(mode !== 'comment' && page.tool === 'select' && !page.state.playing);
   }
-  function wireCanvas() {
-    const child = iframe.contentWindow;
-    if (!canvasPage || !child?.piCanvas) return;
-    const page = child.piCanvas;
-    let observer;
-    function sync({ reload } = {}) {
-      for (const [frame, binding] of canvasBindings) if (!frame.isConnected || (frame === reload && frame.contentDocument !== binding.doc)) {
-        binding.detach(); canvasBindings.delete(frame);
-      }
-      if (!canvasEditor) return;
-      for (const frame of child.document.querySelectorAll('iframe[data-pi-board]')) {
-        if (canvasBindings.has(frame) || frame.hasAttribute('srcdoc') || frame.contentDocument?.URL === 'about:blank' || !frame.contentDocument?.body) continue;
-        const file = frame.dataset.piBoard;
-        canvasBindings.set(frame, { doc: frame.contentDocument, detach: canvasEditor.watch(frame, {
-          file, board: file, version: Number(frame.dataset.piBoardVersion) || runtime.artifact.version, enabled: () => page.isBoardEditable(frame),
-        }) });
-      }
-      canvasEditor.invalidateGeometry();
-    }
+  function wireCanvas(doc, signal) {
+    const child = doc.defaultView, page = child.piCanvas;
     const observeState = (state = page.state) => {
       $('play').disabled = !state.canPlay;
       $('play').textContent = state.playing ? '■ Stop' : '▷ Play';
-      $('play').setAttribute('aria-pressed', state.playing); refreshCanvasEditor(); sync();
+      $('play').setAttribute('aria-pressed', state.playing); refreshCanvasEditor();
     };
-    const canvasBody = child.document.body;
-    const stopBoardActions = canvasEditor?.onChange(({element}) => {
-      canvasBody.toggleAttribute('data-pi-selecting-element', !!element);
-    });
-    child.addEventListener('pi:board-load', e => sync({ reload: e.detail.frame }));
-    child.addEventListener('pi:canvas-state', e => observeState(e.detail));
-    child.addEventListener('pi:tool', refreshCanvasEditor);
-    child.addEventListener('pi:clear-element', () => canvasEditor?.select(null));
-    child.addEventListener('pi:geometry', () => canvasEditor?.invalidateGeometry());
-    child.addEventListener('pagehide', () => { stopBoardActions?.(); observer?.disconnect(); for (const binding of canvasBindings.values()) binding.detach(); canvasBindings.clear(); }, { once: true });
-    observer = new MutationObserver(() => sync()); observer.observe(child.document.getElementById('content'), { childList: true, subtree: true });
+    const unsub = elementEditor?.onChange(({element}) => doc.body.toggleAttribute('data-pi-selecting-element', !!element));
+    if (unsub) signal.addEventListener('abort', unsub, {once: true});
+    child.addEventListener('pi:canvas-state', e => observeState(e.detail), {signal});
+    child.addEventListener('pi:tool', refreshCanvasEditor, {signal});
+    child.addEventListener('pi:clear-element', () => elementEditor?.select(null), {signal});
     observeState();
     page.setCommenting(mode === 'comment');
     if (drawer === 'tweaks') page.showTweaks($('tweaks-fields'));
   }
   window.addEventListener('pi:saved', e => {
     const n = e.detail;
-    canvas()?.workspaceSaved(n); canvasEditor?.onVersion(n);
+    canvas()?.workspaceSaved(n); elementEditor?.onVersion(n);
     if (n > shown) { shown = n; safely(versions)(); }
   });
-  if (canvasPage) runtime.onVersion(n => { runtime.adoptVersion(n); canvasEditor?.onVersion(n); });
+  runtime.onVersion(n => {
+    shown = n;
+    if (canvasPage) runtime.adoptVersion(n);
+    elementEditor?.onVersion(n); safely(versions)();
+  });
   new ResizeObserver(schedule).observe($('stage'));
-  iframe.addEventListener('load', () => { watch(iframe); wireCanvas(); });
+  iframe.addEventListener('load', () => watch(iframe));
   if (!readOnly) {
     const wide = matchMedia('(min-width: 1280px)');
     const defaultDrawer = () => { if (!drawerChosen) openDrawer('', true); };

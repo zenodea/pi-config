@@ -23,15 +23,12 @@ assert.equal(shell.encodedPath('boards/a b.html'), 'boards/a%20b.html');
 assert.equal(shell.linkUrl('javascript:alert(1)'), null);
 assert.equal(shell.linkUrl('nested/page.html#start'), 'nested/page.html#start');
 assert.ok(!shell.jsonForMarkup({text:'</script>'}).includes('<'));
-assert.equal(shell.replaceUnique('before before', 'before', 'after'), null);
-assert.equal(shell.replaceUnique('before then', 'before', 'after'), 'after then');
 const parsed = { slides: [{ title:'Before' }, { title:'Other' }] };
 assert.ok(shell.replaceModelValue(parsed, 'Before', 'After'));
 assert.equal(parsed.slides[0].title, 'After');
 const edits = shell.putPatch([], {selector:'#title', before:'Before', text:'🧩 After'});
 shell.putPatch(edits, {selector:'#title', before:'After', text:'🔧 Updated'});
 assert.deepEqual(edits, [{selector:'#title', before:'Before', text:'🔧 Updated'}]);
-assert.deepEqual(shell.getMarkdownEdits(shell.withMarkdownEdits('# Workshop\n', edits)), edits);
 console.log('Canvas schema, camera, shape geometry, and workspace source transforms passed');
 
 assert.deepEqual(canvas.presets, {Phone:[390,844], Tablet:[834,1194], Desktop:[1440,900], Square:[1080,1080]});
