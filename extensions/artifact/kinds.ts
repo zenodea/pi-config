@@ -76,7 +76,7 @@ export function kindFiles(name: string): KindFile[] | undefined {
 	const bare = name === "graph";
 	const structured = name !== "canvas" && name !== "diagram" && !bare;
 	const styled = structured || name === "canvas" || bare;
-	let index = replaceCount(asset("kinds", name, "index.html").toString("utf8"), "../shared/", fixed, bare ? 0 : structured ? 3 : 2);
+	let index = replaceCount(asset("kinds", name, "index.html").toString("utf8"), "../shared/", fixed, bare ? 0 : structured ? 4 : 3);
 	index = replaceCount(index, "./page.js", `${fixed}page.js`, 1);
 	if (styled) index = replaceCount(index, "./page.css", `${fixed}page.css`, 1);
 	const files: KindFile[] = [
@@ -85,6 +85,7 @@ export function kindFiles(name: string): KindFile[] | undefined {
 		{ path: "common.js", bytes: asset("kinds", "shared", "common.js"), contentType: JS },
 		{ path: "page.js", bytes: asset("kinds", name, "page.js"), contentType: JS },
 	];
+	if (!bare) files.push({ path: "schema.js", bytes: asset("kinds", "shared", "schema.js"), contentType: JS });
 	if (styled) files.push({ path: "page.css", bytes: asset("kinds", name, "page.css"), contentType: CSS });
 	if (structured) files.push({ path: "kind-edit.js", bytes: asset("kinds", "shared", "kind-edit.js"), contentType: JS });
 	cache.set(name, files);

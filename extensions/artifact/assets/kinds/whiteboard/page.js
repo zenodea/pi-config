@@ -3,37 +3,9 @@
 (() => {
   const K = typeof module === 'object' ? require('../shared/common.js') : ArtifactPage;
   const E = typeof module === 'object' ? require('../shared/kind-edit.js') : KindEdit;
-  const types = ['text', 'sticky', 'rectangle', 'oval', 'line', 'arrow', 'pen', 'image', 'frame'];
-  const shapes = ['text', 'sticky', 'rectangle', 'oval', 'image', 'frame'];
+  const {shapes} = K;
   const size = (value, p) => K.check(value, p, K.number(value, p) > 0, 'a positive number');
-  const pair = (p, path) => { K.check(p, path, K.array(p, path).length === 2, 'an [x,y] pair'); K.each(p, path, K.number); };
-  function validate(source) {
-    const board = K.object(K.json(source), 'content'); K.string(board.title, 'title');
-    const seen = new Set(), attach = new Set();
-    K.each(board.items, 'items', (item, p) => {
-      K.object(item, p); K.string(item.id, `${p}.id`);
-      K.check(item.id, `${p}.id`, /^[a-z0-9_-]{1,80}$/i.test(item.id) && !seen.has(item.id), 'a unique alphanumeric id (also - or _)'); seen.add(item.id);
-      K.choice(item.type, `${p}.type`, types);
-      K.optional(E.plain, item, 'text', p);
-      K.optional((v, k) => K.check(v, k, typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v), 'a #rrggbb color'), item, 'color', p);
-      if (shapes.includes(item.type)) {
-        attach.add(item.id);
-        K.number(item.x, `${p}.x`); K.number(item.y, `${p}.y`); size(item.w, `${p}.w`); size(item.h, `${p}.h`);
-        if (item.type === 'image') K.asset(item.src, `${p}.src`);
-      } else if (item.type === 'pen' || (item.from === undefined && item.to === undefined)) {
-        const points = K.array(item.points, `${p}.points`);
-        K.check(points, `${p}.points`, points.length >= 2 && points.length <= 10000 && (item.type === 'pen' || points.length === 2), item.type === 'pen' ? '2 to 10000 points' : 'two endpoints');
-        K.each(points, `${p}.points`, pair);
-      }
-    });
-    K.each(board.items, 'items', (item, p) => {
-      if (['arrow', 'line'].includes(item.type) && (item.from !== undefined || item.to !== undefined)) {
-        for (const key of ['from', 'to']) K.check(item[key], `${p}.${key}`, attach.has(item[key]), 'a shape id');
-        K.check(item.to, `${p}.to`, item.from !== item.to, 'a different shape id');
-      }
-    });
-    return board;
-  }
+  const validate = source => K.parse('whiteboard', source);
   function change(board, action) {
     let items = board.items;
     switch (action.type) {

@@ -91,36 +91,7 @@ const ArtifactPage = (() => {
       for (const [name, control] of controls) control.setAttribute('aria-pressed', String(name === key));
     }};
   }
-  const bad = (path, reason) => { throw new Error(`${path}: ${reason}`); };
-  const check = (value, path, condition, expected) => {
-    if (!condition) bad(path, `expected ${expected}`);
-    return value;
-  };
-  const object = (v, p) => check(v, p, v !== null && typeof v === "object" && !Array.isArray(v), "an object");
-  const array = (v, p) => check(v, p, Array.isArray(v), "an array");
-  const string = (v, p) => check(v, p, typeof v === "string" && v.trim().length > 0, "a non-empty string");
-  const number = (v, p) => check(v, p, Number.isFinite(v), "a finite number");
-  const choice = (v, p, choices) => check(v, p, choices.includes(v), choices.join(" or "));
-  const optional = (fn, obj, key, path) => {
-    if (obj[key] !== undefined) return fn(obj[key], `${path}.${key}`);
-  };
-  const each = (v, p, fn) => array(v, p).forEach((item, i) => fn(item, `${p}[${i}]`));
-  const json = source => {
-    try { return JSON.parse(source); }
-    catch (error) { bad("JSON syntax", error.message); }
-  };
-
-  // Never let content trigger external, sibling-artifact, or runtime requests.
-  function relative(value, fragment = false) {
-    if (fragment && /^#[^\s]*$/.test(value)) return value;
-    try {
-      const parts = value.replace(/^\.\//, "").split("/").map(decodeURIComponent);
-      if (parts.every(part => part && part !== "." && part !== ".." && !/[/:\\?#%\x00-\x1f\x7f]/.test(part)) &&
-          !parts[0].startsWith("_") && parts[0] !== "v") return parts.map(encodeURIComponent).join("/");
-    } catch { /* Invalid percent encoding. */ }
-    return null;
-  }
-  const asset = (value, path) => relative(string(value, path)) ?? bad(path, "expected a relative asset path in this artifact");
+  const schema = typeof module === 'object' ? require('./schema.js') : ArtifactSchema;
   const inputTarget = target => Boolean(target?.closest?.("input, textarea, select, button, a, [contenteditable]"));
 
   function table(columns, rows) {
@@ -262,8 +233,7 @@ const ArtifactPage = (() => {
     target.addEventListener("gestureend", e => e.preventDefault());
   };
 
-  return {el, svg, button, toolStrip, bad, check, object, array, string, number, choice, optional, each, json,
-    relative, asset, inputTarget, table, mount, wheelIntent, pinchGestures};
+  return {...schema, el, svg, button, toolStrip, inputTarget, table, mount, wheelIntent, pinchGestures};
 })();
 
 if (typeof module === "object") module.exports = ArtifactPage;

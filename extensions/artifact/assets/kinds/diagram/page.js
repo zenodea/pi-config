@@ -4,39 +4,7 @@
   const K = typeof module === "object" ? require("../shared/common.js") : ArtifactPage;
   const width = 172, height = 76;
 
-  function validate(source) {
-    const value = K.object(K.json(source), "content");
-    K.string(value.title, "title");
-    K.choice(value.direction, "direction", ["right", "down"]);
-    function record(list, path) {
-      const ids = new Set();
-      K.each(list, path, (element, key) => {
-        K.object(element, key);
-        K.string(element.id, `${key}.id`);
-        K.string(element.label, `${key}.label`);
-        if (ids.has(element.id)) K.bad(`${key}.id`, `duplicate id ${element.id}`);
-        ids.add(element.id);
-      });
-      return ids;
-    }
-    const groups = record(value.groups, "groups");
-    const nodes = record(value.nodes, "nodes");
-    const ref = (id, path, ids, type) => {
-      K.string(id, path);
-      if (!ids.has(id)) K.bad(path, `unknown ${type} ${id}`);
-    };
-    K.each(value.nodes, "nodes", (node, path) => {
-      K.optional(K.string, node, "kind", path);
-      K.optional((id, key) => ref(id, key, groups, "group"), node, "group", path);
-    });
-    K.each(value.edges, "edges", (edge, path) => {
-      K.object(edge, path);
-      ref(edge.from, `${path}.from`, nodes, "node");
-      ref(edge.to, `${path}.to`, nodes, "node");
-      K.optional(K.string, edge, "label", path);
-    });
-    return value;
-  }
+  const validate = source => K.parse('diagram', source);
 
   function layout(model) {
     const nodes = model.nodes.map(node => ({...node, rank: 0, slot: 0, pending: 0, done: false, incoming: [], outgoing: []}));

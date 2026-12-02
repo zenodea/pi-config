@@ -3,36 +3,8 @@
   const K = typeof module === 'object' ? require('../shared/common.js') : ArtifactPage;
   const minScale = .08, maxScale = 3;
   const clamp = (lo, n, hi) => Math.max(lo, Math.min(n, hi));
-  const boardPath = file => typeof file === 'string' && /^boards\/.+\.html?$/i.test(file) && K.relative(file) === file.split('/').map(encodeURIComponent).join('/');
-  function validate(source) {
-    const data = K.object(K.json(source), 'content');
-    K.string(data.title, 'title');
-    const pages = new Set(), files = new Set();
-    K.check(K.array(data.pages, 'pages'), 'pages', data.pages.length > 0, 'at least one page');
-    K.each(data.pages, 'pages', (page, p) => {
-      K.object(page, p); K.string(page.id, `${p}.id`); K.string(page.name, `${p}.name`);
-      K.check(page.id, `${p}.id`, !pages.has(page.id), 'a unique page id'); pages.add(page.id);
-    });
-    K.each(data.boards, 'boards', (board, p) => {
-      K.object(board, p); K.string(board.title, `${p}.title`);
-      K.check(board.file, `${p}.file`, boardPath(board.file) && !files.has(board.file), 'a unique boards/*.html path'); files.add(board.file);
-      K.check(board.page, `${p}.page`, pages.has(board.page), 'an existing page id');
-      for (const key of ['x', 'y', 'w', 'h']) K.check(board[key], `${p}.${key}`, Number.isFinite(board[key]) && (!'wh'.includes(key) || board[key] > 0), 'a valid frame dimension');
-    });
-    K.each(data.notes, 'notes', (note, p) => {
-      K.object(note, p); K.number(note.x, `${p}.x`); K.number(note.y, `${p}.y`);
-      K.choice(note.kind, `${p}.kind`, ['title', 'text', 'sticky', 'rectangle', 'oval', 'line', 'arrow', 'pen', 'image']);
-      if (note.page !== undefined) K.check(note.page, `${p}.page`, pages.has(note.page), 'an existing page id');
-      if (['title', 'text', 'sticky'].includes(note.kind)) K.string(note.text, `${p}.text`);
-      if (['rectangle', 'oval', 'line', 'arrow', 'image'].includes(note.kind) || note.w != null || note.h != null) for (const key of ['w', 'h']) K.check(note[key], `${p}.${key}`, Number.isFinite(note[key]) && note[key] > 0, 'a positive dimension');
-      if (note.kind === 'image') K.check(note.src, `${p}.src`, typeof note.src === 'string' && note.src.startsWith('assets/') && K.relative(note.src), 'an asset in this artifact');
-      if (note.kind === 'pen' || (['line','arrow'].includes(note.kind) && note.points !== undefined)) {
-        K.check(K.array(note.points, `${p}.points`), `${p}.points`, note.points.length >= 2, 'two or more points');
-        K.each(note.points, `${p}.points`, (point, q) => K.check(point, q, Array.isArray(point) && point.length === 2 && point.every(Number.isFinite), 'an [x, y] point'));
-      }
-    });
-    return data;
-  }
+  const { boardPath } = K;
+  const validate = source => K.parse('canvas', source);
   function zoomAt(view, x, y, factor) {
     const scale = clamp(minScale, view.scale * factor, maxScale), ratio = scale / view.scale;
     return { x: x - (x - view.x) * ratio, y: y - (y - view.y) * ratio, scale };
