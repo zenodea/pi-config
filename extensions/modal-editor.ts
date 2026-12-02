@@ -588,7 +588,7 @@ class ModalEditor extends CustomEditor {
 	}
 
 	render(width: number): string[] {
-		const lines = [...super.render(width)];
+		const lines = super.render(width);
 		if (hardwareCursor) {
 			this.syncCursor();
 			if (this.mode === "visual" || this.mode === "vline") this.paintRange(lines, width, this.selected(), "\x1b[7m");
