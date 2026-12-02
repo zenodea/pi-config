@@ -88,6 +88,7 @@ export interface ChatActions {
 const MARK: Record<State, [mark: string, color: string]> = {
 	blocked: ["⚑", "warning"],
 	claimed: ["◐", "accent"],
+	paused: ["‖", "muted"],
 	ready: ["○", "muted"],
 	waiting: ["○", "muted"],
 	completed: ["✓", "success"],
@@ -593,8 +594,8 @@ export class ChatScreen implements Component, Focusable {
 		const stands =
 			state === "blocked"
 				? theme.fg("warning", "waits for you") + (thread.options.length ? theme.fg("dim", `  ${thread.options.map((option, i) => `${i + 1} ${option}`).join("   ")}`) : "")
-				: state === "claimed"
-					? theme.fg("dim", `${nameOf(thread.holder ?? "someone")} is on it`)
+				: state === "claimed" || state === "paused"
+					? theme.fg("dim", `${nameOf(thread.holder ?? "someone")} ${state === "paused" ? "is paused" : "is on it"}`)
 					: theme.fg(state === "failed" ? "error" : "dim", state === "completed" || state === "failed" ? `${state}${through}` : thread.to.length ? `for ${thread.to.join(", ")}` : "open");
 		const lines = [this.who(thread.by, thread.at), `    ${this.badge(color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `        ${stands}`];
 		if (thread.outcome && (state === "blocked" || state === "completed" || state === "failed")) lines.push(...this.body(thread.outcome, width - 4).map((line) => `    ${line}`));

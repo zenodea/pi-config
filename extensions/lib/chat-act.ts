@@ -54,6 +54,7 @@ const firstLine = (text: string, max = 80) => {
 
 function holderNote(thread: Thread, state: State): string {
 	if (state === "claimed") return ` by ${thread.holder ?? "someone"}`;
+	if (state === "paused") return `: ${nameOf(thread.holder ?? "someone")} holds it and was stopped, and goes on with it when it is told something`;
 	if (state === "blocked" && thread.options.length) return ` (${thread.outcome} Choose: ${thread.options.join(" / ")})`;
 	if (state === "blocked" && thread.outcome) return ` (${thread.outcome})`;
 	return "";
@@ -395,7 +396,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 					const found = params.id !== undefined ? task() : (ready.find((candidate) => isFor(me, candidate.to)) ?? ready.find((candidate) => !candidate.to.length));
 					if (!found) return "No task is ready for you.";
 					const state = chat.state(found, now);
-					if (holds(found) && state === "claimed") return `You already hold #${found.id}.`;
+					if (holds(found) && (state === "claimed" || state === "paused")) return `You already hold #${found.id}.`;
 					if (state !== "ready") throw new Error(`#${found.id} is ${state}${holderNote(found, state)}, so it cannot be claimed`);
 					record("claim", { task: found.id, epoch: found.epoch + 1, until: now + LEASE_MS });
 					return `Claimed #${found.id} ${found.title} for 30 minutes (any chat action renews it).\n\n${describe(chat, found, now)}`;

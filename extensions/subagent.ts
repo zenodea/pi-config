@@ -335,7 +335,8 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		// has one that only answered in the chat what was written to it there: the answer is there already.
 		// And one that ended with nothing said has nothing to say to its parent either.
 		const quiet = (event.aborted && !limit) || (!failed && (!lastText || !ranForParent(readChat(file), name, parent, askers)));
-		if (quiet) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name }));
+		// Stopped, the tasks it holds are paused, not left to run out.
+		if (quiet) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name, ...(event.aborted && !limit ? { stopped: true } : {}) }));
 		else report(file, me, parent, failed ? `Failed: ${failed}` : lastText);
 		askers.length = 0;
 		// Free again: if a task was for me and nobody took it, I am told of it now.
@@ -387,7 +388,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const statusLine = (agent: Agent) => {
-		const state = isWorking(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : "idle";
+		const state = isWorking(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : agent.stopped ? "stopped" : "idle";
 		const tree = agent.worktree ? ` (worktree ${agent.worktree.path}, branch ${agent.worktree.branch})` : "";
 		return `${agent.name}: ${state} — ${agent.purpose} [${agent.model}]${tree}`;
 	};
@@ -501,7 +502,7 @@ export default function (pi: ExtensionAPI) {
 			// Its run is over without its stop hook saying so: its watcher may wake it again.
 			if (agent.files) rmSync(join(agent.files, "busy"), { force: true });
 		}
-		change(chatFile(getAgentDir(), projectOf(ctx)), (_chat, add, now) => add({ type: agent.harness === "claude" ? "idle" : "stop", by: me.id, at: now, name: agent.name }));
+		change(chatFile(getAgentDir(), projectOf(ctx)), (_chat, add, now) => add(agent.harness === "claude" ? { type: "idle", by: me.id, at: now, name: agent.name, stopped: true } : { type: "stop", by: me.id, at: now, name: agent.name }));
 	};
 
 	const description = () => {
@@ -512,7 +513,7 @@ export default function (pi: ExtensionAPI) {
 			"With task, the child is started on a task of the chat (or one that is running is handed it): the task is its instructions, so leave message out unless there is something the task does not say. " +
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
-			"status lists the project's subagents. stop ends a child's current run. " +
+			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
 			"close closes its tab; using the name again starts a fresh conversation. Close a child once you have its result and need nothing more from it: an idle child keeps its tab and counts toward the limit. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +

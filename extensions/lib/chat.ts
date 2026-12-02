@@ -52,10 +52,11 @@
 //   left     name: that pi quit, so its name is free
 //   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files,
 //            color (which of the agents' colours its name takes)
-//   idle     name: the agent's run ended with nothing to report
+//   idle     name: the agent's run ended with nothing to report. With `stopped`, it was stopped,
+//            and the tasks it holds are paused until it is at work again
 //   gone     name: its tab is closed. With `lost`, it was at work when the keeper found the tab gone,
 //            and who started it is told
-//   stop     name: end your current run
+//   stop     name: end your current run; the tasks you hold are paused
 // Each also carries `by` (the session that wrote it, as name@abcd) and `at`.
 
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, rmdirSync, statSync } from "node:fs";
@@ -75,10 +76,10 @@ export const LEASE_MS = 30 * 60 * 1000;
 /** Failures after which an agent may not reopen a task: it should be rewritten instead. */
 export const RETRY_LIMIT = 3;
 
-export type State = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+export type State = "waiting" | "ready" | "claimed" | "paused" | "blocked" | "completed" | "failed" | "canceled";
 type Base = "open" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
 const BASES: readonly string[] = ["open", "claimed", "blocked", "completed", "failed", "canceled"];
-export const isOpen = (state: State) => state === "waiting" || state === "ready" || state === "claimed" || state === "blocked";
+export const isOpen = (state: State) => state === "waiting" || state === "ready" || state === "claimed" || state === "paused" || state === "blocked";
 
 /** Who acts: `id` is unique per session (main@a1b2), `name` is what a message or task is addressed to. */
 export interface Who {
@@ -202,6 +203,8 @@ export interface Agent {
 	told: number;
 	reported: number;
 	gone: boolean;
+	/** Its run was stopped, by who started it or in its tab: the tasks it holds are paused until it is at work again. */
+	stopped: boolean;
 	/** Which of the agents' colours its name takes. */
 	color: number;
 }
@@ -291,9 +294,15 @@ export class Chat {
 		return undefined;
 	}
 
-	/** The tasks whose claim ran out and that nobody was told of yet. */
+	/** The tasks whose claim ran out and that nobody was told of yet. A paused task's claim does not run out. */
 	lapsed(now: number): Thread[] {
-		return this.threads.filter((thread) => thread.task && thread.base === "claimed" && thread.until <= now);
+		return this.threads.filter((thread) => thread.task && thread.base === "claimed" && thread.until <= now && !this.paused(thread));
+	}
+
+	/** Whether a claimed task is paused: the agent that holds it was stopped, and its tab is still there. */
+	private paused(thread: Thread): boolean {
+		const holder = this.agents.get(nameOf(thread.holder ?? ""));
+		return holder !== undefined && holder.stopped && !holder.gone;
 	}
 
 	/** Whether an agent has something unfinished: a run it has not reported from, or a task it holds. */
@@ -360,6 +369,7 @@ export class Chat {
 	}
 
 	state(thread: Thread, now: number): State {
+		if (thread.base === "claimed" && this.paused(thread)) return "paused";
 		if (thread.base === "claimed" && thread.until > now) return "claimed";
 		if (thread.base !== "open" && thread.base !== "claimed") return thread.base;
 		return thread.needs.some((need) => {
@@ -414,7 +424,13 @@ export class Chat {
 		const by = textOf(event, "by") ?? "";
 		for (const agent of this.agents.values()) {
 			// An agent that takes the next task itself is at work again, though the offer is its own.
-			if ((agent.name !== nameOf(by) || kind === "offer") && woken.some((who) => nameOf(who) === agent.name)) agent.told = this.seq;
+			const told = (agent.name !== nameOf(by) || kind === "offer") && woken.some((who) => nameOf(who) === agent.name);
+			if (told) agent.told = this.seq;
+			// A stopped agent that is told something, or does something, is at work again: its tasks go on, claimed anew.
+			if (agent.stopped && (told || (agent.name === nameOf(by) && kind !== "gone" && event.stopped !== true))) {
+				agent.stopped = false;
+				for (const thread of this.threads) if (thread.base === "claimed" && nameOf(thread.holder ?? "") === agent.name) thread.until = (numberOf(event, "at") ?? 0) + LEASE_MS;
+			}
 		}
 		if (kind === "offer") {
 			const offered = this.thread(event);
@@ -489,6 +505,7 @@ export class Chat {
 				told: this.seq,
 				reported: 0,
 				gone: false,
+				stopped: false,
 				// One that was started before colours were handed out takes them in turn.
 				color: numberOf(event, "color") ?? this.agents.get(name)?.color ?? this.agents.size % AGENT_COLORS,
 			});
@@ -545,10 +562,12 @@ export class Chat {
 			for (const told of this.got.values()) if (told.delete(from)) told.add(to);
 			return;
 		}
-		if (kind === "idle" || kind === "gone") {
+		if (kind === "idle" || kind === "gone" || kind === "stop") {
 			const agent = this.agents.get(textOf(event, "name") ?? "");
 			if (agent && kind === "idle") agent.reported = this.seq;
 			if (agent && kind === "gone") agent.gone = true;
+			// Stopped by who started it, or (an idle that says so) in its own tab.
+			if (agent && (kind === "stop" || event.stopped === true)) agent.stopped = true;
 			return;
 		}
 		const thread = this.thread(event);
@@ -591,7 +610,7 @@ export class Chat {
 	}
 }
 
-const ORDER: State[] = ["blocked", "claimed", "ready", "waiting", "completed", "failed", "canceled"];
+const ORDER: State[] = ["blocked", "claimed", "paused", "ready", "waiting", "completed", "failed", "canceled"];
 
 /** The tasks in the order they are listed: what waits for a person first, then open ones by state, then finished ones. */
 export function orderedTasks(chat: Chat, now: number): Thread[] {
