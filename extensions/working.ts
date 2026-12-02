@@ -14,6 +14,7 @@
 
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { elapsed } from "./lib/thoughts.ts";
 
 function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -22,10 +23,7 @@ function formatTokens(count: number): string {
 	return `${(count / 1000000).toFixed(1)}M`;
 }
 
-function formatElapsed(ms: number): string {
-	const seconds = Math.floor(ms / 1000);
-	return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
-}
+const SPINNER = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
 
 const sent = (message: AssistantMessage) =>
 	(message.usage?.input ?? 0) + (message.usage?.cacheRead ?? 0) + (message.usage?.cacheWrite ?? 0);
@@ -41,30 +39,37 @@ function streamedEstimate(message: AssistantMessage): number {
 }
 
 export default function (pi: ExtensionAPI) {
-	let startedAt = 0;
+	let startedAt: number | undefined;
+	let spinnerAccent: string | undefined;
 	// Finished messages of this run, and the one still streaming.
 	let done = { up: 0, down: 0 };
 	let live = { up: 0, down: 0 };
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	const show = (ctx: ExtensionContext) => {
-		if (!ctx.hasUI || !startedAt) return;
+		if (startedAt === undefined) return;
 		const up = done.up + live.up;
 		const down = done.down + live.down;
 		const { theme } = ctx.ui;
 		// An accent spinner and dim figures, whatever colour the border around them has.
-		ctx.ui.setWorkingIndicator({ frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"].map((frame) => theme.fg("accent", frame)), intervalMs: 80 });
-		ctx.ui.setWorkingMessage(theme.fg("dim", theme.italic(`${formatElapsed(Date.now() - startedAt)} · ↑${formatTokens(up)} · ↓${formatTokens(down)}`)));
+		const accent = theme.getFgAnsi("accent");
+		if (accent !== spinnerAccent) {
+			ctx.ui.setWorkingIndicator({ frames: SPINNER.map((frame) => theme.fg("accent", frame)), intervalMs: 80 });
+			spinnerAccent = accent;
+		}
+		ctx.ui.setWorkingMessage(theme.fg("dim", theme.italic(`${elapsed(Date.now() - startedAt)} · ↑${formatTokens(up)} · ↓${formatTokens(down)}`)));
 	};
 
 	const stop = (ctx: ExtensionContext) => {
 		if (timer) clearInterval(timer);
 		timer = undefined;
-		startedAt = 0;
-		if (ctx.hasUI) ctx.ui.setWorkingMessage();
+		startedAt = undefined;
+		spinnerAccent = undefined;
+		if (ctx.mode === "tui") ctx.ui.setWorkingMessage();
 	};
 
-	pi.on("agent_start", async (_event, ctx) => {
+	pi.on("agent_start", (_event, ctx) => {
+		if (ctx.mode !== "tui") return;
 		stop(ctx);
 		startedAt = Date.now();
 		done = { up: 0, down: 0 };
@@ -73,22 +78,22 @@ export default function (pi: ExtensionAPI) {
 		timer = setInterval(() => show(ctx), 1000);
 	});
 
-	pi.on("message_update", async (event, ctx) => {
-		if (event.message.role !== "assistant") return;
-		const message = event.message as AssistantMessage;
+	pi.on("message_update", (event, ctx) => {
+		if (startedAt === undefined || event.message.role !== "assistant") return;
+		const { message } = event;
 		// Providers often report only a token or two until the message ends.
 		live = { up: sent(message), down: Math.max(message.usage?.output ?? 0, streamedEstimate(message)) };
 		show(ctx);
 	});
 
-	pi.on("message_end", async (event, ctx) => {
-		if (event.message.role !== "assistant") return;
-		const message = event.message as AssistantMessage;
+	pi.on("message_end", (event, ctx) => {
+		if (startedAt === undefined || event.message.role !== "assistant") return;
+		const { message } = event;
 		done = { up: done.up + sent(message), down: done.down + (message.usage?.output ?? 0) };
 		live = { up: 0, down: 0 };
 		show(ctx);
 	});
 
-	pi.on("agent_end", async (_event, ctx) => stop(ctx));
-	pi.on("session_shutdown", async (_event, ctx) => stop(ctx));
+	pi.on("agent_end", (_event, ctx) => stop(ctx));
+	pi.on("session_shutdown", (_event, ctx) => stop(ctx));
 }

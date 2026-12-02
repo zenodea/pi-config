@@ -588,7 +588,15 @@ class ModalEditor extends CustomEditor {
 	}
 
 	render(width: number): string[] {
-		const lines = this.renderEditor(width);
+		const lines = [...super.render(width)];
+		if (hardwareCursor) {
+			this.syncCursor();
+			if (this.mode === "visual" || this.mode === "vline") this.paintRange(lines, width, this.selected(), "\x1b[7m");
+		}
+		if (this.heard?.dim) {
+			const end = this.heard.at + this.heard.text.length;
+			this.paintRange(lines, width, [end - this.heard.dim, end], DIM, DIM_OFF);
+		}
 		const list = (this as any).renderedAutocompleteHeight ?? 0;
 		if (list <= 0 || list >= lines.length) return lines;
 		const editorRows = lines.length - list;
@@ -606,39 +614,16 @@ class ModalEditor extends CustomEditor {
 		return undefined;
 	}
 
-	private renderEditor(width: number): string[] {
-		const lines = super.render(width);
-		if (lines.length === 0) return lines;
-		if (hardwareCursor) {
-			this.syncCursor();
-			if (this.mode === "visual" || this.mode === "vline") this.paintRange(lines, width, this.selected(), "\x1b[7m");
-		}
-		if (this.heard?.dim) {
-			const end = this.heard.at + this.heard.text.length;
-			this.paintRange(lines, width, [end - this.heard.dim, end], DIM, DIM_OFF);
-		}
-
-		// Add mode indicator to bottom border
+	protected override renderBottomBorder(width: number, hiddenLineCount: number): string {
 		const label = MODE_LABEL[this.shownMode()];
-		// The bottom border follows the visible text rows; an open autocomplete list comes after it.
-		const last = Math.min(lines.length - 1, 1 + ((this as any).renderedVisibleLineCount ?? lines.length));
-		const border = lines[last]!;
-		if (visibleWidth(border) < label.length) return lines;
-
-		// footer.ts publishes the status line, widest variant first; draw it into
-		// the same border. A border carrying its own text (a scroll hint) is left alone.
-		const status = (globalThis as any)[STATUS_LINE]?.() as string[] | undefined;
-		if (status?.length && /^─+$/.test(border.replace(/\x1b\[[0-9;]*m/g, ""))) {
-			const rule = (n: number) => truncateToWidth(border, n, "");
-			const room = width - label.length - 4;
-			const fits = status.find((text) => visibleWidth(text) <= room);
-			const left = fits ?? truncateToWidth(status[status.length - 1]!, room, "…");
-			lines[last] = `${rule(1)} ${left} ${rule(room - visibleWidth(left) + 1)}${this.paintLabel(label)}`;
-			return lines;
-		}
-
-		lines[last] = truncateToWidth(border, width - label.length, "") + this.paintLabel(label);
-		return lines;
+		const space = width - label.length;
+		if (space < 0) return super.renderBottomBorder(width, hiddenLineCount);
+		const mode = this.paintLabel(label);
+		// A scroll hint takes precedence; let pi fit it to the space beside the label.
+		const status: string | undefined = !hiddenLineCount && space > 4 ? (globalThis as any)[STATUS_LINE]?.() : undefined;
+		if (!status) return super.renderBottomBorder(space, hiddenLineCount) + mode;
+		const left = truncateToWidth(status, space - 4, "…");
+		return `${this.borderColor("─")} ${left} ${this.borderColor("─".repeat(space - 3 - visibleWidth(left)))}${mode}`;
 	}
 }
 
