@@ -815,7 +815,10 @@ export class ChatScreen implements Component, Focusable {
 				const unread = this.unread(row);
 				line = `  ${theme.fg("dim", "#")} ${row.channel}${waiting ? `  ${theme.fg("warning", `⚑ ${waiting}`)}` : ""}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}${DRAFTS.has(`#${row.channel}`) ? theme.fg("dim", "  ✎") : ""}`;
 			}
-			return on ? theme.bg("selectedBg", truncateToWidth(theme.bold(line), left, "…", true)) : line;
+			if (!on) return line;
+			// Among the channels the picked place is where the keys go: a bar before it, and the row lit. Inside it, it is only named as the open one.
+			if (this.side !== "channels" || this.asking) return theme.bold(line);
+			return theme.bg("selectedBg", truncateToWidth(theme.bold(line.startsWith(" ") ? `${theme.fg("accent", "▌")}${line.slice(1)}` : line), left, "…", true));
 		});
 		const first = Math.max(0, Math.min(this.at - Math.floor((height - 2) / 2), rows.length - (height - 2)));
 		const sidebar = this.column(theme.bold(this.title), rows.slice(first), [], left, height);
