@@ -32,7 +32,8 @@
  *                     it when something arrives while it is idle.
  *
  *   worktree "new"  the child works in its own git worktree, <repo>-wt/<name>,
- *                   on branch pi/<name>; closing removes it only when clean
+ *                   on branch pi/<name>; closing removes it only when clean,
+ *                   and its branch only when merged
  *   tier            quick | standard | deep | ultra sets the child's thinking,
  *                   and its model when settings.json names one:
  *                   "subagentTiers": { "quick": { "model": "openai/gpt-6-luna" } }
@@ -46,16 +47,16 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
-import { type Agent, type Asker, change, type Chat, chatFile, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
+import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
 /** How often a pi I started myself keeps house. */
@@ -178,12 +179,20 @@ async function createWorktree(pi: ExtensionAPI, cwd: string, name: string): Prom
 	return found;
 }
 
-/** Remove the worktree when it has nothing uncommitted. The branch always stays. */
+/** Remove the worktree when it has nothing uncommitted, and then its branch when that is merged into the main checkout. */
 async function releaseWorktree(pi: ExtensionAPI, worktree: Worktree): Promise<string> {
 	const status = await git(pi, worktree.path, "status", "--porcelain");
 	if (status.ok && status.out) return ` Kept its worktree ${worktree.path}: it has uncommitted changes. Branch ${worktree.branch}.`;
-	if (status.ok && (await git(pi, worktree.root, "worktree", "remove", worktree.path)).ok) return ` Removed its worktree; branch ${worktree.branch} keeps its commits.`;
-	return ` Could not remove its worktree ${worktree.path}; branch ${worktree.branch}.`;
+	if (!status.ok || !(await git(pi, worktree.root, "worktree", "remove", worktree.path)).ok) return ` Could not remove its worktree ${worktree.path}; branch ${worktree.branch}.`;
+	try {
+		// The folder the worktrees are in goes with the last of them.
+		rmdirSync(dirname(worktree.path));
+	} catch {
+		// Others are still in it.
+	}
+	// -d deletes a branch only when what is checked out in the main checkout has all its commits.
+	if ((await git(pi, worktree.root, "branch", "-d", worktree.branch)).ok) return ` Removed its worktree and its branch ${worktree.branch}, which is merged.`;
+	return ` Removed its worktree; branch ${worktree.branch} is not merged and keeps its commits.`;
 }
 
 // ── children ────────────────────────────────────────────────────────────────
@@ -203,12 +212,12 @@ ${instructions ?? ""}
 </subagent_instructions>
 
 <subagent_role>
-You are the subagent "${name}", started by the agent "${parent}". You run in your own terminal tab, and you are a member of the project's chat: your tasks reach you as messages that start with [chat ... from ${parent}@...], and each time your run ends your final answer is posted to the chat as your report to ${parent}. The user may also type to you here.${tree}
+You are the subagent "${name}", started by the agent "${parent}". You run in your own terminal tab, and you are a member of the project's chat: your tasks reach you as messages that start with [chat ... from ${parent}@...], and each time your run ends your final answer is posted to the chat as your report to ${parent}, unless you settled a task of ${parent}'s in that run. The user may also type to you here.${tree}
 
 Your report:
 - Starts with "Outcome: succeeded" or "Outcome: failed". Never leave a failure only in the prose.
 - Then says what changed (the files), how you checked it (the command you ran and what it showed), and what is left.
-- Is your final answer, once, when the task is done or cannot go on. It reaches ${parent} by itself: do not also send it, or an acknowledgement, through the chat. To ask ${parent} or another agent something and keep working, use the chat tool instead of ending your run. What you find on the way about a task goes in that task's thread, not in a direct message.
+- Goes where your work came from. For a task in the chat: complete or fail the task with it, in full, and end your run with one line; ${parent} is told the task's result and is sent nothing more. For anything else: it is your final answer, once, when the work is done or cannot go on, and it reaches ${parent} by itself. Either way, do not also send it, or an acknowledgement, through the chat. To ask ${parent} or another agent something and keep working, use the chat tool instead of ending your run. What you find on the way about a task goes in that task's thread, not in a direct message.
 
 Stay within the files your task owns. If the task is wrong, unclear, or clashes with other work, say so in your report instead of guessing. Run the task's acceptance check yourself before you report success.
 </subagent_role>
@@ -262,7 +271,7 @@ ${instructions ?? ""}
 </subagent_instructions>
 
 <subagent_role>
-You are the subagent "${name}", started by the agent "${parent}". You run in your own terminal tab, and you are a member of the project's chat, which other agents share. What they tell you reaches you by itself, as text that starts with [chat ... from ${parent}@...]: your tasks arrive that way. Each time your run ends, your final answer is posted to the chat as your report to ${parent}. The user may also type to you here.${tree}
+You are the subagent "${name}", started by the agent "${parent}". You run in your own terminal tab, and you are a member of the project's chat, which other agents share. What they tell you reaches you by itself, as text that starts with [chat ... from ${parent}@...]: your tasks arrive that way. Each time your run ends, your final answer is posted to the chat as your report to ${parent}, unless you settled a task of ${parent}'s in that run. The user may also type to you here.${tree}
 
 To use the chat yourself, run this command in your shell (it is already allowed):
   ${launcher} say "@${parent} which library should I use?"   say something; @name or @everyone decides who is told now
@@ -275,7 +284,7 @@ Use it to ask ${parent} or another agent something and keep working. A message f
 Your report:
 - Starts with "Outcome: succeeded" or "Outcome: failed". Never leave a failure only in the prose.
 - Then says what changed (the files), how you checked it (the command you ran and what it showed), and what is left.
-- Is your final answer, once, when the task is done or cannot go on. It reaches ${parent} by itself: do not also send it, or an acknowledgement, through the chat.
+- Goes where your work came from. For a task in the chat: complete or fail the task with it, in full, and end your run with one line; ${parent} is told the task's result and is sent nothing more. For anything else: it is your final answer, once, when the work is done or cannot go on, and it reaches ${parent} by itself. Either way, do not also send it, or an acknowledgement, through the chat.
 
 Stay within the files your task owns. If the task is wrong, unclear, or clashes with other work, say so in your report instead of guessing. Run the task's acceptance check yourself before you report success.
 </subagent_role>
@@ -398,7 +407,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** Open the child's tab, then put it and its first message in the chat. */
-	const start = async (ctx: ExtensionContext, me: Who, name: string, text: string, options: { harness: "pi" | "claude"; model: string; thinking: string; profile?: Profile; instructions?: string; worktree?: Worktree }): Promise<void> => {
+	const start = async (ctx: ExtensionContext, me: Who, name: string, text: string, options: { harness: "pi" | "claude"; model: string; thinking: string; profile?: Profile; instructions?: string; worktree?: Worktree; job?: Thread }): Promise<void> => {
 		const file = chatFile(getAgentDir(), projectOf(ctx));
 		const files = mkdtempSync(join(tmpdir(), "pi-subagent-"));
 		const promptFile = join(files, `${name}.md`);
@@ -430,16 +439,19 @@ export default function (pi: ExtensionAPI) {
 			const team = chat.isLead(me.name) ? undefined : (chat.teamOf(me.name) ?? `${me.name}-team`);
 			if (team && !chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
 			if (team) add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
-			add({ type: "agent", by: me.id, at: now, name, parent: me.name, color: chat.freeColor(name), block, harness: options.harness, purpose: firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
-			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [name] });
+			add({ type: "agent", by: me.id, at: now, name, parent: me.name, color: chat.freeColor(name), block, harness: options.harness, purpose: options.job?.title ?? firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
+			// Started on a task, it is told of the task, which is its instructions; a message says only what the task does not.
+			if (options.job) add({ type: "offer", by: me.id, at: now, task: options.job.id, to: [name] });
+			if (text) add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [name] });
 		});
 	};
 
 	/** Say something to a running agent: in my team channel when it is one of mine, otherwise in main. */
-	const tell = (file: string, me: Who, agent: Agent, text: string) =>
+	const tell = (file: string, me: Who, agent: Agent, text: string, job?: Thread) =>
 		change(file, (chat, add, now) => {
 			const team = agent.parent === me.name ? chat.teamOf(me.name) : undefined;
-			add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [agent.name] });
+			if (job) add({ type: "offer", by: me.id, at: now, task: job.id, to: [agent.name] });
+			if (text) add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [agent.name] });
 		});
 
 	/** The pane of the agent the user started: mine, unless I am a subagent, which was told it. */
@@ -470,7 +482,10 @@ export default function (pi: ExtensionAPI) {
 		let said = started.length ? ` Closed with it: ${started.map((other) => other.name).join(", ")}.` : "";
 		for (const one of [...started, agent]) {
 			await onBlock(one, "block", "close");
-			change(file, (_chat, add, now) => add({ type: "gone", by: me.id, at: now, name: one.name }));
+			// A pi child says it is gone itself as its tab closes.
+			change(file, (chat, add, now) => {
+				if (!chat.agents.get(one.name)?.gone) add({ type: "gone", by: me.id, at: now, name: one.name });
+			});
 			if (one.files) rmSync(one.files, { recursive: true, force: true });
 			if (one.worktree) said += await releaseWorktree(pi, one.worktree);
 		}
@@ -494,14 +509,16 @@ export default function (pi: ExtensionAPI) {
 		return (
 			"Run named subagents alongside you, each a pi (or, with harness \"claude\", a Claude Code) in its own terminal tab that the user can watch and type into. " +
 			"message starts the named child, or says something to one that is running, and returns immediately. " +
-			"wait blocks until a report arrives or no child is working; the report is delivered as a separate message that starts with [chat #n report from name@...]. " +
+			"With task, the child is started on a task of the chat (or one that is running is handed it): the task is its instructions, so leave message out unless there is something the task does not say. " +
+			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
+			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run. " +
-			"close closes its tab; using the name again starts a fresh conversation. " +
+			"close closes its tab; using the name again starts a fresh conversation. Close a child once you have its result and need nothing more from it: an idle child keeps its tab and counts toward the limit. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own git worktree on branch pi/<name>, so children working at the same time never edit the same checkout; ' +
-			"closing it removes the worktree only when clean, and the branch stays for you to merge.\n" +
-			"A new child's message is its spec, complete on its own: the target, the change, constraints, the files it owns " +
+			"closing it removes the worktree only when clean, and its branch only when you have merged it, so merge before you close.\n" +
+			"A new child's task or message is its spec, complete on its own: the target, the change, constraints, the files it owns " +
 			'(two children never own the same files; give children that edit at the same time worktree "new"), and the check that proves it is done. ' +
 			"A report is a claim, not proof: check it (run the acceptance check, read the diff) before you rely on it, and merge a worktree child's branch yourself. " +
 			"After a child fails the same task three times, rewrite the task (smaller, or with what the failures taught) instead of sending it again.\n" +
@@ -520,7 +537,8 @@ export default function (pi: ExtensionAPI) {
 			parameters: Type.Object({
 				action: StringEnum(["message", "wait", "status", "stop", "close"] as const),
 				agent: Type.Optional(Type.String({ description: "Child name: 1–64 lowercase letters, digits, - or _. Required except for wait and status." })),
-				message: Type.Optional(Type.String({ description: "The task or follow-up to send with action message." })),
+				message: Type.Optional(Type.String({ description: "The task or follow-up to send with action message. Optional with task." })),
+				task: Type.Optional(Type.Number({ description: "With action message: the id of a ready task in the chat to start the child on, or to hand to a running one." })),
 				instructions: Type.Optional(Type.String({ description: "Extra system instructions for a new child." })),
 				model: Type.Optional(Type.String({ description: "Model override for a new child." })),
 				effort: Type.Optional(Type.String({ description: "Thinking level override for a new child." })),
@@ -542,13 +560,16 @@ export default function (pi: ExtensionAPI) {
 
 				switch (params.action) {
 					case "message": {
-						const text = params.message?.trim();
-						if (!text) throw new Error("Give the subagent a non-empty message.");
+						const text = params.message?.trim() ?? "";
+						if (!text && params.task === undefined) throw new Error("Give the subagent a message, or a task to start on.");
 						const chat = await refresh(ctx);
+						const job = params.task === undefined ? undefined : chat.threads.find((thread) => thread.task && thread.id === params.task);
+						if (params.task !== undefined && !job) throw new Error(`No task has the id ${params.task}. Create it with the chat tool first.`);
+						if (job && chat.state(job, Date.now()) !== "ready") throw new Error(`#${job.id} is ${chat.state(job, Date.now())}, so nobody can start on it.`);
 						const existing = chat.agents.get(name!);
 						if (existing && !existing.gone) {
 							if (params.worktree) throw new Error(`'${name}' is already running${existing.worktree ? ` in ${existing.worktree.path}` : ""}; worktree only applies when a child starts.`);
-							tell(file, me, existing, text);
+							tell(file, me, existing, text, job);
 							// Its report goes to whoever started it.
 							return ok(existing.parent === me.name ? `Sent a message to subagent '${name}'. It is working alongside you; its report will arrive separately.` : `Sent a message to '${name}', a subagent of ${existing.parent}: its report goes there, so ask it to answer you in the chat if you need an answer.`);
 						}
@@ -563,9 +584,9 @@ export default function (pi: ExtensionAPI) {
 						const { model, note } = harness === "claude" ? { model: params.model ?? "", note: "" } : pickModel(ctx, wanted, params.model ? "call" : chosen?.model ? "tier" : "profile");
 						const thinking = harness === "claude" ? "" : (params.effort ?? chosen?.thinking ?? profile?.thinking ?? pi.getThinkingLevel());
 						const worktree = params.worktree ? await createWorktree(pi, ctx.cwd, name!) : undefined;
-						await start(ctx, me, name!, text, { harness, model, thinking, profile, instructions: params.instructions, worktree });
+						await start(ctx, me, name!, text, { harness, model, thinking, profile, instructions: params.instructions, worktree, job });
 						const tree = worktree ? ` It works in ${worktree.path} on branch ${worktree.branch}.` : "";
-						return ok(`Started subagent '${name}' in its own tab. It is working alongside you; its report will arrive separately.${note}${tree}`, { agent: name, model, thinking });
+						return ok(`Started subagent '${name}' in its own tab${job ? `, on task #${job.id}` : ""}. It is working alongside you; its ${job ? "result" : "report"} will arrive separately.${note}${tree}`, { agent: name, model, thinking });
 					}
 					case "wait": {
 						const mine = (chat: Chat) => live(chat).filter((agent) => agent.parent === me.name && (!name || agent.name === name));
@@ -574,11 +595,17 @@ export default function (pi: ExtensionAPI) {
 						for (let round = 0; ; round++) {
 							// Every few seconds, also see whether a tab was closed under a child that never reported.
 							const chat = round % 6 === 5 ? await refresh(ctx) : readChat(file);
-							const reported = chat.threads.some((thread) => thread.report && thread.seq > from && isFor(me, thread.to) && (!name || thread.by.startsWith(`${name}@`)));
+							// A result is a report, or how a task I made ended.
+							const reported = chat.threads.some(
+								(thread) =>
+									(thread.report && thread.seq > from && isFor(me, thread.to) && (!name || thread.by.startsWith(`${name}@`))) ||
+									(thread.task && thread.settled > from && thread.base !== "open" && chat.nameNow(thread.by.split("@")[0]!) === me.name && (!name || thread.settledBy?.startsWith(`${name}@`))),
+							);
 							if (reported || !mine(chat).some(isWorking)) {
-								// The report reaches this conversation before the next model call.
+								// The result reaches this conversation before the next model call.
 								pi.events.emit(POLL, undefined);
-								return ok(reported ? "A subagent report arrived. It follows this result." : "No subagent is working and no report is waiting. Continue, or end your turn.", { agents });
+								const idle = mine(chat).map((agent) => agent.name);
+								return ok(reported ? "A subagent's result arrived. It follows this result." : `No subagent is working and no result is waiting.${idle.length ? ` Still open: ${idle.join(", ")}. Close the ones you need nothing more from.` : ""} Continue, or end your turn.`, { agents });
 							}
 							await new Promise((resolve) => setTimeout(resolve, 500));
 							if (signal?.aborted) throw new Error("The wait was cancelled.");

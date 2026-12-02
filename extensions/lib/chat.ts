@@ -130,8 +130,9 @@ export interface Thread {
 	holder?: string;
 	/** Who blocked it for a person, and so who goes on once it is decided. */
 	blocker?: string;
-	/** Who completed it, failed it or blocked it: whoever last settled it. */
+	/** Who completed it, failed it or blocked it: whoever last settled it, and where in the chat. */
 	settledBy?: string;
+	settled: number;
 	epoch: number;
 	until: number;
 	/** The result, the reason it failed, or what it is blocked on. */
@@ -182,6 +183,8 @@ export interface Lead {
 /** A subagent: a pi in its own Rex tab. */
 export interface Agent {
 	name: string;
+	/** Its place in the chat: the count of events up to its start. */
+	seq: number;
 	/** The name of the agent that started it; its reports go there. */
 	parent: string;
 	/** The Rex pane it runs in. */
@@ -455,6 +458,7 @@ export class Chat {
 				dm: event.dm === true,
 				needs: Array.isArray(event.needs) ? event.needs.filter((need): need is number => typeof need === "number") : [],
 				base: "open",
+				settled: 0,
 				epoch: 0,
 				until: 0,
 				outcome: "",
@@ -480,6 +484,7 @@ export class Chat {
 				thinking: textOf(event, "thinking") ?? "",
 				worktree: tree && typeof tree.root === "string" && typeof tree.path === "string" && typeof tree.branch === "string" && typeof tree.cwd === "string" ? { root: tree.root, path: tree.path, branch: tree.branch, cwd: tree.cwd } : undefined,
 				files: textOf(event, "files") ?? "",
+				seq: this.seq,
 				startedAt: numberOf(event, "at") ?? 0,
 				told: this.seq,
 				reported: 0,
@@ -564,6 +569,7 @@ export class Chat {
 			if (!to || !BASES.includes(to)) return;
 			thread.base = to as Base;
 			thread.settledBy = by;
+			thread.settled = this.seq;
 			thread.blocker = thread.base === "blocked" ? thread.holder : undefined;
 			thread.holder = undefined;
 			thread.outcome = textOf(event, "text") ?? "";
@@ -831,14 +837,20 @@ export interface Asker {
 export const askerOf = (event: ChatEvent, seq: number): Asker => ({ from: nameOf(textOf(event, "by") ?? ""), seq, work: event.type === "message" && event.dm !== true });
 
 /**
- * Whether a subagent's run was its parent's business, given what reached it from the chat during the
- * run. It was when nothing did (it was started, or typed to in its tab), or when its parent gave it
+ * Whether a subagent owes its parent a report of a run, given what reached it from the chat during the
+ * run. It does when nothing did (it was started, or typed to in its tab), or when its parent gave it
  * work. When its parent only talked with it, what it answered in the chat is the answer, and its final
- * answer goes to its parent only if it answered nothing there. When only others wrote to it, it was not.
+ * answer goes to its parent only if it answered nothing there. When only others wrote to it, it does not.
+ * Nor when it settled a task of its parent's in the run and its parent wrote nothing to it since: the
+ * result is on the task, and its parent was told of it.
  */
 export function ranForParent(chat: Chat, me: string, parent: string, askers: Asker[]): boolean {
 	const isParent = (name: string) => chat.nameNow(nameOf(name)) === chat.nameNow(parent);
-	const asked = askers.filter((asker) => isParent(asker.from));
+	const agent = chat.agents.get(me);
+	const runFrom = Math.max(agent?.seq ?? 0, agent?.reported ?? 0);
+	const settled = Math.max(0, ...chat.threads.filter((thread) => thread.task && thread.base !== "open" && thread.settled > runFrom && nameOf(thread.settledBy ?? "") === me && isParent(thread.by)).map((thread) => thread.settled));
+	const asked = askers.filter((asker) => isParent(asker.from) && asker.seq > settled);
+	if (settled && !asked.length) return false;
 	if (!askers.length || asked.some((asker) => asker.work)) return true;
 	if (!asked.length) return false;
 	const answered = (said: { by: string; seq: number; to: string[] }) => said.seq > asked[0]!.seq && nameOf(said.by) === me && said.to.some(isParent);

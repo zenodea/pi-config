@@ -253,7 +253,13 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 			record("task", { id, title: item.title, ...inside(where), ...(item.text ? { text: item.text } : {}), ...(item.needs.length ? { needs: item.needs } : {}), ...(to.length ? { to } : {}), ...(tell.length < to.length ? { tell } : {}) });
 			if (tell.length < to.length) offers.push(`#${id}: ${tell.length ? `told to ${tell.join(", ")}` : "all it is for are at work"}; the others take it when they finish.`);
 			// Who made the task knows it reached its agent, and does not send it again as a message.
-			else if (to.length) offers.push(`#${id}: ${to.join(", ")} ${to.length > 1 ? "were" : "was"} told of it and claims it: no message is needed as well.`);
+			else {
+				const running = to.filter((name) => chat.isLead(name) || chat.agents.get(name)?.gone === false);
+				const absent = to.filter((name) => !running.includes(name));
+				if (running.length) offers.push(`#${id}: ${running.join(", ")} ${running.length > 1 ? "were" : "was"} told of it and claims it: no message is needed as well.`);
+				// One that is not running yet is started on the task, and not with the same words again.
+				if (absent.length) offers.push(`#${id}: ${absent.join(", ")} ${absent.length > 1 ? "are" : "is"} not running. Start it on the task (subagent, task ${id}, no message): the task is its instructions.`);
+			}
 			return id;
 		};
 		const text = params.text?.trim() ?? "";

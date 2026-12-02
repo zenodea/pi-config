@@ -98,7 +98,8 @@ export async function startPi(brain, { settings = {}, files = {}, env = {}, rex 
 
 	const proc = spawn(process.execPath, [piCli, "--mode", "rpc", "--no-session"], {
 		cwd,
-		env: { ...process.env, ...rexEnv, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env },
+		// Run from a subagent's tab, a test must not hand that agent's own settings (its name, parent, project) to the pi it starts.
+		env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PI_"))), ...rexEnv, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env },
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 	const events = [];
