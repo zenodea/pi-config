@@ -696,12 +696,22 @@ export class ChatScreen implements Component, Focusable {
 		return spans;
 	}
 
-	/** A column as it is shown: with the text marked in it lit. Its lines are kept, to read the marked text from. */
+	/**
+	 * While I am choosing among the channels, what is in them stands back: its lines lose their colours
+	 * and are dim. A picture stays as it is.
+	 */
+	private faded(lines: string[]): string[] {
+		if (this.side !== "channels" || this.asking) return lines;
+		return lines.map((line) => (line.includes(PICTURE) ? line : this.theme.fg("dim", line.replace(/\x1b\[[0-9;]*m/g, ""))));
+	}
+
+	/** A column as it is shown: dim while I am choosing a place, and with the text marked in it lit. Its lines are kept, to read the marked text from. */
 	private lit(lines: string[], from: number, width: number): string[] {
 		this.drawn.set(from, lines);
-		if (this.marked?.from !== from) return lines;
+		const shown = this.faded(lines);
+		if (this.marked?.from !== from) return shown;
 		const spans = this.spans(width);
-		return lines.map((line, i) => {
+		return shown.map((line, i) => {
 			const span = spans.get(i - 2);
 			if (!span || line.includes(PICTURE)) return line;
 			const [a, b] = span;
@@ -839,7 +849,7 @@ export class ChatScreen implements Component, Focusable {
 		}
 		// A direct message that has no first message yet: only who it is to, and the box.
 		if ("draft" in place) {
-			const drafted = this.column(theme.bold(place.draft), [], [...failed, ...offered, ...this.box("Message", rest, this.side !== "channels")], rest, height);
+			const drafted = this.faded(this.column(theme.bold(place.draft), [], [...failed, ...offered, ...this.box("Message", rest, this.side !== "channels")], rest, height));
 			return sidebar.map((line, i) => `${line}${rule}${drafted[i]}`);
 		}
 		// On the fold there is nothing to read and nowhere to write.
