@@ -30,7 +30,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { copyToClipboard, type ExtensionAPI, type ExtensionContext, getAgentDir, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Markdown, Text, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
@@ -344,6 +344,7 @@ export default function (pi: ExtensionAPI) {
 							say: (text, id, channel) => done(me({ action: "say", text, id, channel })),
 							channel: (name, members) => done(me({ action: "channel", channel: name, to: members })),
 							dm: (name, text) => done(me({ action: "dm", to: [name], text })),
+							copy: (text) => void copyToClipboard(text).catch(() => undefined),
 							figure: (name) => {
 								try {
 									return readFileSync(join(figuresDir(), basename(name))).toString("base64");
