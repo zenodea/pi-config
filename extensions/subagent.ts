@@ -441,9 +441,10 @@ export default function (pi: ExtensionAPI) {
 			if (team && !chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
 			if (team) add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
 			add({ type: "agent", by: me.id, at: now, name, parent: me.name, color: chat.freeColor(name), block, harness: options.harness, purpose: options.job?.title ?? firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
-			// Started on a task, it is told of the task, which is its instructions; a message says only what the task does not.
+			// Started on a task, it is told of the task, which is its instructions; a message says only what the task does not, under the task.
 			if (options.job) add({ type: "offer", by: me.id, at: now, task: options.job.id, to: [name] });
-			if (text) add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [name] });
+			if (text && options.job) add({ type: "reply", by: me.id, at: now, on: options.job.id, text, to: [name] });
+			else if (text) add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [name] });
 		});
 	};
 
@@ -451,8 +452,10 @@ export default function (pi: ExtensionAPI) {
 	const tell = (file: string, me: Who, agent: Agent, text: string, job?: Thread) =>
 		change(file, (chat, add, now) => {
 			const team = agent.parent === me.name ? chat.teamOf(me.name) : undefined;
+			// What is said with a task goes under the task.
 			if (job) add({ type: "offer", by: me.id, at: now, task: job.id, to: [agent.name] });
-			if (text) add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [agent.name] });
+			if (text && job) add({ type: "reply", by: me.id, at: now, on: job.id, text, to: [agent.name] });
+			else if (text) add({ type: "message", by: me.id, at: now, id: chat.nextId(), text, ...(team ? { channel: team } : {}), to: [agent.name] });
 		});
 
 	/** The pane of the agent the user started: mine, unless I am a subagent, which was told it. */
@@ -510,7 +513,7 @@ export default function (pi: ExtensionAPI) {
 		return (
 			"Run named subagents alongside you, each a pi (or, with harness \"claude\", a Claude Code) in its own terminal tab that the user can watch and type into. " +
 			"message starts the named child, or says something to one that is running, and returns immediately. " +
-			"With task, the child is started on a task of the chat (or one that is running is handed it): the task is its instructions, so leave message out unless there is something the task does not say. " +
+			"With task, the child is started on a task of the chat (or one that is running is handed it): the task is its instructions, so leave message out unless there is something the task does not say; what you do say goes in the task's thread. " +
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
@@ -539,7 +542,7 @@ export default function (pi: ExtensionAPI) {
 				action: StringEnum(["message", "wait", "status", "stop", "close"] as const),
 				agent: Type.Optional(Type.String({ description: "Child name: 1–64 lowercase letters, digits, - or _. Required except for wait and status." })),
 				message: Type.Optional(Type.String({ description: "The task or follow-up to send with action message. Optional with task." })),
-				task: Type.Optional(Type.Number({ description: "With action message: the id of a ready task in the chat to start the child on, or to hand to a running one." })),
+				task: Type.Optional(Type.Number({ description: "With action message: the id of a task in the chat to start the child on, or to hand to a running one." })),
 				instructions: Type.Optional(Type.String({ description: "Extra system instructions for a new child." })),
 				model: Type.Optional(Type.String({ description: "Model override for a new child." })),
 				effort: Type.Optional(Type.String({ description: "Thinking level override for a new child." })),
@@ -566,7 +569,6 @@ export default function (pi: ExtensionAPI) {
 						const chat = await refresh(ctx);
 						const job = params.task === undefined ? undefined : chat.threads.find((thread) => thread.task && thread.id === params.task);
 						if (params.task !== undefined && !job) throw new Error(`No task has the id ${params.task}. Create it with the chat tool first.`);
-						if (job && chat.state(job, Date.now()) !== "ready") throw new Error(`#${job.id} is ${chat.state(job, Date.now())}, so nobody can start on it.`);
 						const existing = chat.agents.get(name!);
 						if (existing && !existing.gone) {
 							if (params.worktree) throw new Error(`'${name}' is already running${existing.worktree ? ` in ${existing.worktree.path}` : ""}; worktree only applies when a child starts.`);
