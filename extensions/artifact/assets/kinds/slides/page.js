@@ -3,36 +3,8 @@
 (() => {
   const K = typeof module === "object" ? require("../shared/common.js") : ArtifactPage;
   const E = typeof module === 'object' ? require('../shared/kind-edit.js') : KindEdit;
-  const layouts = ['title', 'bullets', 'code', 'image', 'two-column', 'free'];
-  const fonts = ['system-ui', 'serif', 'sans-serif', 'monospace'];
-  const themeColors = ['background', 'foreground', 'accent'];
-  const color = (v, path) => K.check(v, path, typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v), 'a #rrggbb color');
-  const strings = (value, path) => K.each(value, path, E.plain);
-  const column = (value, path) => Array.isArray(value) ? strings(value, path) : E.plain(value, path);
-  const fields = {bullets: strings, code: E.plain, language: K.string, image: K.asset,
-    left: column, right: column, notes: E.plain, html: E.plain};
-  const required = {bullets: ["bullets"], code: ["code"], image: ["image"], "two-column": ["left", "right"], free: ["html"]};
-
-  function validate(source) {
-    const value = K.object(K.json(source), "content");
-    K.string(value.title, "title");
-    K.check(value.slides, "slides", K.array(value.slides, "slides").length > 0, "at least one slide");
-    if (value.theme !== undefined) {
-      K.object(value.theme, 'theme');
-      for (const key of themeColors) K.optional(color, value.theme, key, 'theme');
-      K.optional((v, p) => K.choice(v, p, fonts), value.theme, 'font', 'theme');
-    }
-    K.each(value.slides, "slides", (slide, path) => {
-      K.object(slide, path);
-      K.choice(slide.layout, `${path}.layout`, layouts);
-      E.plain(slide.title, `${path}.title`);
-      for (const [key, fn] of Object.entries(fields)) {
-        if (required[slide.layout]?.includes(key)) fn(slide[key], `${path}.${key}`);
-        else K.optional(fn, slide, key, path);
-      }
-    });
-    return value;
-  }
+  const {layouts, fonts, themeColors} = K;
+  const validate = source => K.parse('slides', source);
 
   function change(model, action) {
     let slides = model.slides.slice();

@@ -3,65 +3,8 @@
 (() => {
   const K = typeof module === "object" ? require("../shared/common.js") : ArtifactPage;
   const E = typeof module === "object" ? require("../shared/kind-edit.js") : KindEdit;
-  const types = ["number", "table", "bar", "line", "text"];
-  const scalar = value => value === null || ["string", "boolean"].includes(typeof value) || Number.isFinite(value);
-  const strings = (v, p) => K.each(v, p, K.string);
-  const positive = (v, p) => K.check(v, p, K.number(v, p) > 0, "a positive number of seconds");
-  const text = (v, p) => K.check(v, p, typeof v === "string", "a string");
-  const delta = (v, p) => K.check(v, p, typeof v === "string" || Number.isFinite(v), "a string or finite number");
-  const series = (v, p) => {
-    K.check(v, p, K.array(v, p).length > 0, "at least one chart point");
-    K.each(v, p, (point, path) => {
-      K.object(point, path);
-      K.string(point.label, `${path}.label`);
-      K.number(point.value, `${path}.value`);
-    });
-  };
-  function rows(v, p, columns) {
-    K.each(v, p, (row, path) => {
-      const size = K.array(row, path).length;
-      if (columns && size !== columns.length) K.bad(path, `expected ${columns.length} cells to match columns`);
-      K.each(row, path, (cell, key) => K.check(cell, key, scalar(cell), "a string, finite number, boolean or null"));
-    });
-  }
-  function tabular(value, path) {
-    strings(value.columns, `${path}.columns`);
-    K.check(value.columns, `${path}.columns`, value.columns.length > 0, "at least one column");
-    rows(value.rows, `${path}.rows`, value.columns);
-  }
-  function validate(source) {
-    const value = K.object(K.json(source), "content");
-    K.string(value.title, "title");
-    K.string(value.updated, "updated");
-    K.each(value.tiles, "tiles", (tile, path) => {
-      K.object(tile, path);
-      K.string(tile.title, `${path}.title`);
-      K.choice(tile.type, `${path}.type`, types);
-      K.optional(K.string, tile, "live", path);
-      K.optional(positive, tile, "refreshSeconds", path);
-      K.optional(text, tile, "unit", path);
-      if (tile.layout !== undefined) {
-        const b = K.object(tile.layout, `${path}.layout`);
-        for (const [key, min, max] of [['x', 0, 11], ['y', 0, 999], ['w', 1, 12], ['h', 1, 20]]) {
-          K.check(b[key], `${path}.layout.${key}`, Number.isInteger(b[key]) && b[key] >= min && b[key] <= max, `an integer from ${min} to ${max}`);
-        }
-        K.check(b, `${path}.layout`, b.x + b.w <= 12, 'a tile inside the 12-column grid');
-      }
-      K.optional(delta, tile, "delta", path);
-      if (tile.type === "number" && !tile.live) K.number(tile.value, `${path}.value`);
-      else K.optional(K.number, tile, "value", path);
-      if (tile.type === "table" && (!tile.live || tile.columns !== undefined || tile.rows !== undefined)) tabular(tile, path);
-      else {
-        K.optional(strings, tile, "columns", path);
-        K.optional((v, p) => rows(v, p, tile.columns), tile, "rows", path);
-      }
-      if ((tile.type === "bar" || tile.type === "line") && !tile.live) series(tile.series, `${path}.series`);
-      else K.optional(series, tile, "series", path);
-      if (tile.type === "text" && !tile.live) text(tile.text, `${path}.text`);
-      else K.optional(text, tile, "text", path);
-    });
-    return value;
-  }
+  const {tileTypes: types, plain: text, delta, series, tabular} = K;
+  const validate = source => K.parse('dashboard', source);
 
   // Include zero for bars and snap ticks to multiples of a human-readable step.
   function scale(values, includeZero = false) {

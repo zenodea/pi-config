@@ -273,18 +273,7 @@
   }
 
   const mainTab = {file: 'content.md', title: 'Document'};
-  function tabs(source) {
-    const model = K.object(K.json(source), 'content');
-    K.check(model.tabs, 'tabs', K.array(model.tabs, 'tabs').length > 0, 'at least one tab');
-    const names = new Set();
-    K.each(model.tabs, 'tabs', (tab, p) => {
-      K.object(tab, p); K.string(tab.title, `${p}.title`);
-      const path = K.asset(tab.file, `${p}.file`);
-      K.check(path, `${p}.file`, path === tab.file && /^(?:[\w-]+\/)*[\w.-]+\.md$/.test(path) && !names.has(path), 'a unique canonical .md path');
-      names.add(path);
-    });
-    return model.tabs;
-  }
+  const tabs = source => K.parse('document', source).tabs;
 
   function render(mainSource, {host, runtime, title}) {
     const grid = K.el('div', 'document-grid');
