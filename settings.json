@@ -11,5 +11,6 @@
     "openai/gpt-6.1-sol": "xhigh",
     "openai/gpt-6-luna": "max"
   },
-  "defaultTools": ["+grep", "+find"]
+  "defaultTools": ["+grep", "+find"],
+  "retry": { "maxRetries": 14, "baseDelayMs": 2000, "maxAgentDelayMs": 60000 }
 }
