@@ -51,7 +51,7 @@ How pi looks:
 
 | Extension | What it does |
 |---|---|
-| `modal-editor.ts` | Vim keys in the prompt, and a reading cursor for the transcript. |
+| `modal-editor.ts` | Vim keys in the prompt, a reading cursor for the transcript, and `/` or `//` completion while drafting. |
 | `footer.ts`, `working.ts` | A one-line footer; the working line shows time, tokens and cost. |
 | `grouped.ts` | A turn as one tree: a summary line, then a line per tool call, thought and remark, in order. Click a line to open it. `/grouped` |
 | `welcome.ts` | The picture an empty session opens with: a turning pizza behind the name and version. |
@@ -61,6 +61,12 @@ How pi looks:
 | `fidget.ts` | Letter rain, ember and Tetris while waiting. `/fidget`, `/tetris` |
 
 `extensions/lib/` holds what several of them share.
+
+In insert mode, type `/` at the start of any line or after a space to see commands. For example, `explain /mod` → Tab inserts `/model` without sending the draft. A command at the start of the prompt still runs as usual. Type `//` to list the current directory, or `//extensions/` to list that folder. Commands use the accent color in the prompt; file and folder paths use the link color, even after completion. Tab or Enter on a folder immediately lists its children. Keep choosing folders to descend; choosing a file leaves its relative path in the draft. Slashes inside words and URLs don’t open either menu.
+
+Press Esc just after sending a text prompt to take it out of the current thread and edit it again. This works while Pi is waiting for the first response, not after it has streamed text or thinking or begun a tool call. It won’t overwrite a new draft or queued input. The abandoned turn remains accessible in `/tree`.
+
+In reading mode, `{` and `}` jump to a paragraph and highlight it, including the spaces between sentences. `[` and `]` jump by sentence. Other movements highlight only the sentence under the cursor (one cell in a table, one line in code). `j` and `k` skip blank lines; `y` copies the highlight.
 
 ## Chat projects and workers
 

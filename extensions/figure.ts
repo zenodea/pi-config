@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, colorToHex, Container, getPngDimensions, hyperlink, Image, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { SKIP_MARK } from "./lib/reader.ts";
 
 const PAGE_WIDTH = 880;
 const PAGE_HEIGHT = 3000;
@@ -121,6 +122,10 @@ class FigureView extends Box {
 		}
 		if (caption) this.addChild(new Text(theme.italic(theme.fg("muted", caption)), 0, 0));
 		if (view.expanded || !view.showImages) this.addChild(new Text(theme.fg("dim", hyperlink(figure.source, pathToFileURL(figure.source).href)), 0, 0));
+	}
+
+	render(width: number): string[] {
+		return super.render(width).map((line) => line + SKIP_MARK);
 	}
 }
 

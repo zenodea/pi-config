@@ -29,6 +29,7 @@ import { join } from "node:path";
 import { AssistantMessageComponent, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { label as chatLabel } from "./lib/chat-act.ts";
+import { SKIP_MARK } from "./lib/reader.ts";
 import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, withoutThoughts } from "./lib/grouped.ts";
 import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
@@ -242,7 +243,7 @@ export default function (pi: ExtensionAPI) {
 			// Colour only: the theme's italics for dim text stay out of the tree.
 			const paint = { fg: (color: Parameters<Theme["fg"]>[0], text: string) => this.theme.fg(color, text).replace(/\x1b\[2?3m/g, ""), bold: (text: string) => this.theme.bold(text) };
 			this.rows = draw(paint, calls, width, SPINNER[frame % SPINNER.length]!);
-			return this.rows.map((row) => row.text);
+			return this.rows.map((row) => (row.body ? row.text : SKIP_MARK + row.text));
 		}
 
 		handleMouse(event: TuiMouseEvent) {

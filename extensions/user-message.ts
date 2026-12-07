@@ -9,8 +9,12 @@
 
 import { type ExtensionAPI, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { liveTheme, userBar } from "./lib/live.ts";
+import { parseSent, sentLines } from "./lib/notes.ts";
 
 const ORIGINAL = Symbol.for("dotfiles.pi.user-message.original");
+const NOTES = Symbol.for("dotfiles.pi.user-message.notes");
+const ZONE_START = "\x1b]133;A\x07";
+const ZONE_END = "\x1b]133;B\x07\x1b]133;C\x07";
 // The marks pi puts before a row so a terminal knows where a prompt starts and ends.
 const MARKS = /^(?:\x1b\]133;[A-Z][^\x07]*\x07)*/;
 const BACKGROUND = /\x1b\[48;[0-9;:]*m|\x1b\[49m/g;
@@ -28,6 +32,14 @@ function patch() {
 	prototype.render = function (width: number): readonly string[] {
 		const theme = liveTheme();
 		if (!theme || width < 4) return render.call(this, width);
+		if (this[NOTES] === undefined) {
+			const sent = parseSent(this.text ?? "");
+			this[NOTES] = sent?.notes ?? null;
+			if (sent) {
+				this.text = sent.rest;
+				this.rebuild();
+			}
+		}
 		const pad: number = this.outputPad ?? 1;
 		// pi's rows: a padding row, the text on a background, a padding row. Keep the text.
 		const rows = render.call(this, width - 2 + pad).map((line) => {
@@ -36,15 +48,18 @@ function patch() {
 			const indent = new RegExp(`^((?:\\x1b\\[[0-9;:]*m)*) {0,${pad}}`);
 			return { marks, text: text.replace(indent, "$1"), blank: !text.replace(STYLE, "").trim() };
 		});
-		const first = rows.findIndex((row) => !row.blank);
-		if (first === -1) return render.call(this, width);
-		const last = rows.findLastIndex((row) => !row.blank);
 		const bar = userBar(theme);
-		const lines = rows.slice(first, last + 1).map((row) => `${bar}\x1b[1m${row.text.replaceAll("\x1b[0m", "\x1b[0m\x1b[1m")}\x1b[0m`);
+		const notes = this[NOTES] ? sentLines(theme, this[NOTES], width, bar) : [];
+		const first = rows.findIndex((row) => !row.blank);
+		if (first === -1 && !notes.length) return render.call(this, width);
+		const last = rows.findLastIndex((row) => !row.blank);
+		const body = first === -1 ? [] : rows.slice(first, last + 1).map((row) => `${bar}\x1b[1m${row.text.replaceAll("\x1b[0m", "\x1b[0m\x1b[1m")}\x1b[0m`);
+		const lines = notes.length && body.length ? [...notes, bar.trimEnd(), ...body] : [...notes, ...body];
 		// The marks of the rows that were dropped move to the rows that stay.
-		lines[0] = rows.slice(0, first + 1).map((row) => row.marks).join("") + lines[0];
-		if (last > first) lines[lines.length - 1] = rows[last]!.marks + lines[lines.length - 1];
-		lines[lines.length - 1] = rows.slice(last + 1).map((row) => row.marks).join("") + lines[lines.length - 1];
+		const start = !rows.length ? ZONE_START : first === -1 ? rows[0]!.marks : rows.slice(0, first + 1).map((row) => row.marks).join("");
+		const end = !rows.length ? ZONE_END : first === -1 ? rows.slice(1).map((row) => row.marks).join("") : rows.slice(last + 1).map((row) => row.marks).join("") + (last > first ? rows[last]!.marks : "");
+		lines[0] = start + lines[0];
+		lines[lines.length - 1] = end + lines[lines.length - 1];
 		// A blank row sets a message apart from what came before; the first message has nothing before it.
 		top ??= this;
 		return top === this ? lines : ["", ...lines];

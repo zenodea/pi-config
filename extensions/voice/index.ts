@@ -36,9 +36,11 @@ export type Hear = (words?: Words) => void;
 
 // modal-editor.ts publishes its Hear here.
 const HEAR = Symbol.for("dotfiles.pi.hear");
+const VOICE = Symbol.for("dotfiles.pi.voice");
 
 // The microphone is open.
-let talk: { stop: (now?: boolean) => void } | undefined;
+let talk: { stop: (now?: boolean) => void; hear: Hear } | undefined;
+let warn: (message: string) => void = () => {};
 
 /** Open the microphone and the boxed model; the words go to `hear` until stop(). */
 function listen(hear: Hear, notify: (message: string) => void): { stop: (now?: boolean) => void } {
@@ -91,16 +93,25 @@ function listen(hear: Hear, notify: (message: string) => void): { stop: (now?: b
 	return { stop };
 }
 
+function toggle(hear: Hear | undefined, notify: (message: string) => void): void {
+	if (talk) return talk.stop();
+	if (!hear) return notify("voice: modal-editor.ts is not loaded, so there is nowhere to put the words");
+	talk = { ...listen(hear, notify), hear };
+}
+
+function release(hear: Hear): void {
+	if (talk?.hear === hear) talk.stop(true);
+}
+
 export default function (pi: ExtensionAPI) {
+	(globalThis as any)[VOICE] = { toggle: (hear: Hear) => toggle(hear, warn), release };
+	pi.on("session_start", (_event, ctx) => {
+		warn = (message) => ctx.ui.notify(message, "error");
+	});
 	if (TOGGLE) {
 		pi.registerShortcut(TOGGLE, {
 			description: "Turn voice typing on or off",
-			handler: async (ctx) => {
-				if (talk) return talk.stop();
-				const hear = (globalThis as any)[HEAR] as Hear | undefined;
-				if (!hear) return ctx.ui.notify("voice: modal-editor.ts is not loaded, so there is nowhere to put the words", "error");
-				talk = listen(hear, (message) => ctx.ui.notify(message, "error"));
-			},
+			handler: async (ctx) => toggle((globalThis as any)[HEAR] as Hear | undefined, (message) => ctx.ui.notify(message, "error")),
 		});
 	}
 	pi.on("session_shutdown", () => talk?.stop(true));

@@ -271,6 +271,7 @@ export interface Row {
 	text: string;
 	/** The calls a click on this row opens or closes; empty for a row that does nothing. */
 	ids: string[];
+	body?: true;
 }
 
 /**
@@ -310,7 +311,7 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 		if (runs.length > 1) rows.push({ text: paint.fg("accent", last ? "└ " : "├ ") + runLine(paint, run, width - 2, spinner, "", false), ids: run.ids });
 		const pad = last ? "  " : paint.fg("accent", "│ ");
 		// A click in an open entry's output closes it.
-		if (run.first.open) for (const line of run.first.body) rows.push({ text: pad + line, ids: run.ids });
+		if (run.first.open) for (const line of run.first.body) rows.push({ text: pad + line, ids: run.ids, body: true });
 	}
 	return rows;
 }

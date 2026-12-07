@@ -4,23 +4,23 @@
  * The transcript is read as its rendered rows. Each row is text, a table border,
  * a table row, code, or blank, and is cut into units:
  *   text   sentences, inside paragraphs (blank rows, list items and messages split them)
- *   table  cells; a cell is lit and the rest of its row softly tinted, borders never
+ *   table  just the current cell; borders are skipped
  *   code   one unit per line
  * Paragraphs are text paragraphs, table rows and code blocks; messages start at
  * pi's OSC 133 prompt marks.
  *
  * modal-editor.ts drives it: hjkl move, [ ] sentences, { } paragraphs, ( ) messages.
- * After { or } the whole paragraph is lit, until [ or ] go back to one sentence.
+ * Braces highlight the whole paragraph; other motions highlight just the current unit.
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
 export interface Pos {
 	row: number;
 	col: number;
 }
-interface Span {
+export interface Span {
 	row: number;
 	start: number;
 	end: number;
@@ -34,9 +34,7 @@ interface Box {
 interface Unit {
 	start: Pos;
 	spans: Span[];
-	tint: Span[];
 	box?: Box;
-	// Index into the paragraphs; -1 for lines outside any (tool output).
 	para: number;
 }
 interface Model {
@@ -45,12 +43,15 @@ interface Model {
 	plain: string[];
 	units: Unit[];
 	byRow: Map<number, Unit[]>;
-	byPara: Map<number, Unit[]>;
 	paragraphs: Pos[];
 	messages: Pos[];
+	byPara: Map<number, Unit[]>;
+	texts?: Map<string, Span[][]>;
 }
 
 const MESSAGE_MARK = "\x1b]133;A";
+export const SKIP_MARK = "\x1b_pi:skip\x07";
+const FOCUSED_CURSOR = /\x1b_pi:c\x07(?:\x1b_pi:fc\x07(.*?)(?:\x1b_pi:\/fc\x07|$))?/gs;
 const BULLET = /^([-*•+]|\d+[.)])\s/;
 const ABBREVIATIONS = new Set(["e.g", "i.e", "vs", "etc", "mr", "mrs", "ms", "dr", "st", "no", "approx", "incl", "cf"]);
 // SGR/CSI codes, and OSC/APC strings ended by BEL or ST (hyperlinks use ST, pi's cursor marker is APC).
@@ -60,23 +61,29 @@ const BARS = /^[▌▏▎▍]$/;
 const BARS_ALL = /[▌▏▎▍]/g;
 const LEADING_MARKS = /^(?:\x1b\]133;[A-Z][^\x07]*\x07)+/;
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const before = (a: Pos, b: Pos) => a.row < b.row || (a.row === b.row && a.col < b.col);
 
 // A row as plain characters with their columns; message bars (yours ▌, thinking ▏) read as spaces.
 function chars(plain: string): { ch: string; col: number }[] {
 	const out: { ch: string; col: number }[] = [];
 	let col = 0;
-	for (const ch of plain) {
+	for (const { segment: ch } of graphemes.segment(plain)) {
 		out.push({ ch: BARS.test(ch) ? " " : ch, col });
-		col += Math.max(1, visibleWidth(ch));
+		col += visibleWidth(ch);
 	}
 	return out;
+}
+
+export function spanText(plain: (row: number) => string | undefined, spans: Span[]): string {
+	return spans.map((s) => sliceByColumn((plain(s.row) ?? "").replace(BARS_ALL, " "), s.start, s.end - s.start)).join(" ");
 }
 
 // [first, last+1) columns of the non-space text between two columns.
 function extent(row: { ch: string; col: number }[], from = 0, to = Infinity): [number, number] | undefined {
 	const inside = row.filter((c) => c.col >= from && c.col < to && c.ch.trim());
-	return inside.length ? [inside[0]!.col, inside[inside.length - 1]!.col + 1] : undefined;
+	const last = inside.at(-1);
+	return last ? [inside[0]!.col, last.col + visibleWidth(last.ch)] : undefined;
 }
 
 // Sentence ends: . ! ? … followed (after closing quotes or brackets) by a space or the end.
@@ -103,6 +110,7 @@ function build(rows: string[]): Model {
 	const cells = plain.map(chars);
 	const kind = rows.map((raw, r) => {
 		const s = plain[r]!.replace(BARS_ALL, " ").trim();
+		if (raw.includes(SKIP_MARK)) return "skip";
 		if (!s) return "blank";
 		// Tool output and other boxed messages paint a background from the first column
 		// (your messages too, but those start with their ▌ bar): read them line by line.
@@ -120,34 +128,42 @@ function build(rows: string[]): Model {
 
 	// Inside a markdown code block. A new message or a boxed row ends it, so one
 	// unclosed fence can never swallow the rest of the transcript.
-	let inCode = false;
+	let inCode = false, newCode = false, newMessage = false;
 	for (let r = 0; r < rows.length; ) {
-		if (kind[r] === "box") inCode = false;
+		const firstUnit = units.length;
+		if (kind[r] === "box" || kind[r] === "skip") inCode = false;
 		if (isMessageStart(r)) {
 			inCode = false;
-			let first = r;
-			while (first < rows.length && kind[first] === "blank" && (first === r || !isMessageStart(first))) first++;
-			if (first < rows.length) messages.push({ row: first, col: extent(cells[first]!)?.[0] ?? 0 });
+			newMessage = true;
 		}
 		const k = kind[r];
 		if (k === "fence") {
 			inCode = !inCode;
-			if (inCode && r + 1 < rows.length) paragraphs.push({ row: r + 1, col: extent(cells[r + 1]!)?.[0] ?? 0 });
+			newCode = inCode;
 			r++;
-		} else if (inCode || k === "blank" || k === "box") {
-			const span = k === "blank" ? undefined : extent(cells[r]!);
-			if (span) units.push({ start: { row: r, col: span[0] }, spans: [{ row: r, start: span[0], end: span[1] }], tint: [], para: inCode ? paragraphs.length - 1 : -1 });
+		} else if (inCode || k === "blank" || k === "box" || k === "skip") {
+			const span = k === "blank" || k === "skip" ? undefined : extent(cells[r]!);
+			if (span) {
+				const start = { row: r, col: span[0] };
+				if (inCode && newCode) paragraphs.push(start);
+				newCode = false;
+				units.push({ start, spans: [{ row: r, start: span[0], end: span[1] }], para: inCode ? paragraphs.length - 1 : -1 });
+			}
 			r++;
 		} else if (k === "border" || k === "cell") {
 			r = buildTable(r, kind, cells, units, paragraphs);
 		} else {
 			r = buildParagraph(r, kind, cells, plain, units, paragraphs, isMessageStart);
 		}
+		if (newMessage && units[firstUnit]) {
+			messages.push(units[firstUnit]!.start);
+			newMessage = false;
+		}
 	}
 
 	const byRow = new Map<number, Unit[]>();
 	for (const unit of units) {
-		for (const row of new Set([...unit.spans.map((s) => s.row), ...(unit.box ? range(unit.box.top, unit.box.bottom) : [])])) {
+		for (const { row } of unit.spans) {
 			byRow.set(row, [...(byRow.get(row) ?? []), unit]);
 		}
 	}
@@ -191,15 +207,14 @@ function buildParagraph(r: number, kind: string[], cells: { ch: string; col: num
 				const a = Math.max(s, seg.offset) - seg.offset;
 				const b = Math.min(e, seg.offset + seg.text.length) - seg.offset;
 				if (b <= a) return undefined;
-				const cols = chars(seg.text);
-				const startCol = seg.col + cols[a]!.col;
-				const endCol = seg.col + (b < cols.length ? cols[b]!.col : visibleWidth(seg.text));
+				const startCol = seg.col + visibleWidth(seg.text.slice(0, a));
+				const endCol = seg.col + visibleWidth(seg.text.slice(0, b));
 				return { row: seg.row, start: startCol, end: endCol };
 			})
 			.filter((x): x is Span => !!x);
 	for (const [s, e] of sentenceBreaks(text)) {
 		const spans = spansFor(s, e);
-		if (spans.length) units.push({ start: { row: spans[0]!.row, col: spans[0]!.start }, spans, tint: [], para: paragraphs.length - 1 });
+		if (spans.length) units.push({ start: { row: spans[0]!.row, col: spans[0]!.start }, spans, para: paragraphs.length - 1 });
 	}
 	return row;
 }
@@ -224,21 +239,43 @@ function buildTable(r: number, kind: string[], cells: { ch: string; col: number 
 					return span ? { row, start: span[0], end: span[1] } : undefined;
 				})
 				.filter((x): x is Span => !!x);
-			if (spans.length) rowCells.push({ start: { row: spans[0]!.row, col: spans[0]!.start }, spans, tint: [], box, para: paragraphs.length });
+			if (spans.length) rowCells.push({ start: { row: spans[0]!.row, col: spans[0]!.start }, spans, box, para: paragraphs.length });
 		}
-		for (const cell of rowCells) cell.tint = rowCells.filter((other) => other !== cell).flatMap((other) => other.spans);
 		if (rowCells.length) paragraphs.push(rowCells[0]!.start);
 		units.push(...rowCells);
 	}
 	return r;
 }
 
+// Join sentences on the same rendered row, including the spaces between them.
+function paragraphSpans(units: Unit[]): Span[] {
+	const out: Span[] = [];
+	for (const unit of units) {
+		for (const span of unit.spans) {
+			const last = out.at(-1);
+			if (!unit.box && last?.row === span.row) last.end = span.end;
+			else out.push({ ...span });
+		}
+	}
+	return out;
+}
+
+// Prefer the direction of travel; at an edge, stop on the last readable row.
+function land(model: Model, target: number, col: number, direction: number): Pos | undefined {
+	const at = Math.max(0, Math.min(target, model.length - 1));
+	for (const step of [direction, -direction]) {
+		for (let row = at; row >= 0 && row < model.length; row += step) {
+			if (model.byRow.has(row)) return { row, col: Math.min(col, Math.max(0, visibleWidth(model.plain[row]!) - 1)) };
+		}
+	}
+	return undefined;
+}
+
 export class Reader {
 	cursor: Pos | undefined;
 	private model: Model | undefined;
 	private goalCol = 0;
-	// { } light whole paragraphs (a table row, a code block); [ ] go back to sentences.
-	private wide = false;
+	private wholeParagraph = false;
 
 	get active(): boolean {
 		return this.cursor !== undefined;
@@ -246,11 +283,13 @@ export class Reader {
 
 	stop(): void {
 		this.cursor = undefined;
-		this.wide = false;
 	}
 
 	private load(rows: string[]): Model {
-		if (!this.model || this.model.rows !== rows || this.model.length !== rows.length) this.model = build(rows);
+		if (!this.model || this.model.rows !== rows || this.model.length !== rows.length) {
+			this.model = build(rows);
+			if (this.cursor) this.cursor = land(this.model, this.cursor.row, this.cursor.col, 1);
+		}
 		return this.model;
 	}
 
@@ -262,7 +301,6 @@ export class Reader {
 		let best: Unit | undefined;
 		let distance = Infinity;
 		for (const unit of candidates) {
-			if (unit.box) continue;
 			for (const span of unit.spans.filter((s) => s.row === pos.row)) {
 				const d = pos.col < span.start ? span.start - pos.col : pos.col >= span.end ? pos.col - span.end + 1 : 0;
 				if (d < distance) [best, distance] = [unit, d];
@@ -275,6 +313,7 @@ export class Reader {
 	// viewport (one that covers the middle row wins), else the last unit.
 	start(rows: string[], top: number, height: number): void {
 		const model = this.load(rows);
+		this.wholeParagraph = false;
 		const middle = top + Math.floor(height / 2);
 		let unit: Unit | undefined;
 		let distance = Infinity;
@@ -285,8 +324,14 @@ export class Reader {
 			}
 		}
 		unit ??= model.units[model.units.length - 1];
-		this.cursor = unit ? { ...unit.start } : { row: middle, col: 0 };
-		this.goalCol = this.cursor.col;
+		this.cursor = unit && { ...unit.start };
+		this.goalCol = this.cursor?.col ?? 0;
+	}
+
+	page(rows: string[], delta: number): void {
+		this.wholeParagraph = false;
+		const model = this.load(rows);
+		if (this.cursor && delta) this.cursor = land(model, this.cursor.row + delta, this.goalCol, Math.sign(delta));
 	}
 
 	// One motion. Returns false when the key is not a reader motion.
@@ -294,7 +339,9 @@ export class Reader {
 		const model = this.load(rows);
 		const starts = model.units.map((u) => u.start);
 		const lastCol = (row: number) => Math.max(0, visibleWidth(model.plain[row] ?? "") - 1);
-		let pos = this.cursor ?? { row: 0, col: 0 };
+		if (!starts.length) { this.stop(); return false; }
+		let pos = this.cursor ?? starts[0]!;
+		if (!model.byRow.has(pos.row)) pos = land(model, pos.row, this.goalCol, 1)!;
 		// Forward: the next start after the cursor. Back: the current unit's own start first, as in vim.
 		const jump = (list: Pos[], dir: number, current?: Pos) =>
 			dir > 0
@@ -305,65 +352,105 @@ export class Reader {
 		const motions: Record<string, () => Pos> = {
 			h: () => ({ row: pos.row, col: Math.max(0, pos.col - 1) }),
 			l: () => ({ row: pos.row, col: Math.min(lastCol(pos.row), pos.col + 1) }),
-			j: () => ({ row: Math.min(model.length - 1, pos.row + 1), col: this.goalCol }),
-			k: () => ({ row: Math.max(0, pos.row - 1), col: this.goalCol }),
+			j: () => land(model, pos.row + 1, this.goalCol, 1)!,
+			k: () => land(model, pos.row - 1, this.goalCol, -1)!,
 			"]": () => jump(starts, 1),
 			"[": () => jump(starts, -1, this.unitAt(rows, pos)?.start),
 			"}": () => jump(model.paragraphs, 1),
 			"{": () => jump(model.paragraphs, -1),
 			")": () => jump(model.messages, 1),
 			"(": () => jump(model.messages, -1),
-			gg: () => starts[0] ?? { row: 0, col: 0 },
-			G: () => starts[starts.length - 1] ?? { row: model.length - 1, col: 0 },
+			gg: () => starts[0]!,
+			G: () => starts[starts.length - 1]!,
 			"0": () => ({ row: pos.row, col: 0 }),
 			$: () => ({ row: pos.row, col: lastCol(pos.row) }),
 		};
 		const motion = motions[key];
 		if (!motion) return false;
+		this.wholeParagraph = key === "{" || key === "}";
 		for (let n = 0; n < count; n++) pos = motion();
 		this.cursor = { ...pos };
 		if (key !== "j" && key !== "k") this.goalCol = pos.col;
-		if ("{}[]".includes(key)) this.wide = "{}".includes(key);
 		return true;
 	}
 
-	// What is lit: the unit (with its table row tinted), or its whole paragraph.
-	private lit(rows: string[]): { spans: Span[]; tint: Span[] } | undefined {
+	private lit(rows: string[]): Span[] {
 		const unit = this.cursor && this.unitAt(rows, this.cursor);
-		if (!unit) return undefined;
-		const paragraph = this.wide && unit.para >= 0 ? this.load(rows).byPara.get(unit.para) : undefined;
-		return paragraph ? { spans: paragraph.flatMap((u) => u.spans), tint: [] } : { spans: unit.spans, tint: unit.tint };
+		if (!unit) return [];
+		const paragraph = this.wholeParagraph && this.load(rows).byPara.get(unit.para);
+		return paragraph ? paragraphSpans(paragraph) : unit.spans;
 	}
 
 	// The lit text, for copying.
 	text(rows: string[]): string {
-		const plain = this.load(rows).plain;
-		const spans = this.lit(rows)?.spans ?? [];
-		return spans.map((s) => sliceByColumn(plain[s.row]!.replace(BARS_ALL, " "), s.start, s.end - s.start)).join(" ");
+		return this.selection(rows)?.text ?? "";
 	}
 
-	// Paint the unit, its row tint and the cursor onto the visible screen rows.
-	paint(screen: string[], rows: string[], box: any, scrollTop: number, theme: Theme): string[] {
+	selection(rows: string[]): { spans: Span[]; text: string } | undefined {
+		const plain = this.load(rows).plain;
+		const spans = this.lit(rows);
+		return spans.length ? { spans, text: spanText((r) => plain[r], spans) } : undefined;
+	}
+
+	locate(rows: string[], text: string, near: number): Span[] | undefined {
+		const model = this.load(rows);
+		if (!model.texts) {
+			const texts = new Map<string, Span[][]>();
+			const add = (spans: Span[]) => {
+				const key = spanText((r) => model.plain[r], spans);
+				texts.set(key, [...(texts.get(key) ?? []), spans]);
+			};
+			for (const unit of model.units) add(unit.spans);
+			for (const units of model.byPara.values()) {
+				add(paragraphSpans(units));
+				add(units.flatMap((u) => u.spans)); // older notes joined sentences with a single space
+			}
+			model.texts = texts;
+		}
+		const found = model.texts.get(text) ?? [];
+		return found.reduce<Span[] | undefined>((best, spans) => (!best || Math.abs(spans[0]!.row - near) < Math.abs(best[0]!.row - near) ? spans : best), undefined);
+	}
+
+	paint(screen: string[], rows: string[], box: any, scrollTop: number, theme: Theme, hardware = false): string[] {
+		const model = this.load(rows);
 		if (!this.cursor || !box?.rect) return screen;
 		const lit = this.lit(rows);
 		const { rect } = box;
 		const out = [...screen];
-		const colors = highlightColors(theme);
 		const apply = (spans: Span[], open: string) => {
-			if (!open) return;
 			for (const span of spans) {
 				const y = rect.y + span.row - scrollTop;
 				if (y < rect.y || y >= rect.y + rect.height || out[y] === undefined) continue;
 				out[y] = paintColumns(out[y]!, rect.x + span.start, rect.x + span.end, open);
 			}
 		};
-		if (lit) {
-			apply(lit.tint, colors.tint);
-			apply(lit.spans, colors.strong);
+		apply(lit, readerBackground(theme));
+		// A cursor cell may be part of a wide glyph. Never split that glyph to paint it.
+		const { row, col } = this.cursor;
+		const glyph = chars(model.plain[row]!).findLast(c => c.col <= col)!;
+		const y = rect.y + row - scrollTop;
+		const shown = y >= rect.y && y < rect.y + rect.height && out[y] !== undefined;
+		if (!hardware || !shown) {
+			apply([{ row, start: glyph.col, end: glyph.col + visibleWidth(glyph.ch) }], "\x1b[7m");
+			return out;
 		}
-		apply([{ row: this.cursor.row, start: this.cursor.col, end: this.cursor.col + 1 }], "\x1b[7m");
-		return out;
+		const x = rect.x + glyph.col;
+		const moved = out.map((line) => line.replace(FOCUSED_CURSOR, "$1"));
+		const line = moved[y]!;
+		const width = visibleWidth(line);
+		const head = sliceByColumn(line, 0, x, true);
+		moved[y] = `${head}${" ".repeat(Math.max(0, x - visibleWidth(head)))}${CURSOR_MARKER}${sliceByColumn(line, x, Math.max(0, width - x), true)}`;
+		return moved;
 	}
+}
+
+// The reader's original highlight: accent blended into the page, leaving text colors alone.
+function readerBackground(theme: Theme): string {
+	const rgb = (ansi = "") => /\[(?:38|48);2;(\d+);(\d+);(\d+)m/.exec(ansi)?.slice(1).map(Number);
+	const page = rgb(theme.getBgAnsi?.("customMessageBg"));
+	const accent = rgb(theme.getFgAnsi?.("accent"));
+	if (!page || !accent) return theme.getBgAnsi?.("selectedBg") || "\x1b[7m";
+	return `\x1b[48;2;${page.map((p, i) => Math.round(p + (accent[i]! - p) * 0.34)).join(";")}m`;
 }
 
 // Wrap columns [start, end) of a line in `open`, re-opening it after every escape inside,
@@ -380,37 +467,22 @@ export function paintColumns(line: string, start: number, end: number, open: str
 }
 
 // The last background colour set in a string, or the default.
-function lastBackground(text: string): string {
+export function lastBackground(text: string): string {
 	let bg = "\x1b[49m";
 	for (const code of text.match(/\x1b\[[0-9;:]*m/g) ?? []) {
 		const params = code.slice(2, -1).split(";");
 		for (let i = 0; i < params.length; i++) {
 			const p = params[i];
 			if (p === "0" || p === "" || p === "49") bg = "\x1b[49m";
-			else if (p === "48") {
-				bg = `\x1b[${params.slice(i, params[i + 1] === "2" ? i + 5 : i + 3).join(";")}m`;
-				break;
+			else if (p === "38" || p === "48" || p === "58") {
+				// RGB channels and palette indices are data, not independent style codes.
+				const args = params[i + 1] === "2" ? 4 : params[i + 1] === "5" ? 2 : 0;
+				if (p === "48" && args) bg = `\x1b[${params.slice(i, i + args + 1).join(";")}m`;
+				i += args;
 			} else if (/^(4[0-7]|10[0-7])$/.test(p!)) bg = `\x1b[${p}m`;
 		}
 	}
 	return bg;
-}
-
-// Strong highlight and soft tint: the accent colour mixed into the card background
-// (the theme's closest colour to the page itself).
-export function highlightColors(theme: Theme): { strong: string; tint: string } {
-	const rgb = (read: () => string) => {
-		try {
-			return /\[(?:38|48);2;(\d+);(\d+);(\d+)m/.exec(read())?.slice(1).map(Number);
-		} catch {
-			return undefined;
-		}
-	};
-	const accent = rgb(() => theme.getFgAnsi("accent"));
-	const page = rgb(() => theme.getBgAnsi("customMessageBg"));
-	if (!accent || !page) return { strong: "\x1b[7m", tint: "" };
-	const mix = (amount: number) => `\x1b[48;2;${page.map((p, i) => Math.round(p + (accent[i]! - p) * amount)).join(";")}m`;
-	return { strong: mix(0.34), tint: mix(0.14) };
 }
 
 // Exported for tests.

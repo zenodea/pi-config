@@ -49,6 +49,7 @@ const figuresDir = () => join(getAgentDir(), "chats", "figures");
 const drawFigure = (): ((html: string, theme: Theme, signal?: AbortSignal) => Promise<string>) | undefined => (globalThis as any)[Symbol.for("dotfiles.pi.figure.render")];
 /** The key that opens the chat screen and closes it. */
 const TOGGLE = shortcut("chat", "alt+c");
+const VIM_BOX = Symbol.for("dotfiles.pi.vim-box");
 /** How often a session looks for what the others wrote. */
 const POLL_MS = 500;
 
@@ -404,6 +405,7 @@ export default function (pi: ExtensionAPI) {
 						getMarkdownTheme(),
 						TOGGLE,
 						drafts.get(project.key),
+						(globalThis as any)[VIM_BOX]?.(tui),
 					)),
 				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
 			);

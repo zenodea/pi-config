@@ -11,7 +11,7 @@ const identity = s => s;
 const theme = { fg: (_, s) => s, italic: identity };
 function handlers(extension) {
 	const events = {};
-	extension({ on: (name, fn) => events[name] = fn, getThinkingLevel: () => "high" });
+	extension({ registerCommand() {}, on: (name, fn) => events[name] = fn, getThinkingLevel: () => "high" });
 	return events;
 }
 
