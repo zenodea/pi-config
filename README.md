@@ -62,6 +62,14 @@ How pi looks:
 
 `extensions/lib/` holds what several of them share.
 
+## Chat projects and workers
+
+Pi sessions in the same folder need not share a chat. When a parent first needs chat or workers, it can list local projects, resume one by ID when the request matches its unfinished work, or create a new named project. It should ask rather than guess between plausible matches. A resumed Pi session remembers its choice; children inherit it, including from another checkout. Joining a project does not claim any tasks or revive closed tabs. Old folder chats remain available in place.
+
+- `/chat` (Alt+C) shows **Project: name**. A dot and count beside **Direct messages** and each conversation show incoming unread messages. Opening the conversation reads them; highlighting it does not.
+- `/project list` shows this folder's projects. Previewing one does not join it. Use the picker or `/project join <id>` to switch, or `/project new <name>` to create one. A parent with open tasks or workers stays in its project; start another Pi session for unrelated work.
+- `/agents` lists active workers and groups finished ones under **Show finished**. Choose **Keep open** to pin a Pi worker. A finished Pi worker can close its tab after 30 idle minutes; a follow-up starts the clock over. It won't close during an active run, with a draft, open tasks, live descendants, or a dirty or unmerged worker checkout. Auto-close keeps its transcript (in `<agentDir>/worker-sessions`), project chat, and checkout. Claude Code worker tabs are manual-close because Pi can't reliably inspect their editor state.
+
 ## Keys
 
 - `keybindings.json`: pi's own keys (moving in lists with ctrl+j/k, folding the session tree).

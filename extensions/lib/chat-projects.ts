@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 export interface Project {
 	id: string;
@@ -9,7 +9,7 @@ export interface Project {
 	key: string;
 }
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const projectId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const validTitle = (title: string) => !!title.trim() && title.length <= 120 && !/[\p{Cc}\u2028\u2029]/u.test(title);
 
@@ -43,14 +43,14 @@ export function projects(dir: string, cwd: string): Project[] {
 	const root = registry(dir, cwd), found: Project[] = [];
 	try {
 		for (const file of readdirSync(root, { withFileTypes: true })) {
-			if (!file.isFile() || !uuid.test(file.name)) continue;
+			if (!file.isFile() || !projectId.test(file.name)) continue;
 			const title = readFileSync(join(root, file.name), "utf8");
 			if (validTitle(title)) found.push(named(file.name, title));
 		}
 	} catch (error) { if (!missing(error)) throw error; }
 	found.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
 	if (lstatSync(legacyChatFile(dir, cwd), { throwIfNoEntry: false })?.isFile()) {
-		found.unshift({ id: "folder", title: "Folder chat", key: cwd });
+		found.unshift({ id: "folder", title: basename(cwd) || cwd, key: cwd });
 	}
 	return found;
 }

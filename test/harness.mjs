@@ -56,7 +56,7 @@ export const hasRex = spawnSync("rex", ["version"], { encoding: "utf8" }).status
  * and close() removes it. Without it pi is told it is not in Rex, so no test opens a tab in mine.
  * Returns { run(prompt), events, agentDir, cwd, close() }.
  */
-export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false } = {}) {
+export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false, persist = false } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "pi-config-test-"));
 	const agentDir = join(base, "agent");
 	const cwd = join(base, "project");
@@ -96,7 +96,7 @@ export async function startPi(brain, { settings = {}, files = {}, env = {}, rex 
 		rexEnv.REX_BLOCK = session.initial_windows[0].block_ids[0];
 	}
 
-	const proc = spawn(process.execPath, [piCli, "--mode", "rpc", "--no-session"], {
+	const proc = spawn(process.execPath, [piCli, "--mode", "rpc", ...(persist ? [] : ["--no-session"])], {
 		cwd,
 		// Run from a subagent's tab, a test must not hand that agent's own settings (its name, parent, project) to the pi it starts.
 		env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PI_"))), ...rexEnv, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env },

@@ -143,11 +143,6 @@ const CODE = "\x1b_chat:code:";
 const plain = (line: string) => line.replace(/\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;]*m/g, "");
 /** How many rows the box I write in may grow to. */
 const BOX_ROWS = 5;
-/**
- * What was typed somewhere and not sent, by where: a channel, a direct message, a thread. It is kept
- * while I am elsewhere, and while the screen is closed.
- */
-const DRAFTS = new Map<string, string>();
 
 /** Cut text into rows of at most `width` columns, at its line breaks and at spaces where there are any. Each row is where it starts and ends. */
 function wrap(text: string, width: number): [from: number, to: number][] {
@@ -197,6 +192,7 @@ export class ChatScreen implements Component, Focusable {
 	private readonly keys: Keys;
 	private readonly actions: ChatActions;
 	private readonly title: string;
+	private readonly drafts: Map<string, string>;
 	private readonly close: () => void;
 	/** The key that opened the screen, which also closes it. */
 	private readonly toggle: KeyId | undefined;
@@ -265,7 +261,8 @@ export class ChatScreen implements Component, Focusable {
 	/** How many lines each column is moved from where it would stand, by ctrl+u and ctrl+d. Picking something puts it back. */
 	private shift = { messages: 0, thread: 0 };
 
-	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId) {
+	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId, drafts = new Map<string, string>()) {
+		this.drafts = drafts;
 		this.markdown = markdown;
 		this.fenced = {
 			...markdown,
@@ -443,14 +440,14 @@ export class ChatScreen implements Component, Focusable {
 		if (now === this.writing) return;
 		if (this.writing) {
 			const left = this.input.getValue();
-			if (left.trim()) DRAFTS.set(this.writing, left);
-			else DRAFTS.delete(this.writing);
+			if (left.trim()) this.drafts.set(this.writing, left);
+			else this.drafts.delete(this.writing);
 		}
 		this.writing = now;
 		this.input.setValue("");
-		const kept = now ? DRAFTS.get(now) : undefined;
+		const kept = now ? this.drafts.get(now) : undefined;
 		if (!now || !kept) return;
-		DRAFTS.delete(now);
+		this.drafts.delete(now);
 		// Put in as a paste, which leaves the cursor at its end.
 		this.input.handleInput(`\x1b[200~${kept}\x1b[201~`);
 	}
@@ -825,17 +822,17 @@ export class ChatScreen implements Component, Focusable {
 			const on = i === this.at;
 			let line: string;
 			if ("head" in row) line = counted(theme.fg("dim", row.head), row.makes === "dm" ? unseen(this.chat, "you").length : 0, row.makes ? theme.fg("accent", "  +") : "");
-			else if ("draft" in row) line = `  ${this.named(row.draft)}${DRAFTS.has(`to ${row.draft}`) ? theme.fg("dim", "  ✎") : ""}`;
+			else if ("draft" in row) line = `  ${this.named(row.draft)}${this.drafts.has(`to ${row.draft}`) ? theme.fg("dim", "  ✎") : ""}`;
 			else if ("fold" in row) line = theme.fg("dim", `${this.others ? "▾" : "▸"} Between agents  ${row.fold}`);
 			else if ("dm" in row) {
 				const unread = unseen(this.chat, "you", row.dm).length;
 				const names = membersOf(row.dm).filter((name) => name !== "you").map((name) => this.named(name)).join(", ");
-				line = counted(`  ${names}`, unread, DRAFTS.has(`@${row.dm.id}`) ? theme.fg("dim", "  ✎") : "");
+				line = counted(`  ${names}`, unread, this.drafts.has(`@${row.dm.id}`) ? theme.fg("dim", "  ✎") : "");
 			}
 			else {
 				const waiting = this.chat.threads.filter((one) => one.task && one.channel === row.channel && this.chat.state(one, now) === "blocked").length;
 				const unread = this.unread(row);
-				line = `  ${theme.fg("dim", "#")} ${row.channel}${waiting ? `  ${theme.fg("warning", `⚑ ${waiting}`)}` : ""}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}${DRAFTS.has(`#${row.channel}`) ? theme.fg("dim", "  ✎") : ""}`;
+				line = `  ${theme.fg("dim", "#")} ${row.channel}${waiting ? `  ${theme.fg("warning", `⚑ ${waiting}`)}` : ""}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}${this.drafts.has(`#${row.channel}`) ? theme.fg("dim", "  ✎") : ""}`;
 			}
 			if (!on) return line;
 			// Among the channels the picked place is where the keys go: a bar before it, and the row lit. Inside it, it is only named as the open one.

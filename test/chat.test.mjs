@@ -37,9 +37,10 @@ test("chat: plan, claim in order of needs, complete, and what becomes ready", as
 		assert.match(list.text, /^#2 \[ready\] print · needs #1\n#1 \[completed\] parse$/);
 		assert.match(read.text, /^#1 parse\ncompleted · by main@.{4}\nResult: parser written$/);
 		// One JSON line per change, in the project's own file.
-		const [file] = readdirSync(join(pi.agentDir, "chats"));
-		assert.match(file, /^--.*project--\.jsonl$/);
-		const kinds = readFileSync(join(pi.agentDir, "chats", file), "utf8").trim().split("\n").map((line) => JSON.parse(line).type);
+		const logs = join(pi.agentDir, "chats", "projects", "logs");
+		const [file] = readdirSync(logs);
+		assert.match(file, /^[a-f0-9-]{36}\.jsonl$/);
+		const kinds = readFileSync(join(logs, file), "utf8").trim().split("\n").map((line) => JSON.parse(line).type);
 		// The first line is the pi itself taking its name in the chat.
 		assert.deepEqual(kinds, ["lead", "task", "task", "claim", "settle"]);
 	} finally {

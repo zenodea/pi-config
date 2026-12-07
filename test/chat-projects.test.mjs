@@ -39,7 +39,7 @@ test("a pre-existing folder chat is opened in place and listing leaves its histo
 	mkdirSync(join(dir, "chats"), { recursive: true });
 	const original = join(dir, "chats", `--${cwd.slice(1).replaceAll("/", "-")}--.jsonl`);
 	writeFileSync(original, "old history\n");
-	assert.deepEqual(lookupProject(dir, cwd, "folder"), { id: "folder", title: "Folder chat", key: cwd });
+	assert.deepEqual(lookupProject(dir, cwd, "folder"), { id: "folder", title: "b", key: cwd });
 	const named = createProject(dir, cwd, "Folder chat");
 	assert.notEqual(named.key, cwd);
 	assert.equal(projects(dir, cwd).length, 2);

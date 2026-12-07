@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { chatFile, change, leaveLeadName, readChat, takeLeadName } from "../extensions/lib/chat.ts";
+import { projects } from "../extensions/lib/chat-projects.ts";
+import { startPi, toolResults } from "./harness.mjs";
+
+test("a fresh parent can inspect, resume or create in one folder without mixing the sessions", async t => {
+	let next;
+	const pi = await startPi(({ last }) => last.role === "user" && !last.text.startsWith("[chat") ? next : { text: "done" }, { persist: true });
+	t.after(() => pi.close());
+	const call = async (tool, args) => {
+		next = { tool, args };
+		return toolResults(await pi.run("Coordinate this work"), tool)[0];
+	};
+	const project = (action, rest = {}) => call("project", { action, ...rest });
+	const chat = (action, rest = {}) => call("chat", { action, ...rest });
+	assert.match((await project("list")).text, /No projects/);
+	assert.equal(existsSync(join(pi.agentDir, "chats")), false);
+	assert.match((await project("create", { title: "Billing migration" })).text, /Created Project: Billing migration/);
+	await chat("create", { title: "Retry failed Stripe webhooks" });
+	const [billing] = projects(pi.agentDir, pi.cwd);
+	const billingSession = (await pi.request({ type: "get_state" })).sessionFile;
+	const start = pi.events.length;
+	await pi.request({ type: "prompt", message: "/project new Unrelated" });
+	assert.ok(pi.events.slice(start).some(e => e.type === "extension_ui_request" && /unfinished tasks/.test(e.message)));
+	assert.equal(projects(pi.agentDir, pi.cwd).length, 1, "refused switch didn't create an orphan project");
+	const file = chatFile(pi.agentDir, billing.key);
+	await pi.request({ type: "new_session" });
+	const before = readFileSync(file, "utf8");
+	assert.match((await project("list")).text, /Billing migration.*Retry failed Stripe webhooks \[ready\]/);
+	assert.equal((await chat("say", { text: "wrong room" })).isError, true);
+	assert.equal(readFileSync(file, "utf8"), before, "listing or a premature chat call wrote to the old project");
+	assert.match((await project("create", { title: "Hiring site" })).text, /Created Project: Hiring site/);
+	await chat("say", { text: "Careers landing page" });
+	assert.doesNotMatch((await chat("read")).text, /Stripe/);
+	const from = pi.events.length;
+	change(file, (c, add, now) => add({ type: "message", by: "other", to: ["main"], at: now, id: c.nextId(), text: "BILLING_ONLY" }));
+	await new Promise(r => setTimeout(r, 650));
+	assert.equal(pi.events.slice(from).some(e => JSON.stringify(e).includes("BILLING_ONLY")), false, "other project's mention woke this session");
+	assert.equal((await project("resume", { id: billing.id })).isError, true, "the model can't silently rebind a live session");
+	await pi.request({ type: "new_session" });
+	assert.match((await project("resume", { id: billing.id })).text, /Resumed Project: Billing migration/);
+	assert.match((await chat("read")).text, /Stripe/);
+	assert.equal(readChat(file).find(1).base, "open", "resuming did not claim the task");
+	await pi.request({ type: "switch_session", sessionPath: billingSession });
+	const restored = await chat("read");
+	assert.equal(restored.isError, false);
+	assert.match(restored.text, /Stripe/);
+	assert.doesNotMatch(restored.text, /Careers/);
+});
+
+test("joining a named chat doesn't inherit another parent's name or team; resuming does", t => {
+	const base = mkdtempSync(join(tmpdir(), "chat-lead-"));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const prior = process.env.PI_CHAT_NAME;
+	t.after(() => { if (prior === undefined) delete process.env.PI_CHAT_NAME; else process.env.PI_CHAT_NAME = prior; });
+	const file = join(base, "chat.jsonl");
+	assert.equal(takeLeadName(file, "original", true), "main");
+	leaveLeadName(file, { name: "main", id: "main@inal" });
+	assert.equal(takeLeadName(file, "different", true), "main-2");
+	assert.equal(takeLeadName(file, "original", true), "main");
+});

@@ -31,8 +31,8 @@
  *                     final answer is posted as its report, and a watcher wakes
  *                     it when something arrives while it is idle.
  *
- *   worktree "new"  the child works in its own git worktree, <repo>-wt/<name>,
- *                   on branch pi/<name>; closing removes it only when clean,
+ *   worktree "new"  the child works in its own git worktree and branch, scoped
+ *                   to its named project; closing removes it only when clean,
  *                   and its branch only when merged
  *   tier            quick | standard | deep | ultra sets the child's thinking,
  *                   and its model when settings.json names one:
@@ -56,6 +56,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseFrontmatter
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
+import { selectedProject } from "./lib/chat-route.ts";
 import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
@@ -160,13 +161,14 @@ async function git(pi: ExtensionAPI, dir: string, ...args: string[]): Promise<{ 
 	}
 }
 
-/** The child's own checkout: made on branch pi/<name>, or taken up again if it is already there. */
-async function createWorktree(pi: ExtensionAPI, cwd: string, name: string): Promise<Worktree> {
+/** Different projects may both have a worker named `parser`; never give them the same checkout. */
+async function createWorktree(pi: ExtensionAPI, cwd: string, name: string, project: string): Promise<Worktree> {
 	const top = await git(pi, cwd, "rev-parse", "--show-toplevel");
 	if (!top.ok) throw new Error("This folder is not in a git repository, so there is no worktree to make.");
 	const root = top.out;
-	const path = `${root}-wt/${name}`;
-	const branch = `pi/${name}`;
+	const slot = project.startsWith("project:") ? `${project.slice(8)}/${name}` : name;
+	const path = `${root}-wt/${slot}`;
+	const branch = `pi/${slot}`;
 	const inside = relative(root, cwd);
 	const found = { root, path, branch, cwd: inside && !inside.startsWith("..") ? join(path, inside) : path };
 	if (existsSync(path)) {
@@ -545,6 +547,7 @@ export default function (pi: ExtensionAPI) {
 		env[PARENT_ENV] = me.name;
 		env[ROOT_ENV] = rootBlock();
 		env.PI_CHAT_PROJECT = projectOf(ctx);
+		env.PI_CHAT_PROJECT_TITLE = selectedProject(ctx)!.title;
 		// The child reads the chat from here on, so it gets the message written after its tab opens.
 		env.PI_CHAT_FROM = String(from);
 		env[FILES_ENV] = files;
@@ -607,7 +610,7 @@ export default function (pi: ExtensionAPI) {
 			"close closes its tab; using the name again starts a fresh conversation. A finished Pi worker closes its own tab after 30 minutes idle if safe, unless kept open via /agents. Claude workers need manual close. Each open worker counts toward the limit. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
-			'worktree "new" starts a child in its own git worktree on branch pi/<name>, so children working at the same time never edit the same checkout; ' +
+			'worktree "new" starts a child in its own project-scoped git worktree and branch, so children working at the same time never edit the same checkout; ' +
 			"closing it removes the worktree only when clean, and its branch only when you have merged it, so merge before you close.\n" +
 			"A new child's task or message is its spec, complete on its own: the target, the change, constraints, the files it owns " +
 			'(two children never own the same files; give children that edit at the same time worktree "new"), and the check that proves it is done. ' +
@@ -673,7 +676,7 @@ export default function (pi: ExtensionAPI) {
 						const wanted = params.model ?? chosen?.model ?? profile?.model;
 						const { model, note } = harness === "claude" ? { model: params.model ?? "", note: "" } : pickModel(ctx, wanted, params.model ? "call" : chosen?.model ? "tier" : "profile");
 						const thinking = harness === "claude" ? "" : (params.effort ?? chosen?.thinking ?? profile?.thinking ?? pi.getThinkingLevel());
-						const worktree = params.worktree ? await createWorktree(pi, ctx.cwd, name!) : undefined;
+						const worktree = params.worktree ? await createWorktree(pi, ctx.cwd, name!, projectOf(ctx)) : undefined;
 						await start(ctx, me, name!, text, { harness, model, thinking, profile, instructions: params.instructions, worktree, job });
 						const tree = worktree ? ` It works in ${worktree.path} on branch ${worktree.branch}.` : "";
 						return ok(`Started subagent '${name}' in its own tab${job ? `, on task #${job.id}` : ""}. It is working alongside you; its ${job ? "result" : "report"} will arrive separately.${note}${tree}`, { agent: name, model, thinking });
@@ -759,6 +762,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("agents", {
 		description: "Active worker tabs, finished tabs, and Keep open (skip automatic cleanup)",
 		handler: async (_args, ctx) => {
+			if (!selectedProject(ctx)) return ctx.ui.notify("No project selected. Use /project list to see this folder’s projects.", "info");
 			const chat = await refresh(ctx);
 			const agents = live(chat);
 			if (!agents.length) {

@@ -64,6 +64,8 @@
 
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, rmdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { legacyChatFile, projectId } from "./chat-projects.ts";
+export { projectOf } from "./chat-route.ts";
 
 /** How long "is typing" stands without the message it announced: after that the agent is taken to have dropped it. */
 export const TYPING_MS = 30_000;
@@ -177,6 +179,8 @@ export interface Worktree {
 /** A pi that I started myself in the project, as opposed to a subagent. */
 export interface Lead {
 	name: string;
+	/** Named projects restore ownership by full session id, never by a reused pane. */
+	session?: string;
 	/** The Rex pane it runs in; empty outside Rex. A pi started again in the same pane takes the name again. */
 	block: string;
 	/** Its process, by which another pi sees whether it still runs. */
@@ -569,7 +573,7 @@ export class Chat {
 			const name = textOf(event, "name");
 			if (!name) return;
 			if (kind === "lead") {
-				this.leads.set(name, { name, block: textOf(event, "block") ?? "", pid: numberOf(event, "pid") ?? 0, gone: false });
+				this.leads.set(name, { name, session: textOf(event, "session"), block: textOf(event, "block") ?? "", pid: numberOf(event, "pid") ?? 0, gone: false });
 				// The name is someone's own again, not another's old one.
 				this.aliases.delete(name);
 			} else if (this.leads.has(name)) this.leads.get(name)!.gone = true;
@@ -665,12 +669,12 @@ export function orderedTasks(chat: Chat, now: number): Thread[] {
 
 // ── the file ────────────────────────────────────────────────────────────────
 
-/** The project a session chats in: a subagent shares its parent's, also from a worktree of its own. */
-export const projectOf = (ctx: { cwd: string }) => process.env.PI_CHAT_PROJECT || ctx.cwd;
-
 /** The chat file of a project, in pi's agent folder. */
 export function chatFile(agentDir: string, project: string): string {
-	return join(agentDir, "chats", `--${project.replace(/^\//, "").replace(/[/\\:]/g, "-")}--.jsonl`);
+	if (!project.startsWith("project:")) return legacyChatFile(agentDir, project);
+	const id = project.slice(8);
+	if (!projectId.test(id)) throw new Error("Invalid chat project ID.");
+	return join(agentDir, "chats", "projects", "logs", `${id}.jsonl`);
 }
 
 /**
@@ -803,20 +807,22 @@ const isRunning = (pid: number) => {
  * Take a name for a pi that I started myself: the one this Rex pane had before, or the lowest that is
  * free of main, main-2, main-3. A name is free once its pi quit, or is found not to run any more.
  */
-export function takeLeadName(file: string, sessionId: string): string {
+export function takeLeadName(file: string, sessionId: string, namedProject = false): string {
 	const pane = process.env.REX_BLOCK ?? "";
 	const name = change(file, (chat, add, now) => {
 		const mine = (lead: Lead) => lead.pid === process.pid;
 		// A pi that ended without saying so, a crash, still holds its name: it is found out here.
 		for (const lead of [...chat.leads.values()]) if (!lead.gone && !mine(lead) && !isRunning(lead.pid)) add({ type: "left", by: "", at: now, name: lead.name });
-		const before = [...chat.leads.values()].find((lead) => mine(lead) || (lead.gone && pane && lead.block === pane));
+		const before = [...chat.leads.values()].find((lead) => namedProject
+			? lead.session === sessionId && (mine(lead) || lead.gone)
+			: mine(lead) || (lead.gone && pane && lead.block === pane));
 		let taken = before?.name;
 		for (let n = 1; !taken; n++) {
 			const candidate = n === 1 ? MAIN : `${MAIN}-${n}`;
 			// Free: no pi runs under it, and it is not the old name of one that runs, whose subagents still call it that.
-			if (chat.leads.get(candidate)?.gone !== false && chat.leads.get(chat.aliases.get(candidate) ?? "")?.gone !== false) taken = candidate;
+			if (namedProject ? !chat.leads.has(candidate) && !chat.aliases.has(candidate) : chat.leads.get(candidate)?.gone !== false && chat.leads.get(chat.aliases.get(candidate) ?? "")?.gone !== false) taken = candidate;
 		}
-		add({ type: "lead", by: `${taken}@${sessionId.slice(-4)}`, at: now, name: taken, block: pane, pid: process.pid });
+		add({ type: "lead", by: `${taken}@${sessionId.slice(-4)}`, at: now, name: taken, session: sessionId, block: pane, pid: process.pid });
 		return taken;
 	});
 	process.env.PI_CHAT_NAME = name;

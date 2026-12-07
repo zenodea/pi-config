@@ -38,6 +38,9 @@ import { membersOf, TYPING_MS } from "./lib/chat.ts";
 import { acknowledge, askerOf, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, TOLD, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen, inked, nameColor } from "./lib/chat-screen.ts";
 import { shortcut } from "./lib/shortcuts.ts";
+import { registerProjects } from "./lib/chat-project-picker.ts";
+import { legacyChatFile, type Project } from "./lib/chat-projects.ts";
+import { PROJECT_ENTRY, selectedProject } from "./lib/chat-route.ts";
 
 const MESSAGE = "chat";
 /** Where the pictures that go with chat messages are kept, as PNG files named by what they hold. */
@@ -162,18 +165,18 @@ export default function (pi: ExtensionAPI) {
 	/** A pi I started myself goes by its session's name in the chat, once the session has one. */
 	const goBySessionName = (ctx: ExtensionContext) => {
 		const named = process.env.PI_SUBAGENT ? undefined : pi.getSessionName();
-		if (named) renameLead(file(ctx), whoAmI(ctx), named);
+		if (named && selectedProject(ctx)) renameLead(file(ctx), whoAmI(ctx), named);
 	};
 	pi.on("session_info_changed", (_event, ctx) => goBySessionName(ctx));
 
-	pi.on("session_start", (event, ctx) => {
+	const subscribe = (ctx: ExtensionContext, startup = false) => {
 		clearInterval(timer);
 		const path = file(ctx);
 		// A pi I started myself takes its name now: main, or main-2 when a main is running here already.
-		if (!process.env.PI_SUBAGENT) takeLeadName(path, ctx.sessionManager.getSessionId());
+		if (!process.env.PI_SUBAGENT) takeLeadName(path, ctx.sessionManager.getSessionId(), selectedProject(ctx)?.id !== "folder");
 		goBySessionName(ctx);
 		// A subagent starts where its parent stood when it opened the tab, so it gets its first message.
-		const from = event.reason === "startup" && process.env.PI_CHAT_FROM ? Number(process.env.PI_CHAT_FROM) || 0 : sizeOf(path);
+		const from = startup && process.env.PI_CHAT_FROM ? Number(process.env.PI_CHAT_FROM) || 0 : sizeOf(path);
 		chat = new Chat();
 		for (const past of readEvents(path, 0, from).events) chat.apply(past);
 		offset = from;
@@ -217,6 +220,26 @@ export default function (pi: ExtensionAPI) {
 			}
 		}, POLL_MS);
 		timer.unref();
+	};
+	const attach = (ctx: ExtensionContext, project: Project) => {
+		if (screen) throw new Error("Close the chat screen before switching projects.");
+		if (selectedProject(ctx)) leaveLeadName(file(ctx), whoAmI(ctx));
+		pi.appendEntry(PROJECT_ENTRY, { session: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, id: project.id, title: project.title });
+		writing = undefined;
+		opened.clear();
+		subscribe(ctx);
+	};
+	const picker = registerProjects(pi, attach);
+	pi.on("session_start", (event, ctx) => {
+		if (selectedProject(ctx)) return subscribe(ctx, event.reason === "startup");
+		// On upgrade, an old session that actually used this chat can keep its team.
+		// A fresh session in the very same pane must not subscribe to the folder.
+		const entries = ctx.sessionManager.getEntries();
+		if (event.reason !== "fork" && !entries.some(e => e.type === "custom" && e.customType === PROJECT_ENTRY) && entries.some(e => e.type === "message" && e.message.role === "toolResult" && !e.message.isError && ["chat", "subagent"].includes(e.message.toolName))) {
+			const legacy = legacyChatFile(getAgentDir(), ctx.cwd);
+			const suffix = `@${ctx.sessionManager.getSessionId().slice(-4)}`;
+			if (readEvents(legacy, 0).events.some(e => e.type === "lead" && typeof e.by === "string" && e.by.endsWith(suffix))) attach(ctx, { id: "folder", title: basename(ctx.cwd), key: ctx.cwd });
+		}
 	});
 	// While someone is typing and the screen is open, it is drawn again a few times a second: the dots move.
 	const ticker = setInterval(() => {
@@ -227,7 +250,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", (event, ctx) => {
 		clearInterval(timer);
-		if (event.reason === "quit" && !process.env.PI_SUBAGENT) leaveLeadName(file(ctx), whoAmI(ctx));
+		clearInterval(ticker);
+		if (!process.env.PI_SUBAGENT && selectedProject(ctx)) leaveLeadName(file(ctx), whoAmI(ctx));
 	});
 	pi.events.on(POLL, () => poll());
 
@@ -244,7 +268,7 @@ export default function (pi: ExtensionAPI) {
 		const update = event.assistantMessageEvent;
 		if (update.type !== "toolcall_start" && update.type !== "toolcall_delta") return;
 		const call = update.partial.content[update.contentIndex];
-		if (call?.type !== "toolCall" || call.name !== "chat" || writing === call.id) return;
+		if (call?.type !== "toolCall" || call.name !== "chat" || writing === call.id || !selectedProject(ctx)) return;
 		const args = call.arguments as Partial<ChatCall>;
 		if ((args.action !== "say" && args.action !== "dm") || typeof args.text !== "string") return;
 		// A direct message is written in the thread the two already have; a first one has no place to show it yet.
@@ -323,7 +347,11 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	/** The chat as a screen of its own, over the whole terminal, until I close it. */
+	const drafts = new Map<string, Map<string, string>>();
 	const openScreen = async (ctx: ExtensionContext): Promise<void> => {
+		if (!selectedProject(ctx)) { await picker(ctx); if (!selectedProject(ctx)) return; }
+		const project = selectedProject(ctx)!;
+		if (!drafts.has(project.key)) drafts.set(project.key, new Map());
 		if (ctx.mode !== "tui") return ctx.ui.notify(list(readChat(file(ctx)), Date.now(), false, YOU, true), "info");
 		if (screen) return;
 		const me = (params: ChatCall) => () => act(file(ctx), YOU, true, params);
@@ -370,10 +398,11 @@ export default function (pi: ExtensionAPI) {
 							reopen: (id) => done(me({ action: "reopen", id })),
 							cancel: (id) => done(me({ action: "cancel", id })),
 						},
-						basename(projectOf(ctx)),
+						`Project: ${project.title}`,
 						() => close(),
 						getMarkdownTheme(),
 						TOGGLE,
+						drafts.get(project.key),
 					)),
 				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
 			);
@@ -395,6 +424,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const said = args.trim();
 			if (said) {
+				if (!selectedProject(ctx)) { await picker(ctx); if (!selectedProject(ctx)) return; }
 				// "/chat #release text" says it in that channel.
 				const named = /^#([a-z0-9_-]+)\s+/i.exec(said);
 				try {
