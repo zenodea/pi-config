@@ -61,6 +61,7 @@ import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor
 const MAX_CHILDREN = 16;
 /** How often a pi I started myself keeps house. */
 const KEEP_MS = 30_000;
+const FINISHED_IDLE_MS = 30 * 60_000;
 const NAME = /^[a-z0-9_-]{1,64}$/;
 /** Set in a child's environment: it holds the child's name, and stops it from starting children. */
 const CHILD_ENV = "PI_SUBAGENT";
@@ -177,6 +178,23 @@ async function createWorktree(pi: ExtensionAPI, cwd: string, name: string): Prom
 	const added = exists ? await git(pi, root, "worktree", "add", path, branch) : await git(pi, root, "worktree", "add", "-b", branch, path, "HEAD");
 	if (!added.ok) throw new Error(`git worktree add failed: ${added.err}`);
 	return found;
+}
+
+/** Closing a tab automatically must not strand work. Never remove its checkout or branch. */
+async function safeCheckout(pi: ExtensionAPI, cwd: string, tree: Worktree | undefined): Promise<boolean> {
+	// A shared non-Git folder has no branch or checkout to strand.
+	if (!tree) {
+		let dir = cwd;
+		while (!existsSync(join(dir, ".git"))) {
+			if (dirname(dir) === dir) return true;
+			dir = dirname(dir);
+		}
+	}
+	const status = await git(pi, tree?.path ?? cwd, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none");
+	if (!status.ok || status.out) return false;
+	if (!tree) return true;
+	const branch = await git(pi, tree.path, "symbolic-ref", "--short", "HEAD");
+	return branch.ok && branch.out === tree.branch && (await git(pi, tree.root, "merge-base", "--is-ancestor", `refs/heads/${tree.branch}`, "HEAD")).ok;
 }
 
 /** Remove the worktree when it has nothing uncommitted, and then its branch when that is merged into the main checkout. */
@@ -313,6 +331,51 @@ function asChild(pi: ExtensionAPI, name: string): void {
 	const askers: Asker[] = [];
 	pi.events.on(TOLD, (asker) => askers.push(asker as Asker));
 
+	// Only the child sees a typed draft, direct run, pending prompts and whether its session is saved.
+	let settledAt = 0;
+	let handled = 0;
+	let touched = 0;
+	let waiting = false;
+	let timer: ReturnType<typeof setInterval> | undefined;
+	let unlisten: (() => void) | undefined;
+	const activity = (ctx: ExtensionContext, event: { type: "run" | "prompt"; waiting?: boolean }) => {
+		change(chatFile(getAgentDir(), projectOf(ctx)), (chat, add, now) => {
+			if (chat.agents.get(name)?.block === process.env.REX_BLOCK) add({ ...event, by: whoAmI(ctx).id, at: now, name });
+		});
+	};
+	pi.on("ui_prompt_start", (_event, ctx) => { waiting = true; activity(ctx, { type: "prompt", waiting }); });
+	pi.on("ui_prompt_end", (_event, ctx) => { waiting = false; touched = Date.now(); activity(ctx, { type: "prompt", waiting }); });
+	// A user-started shell command need not run the agent or report its end. Wait for another settled run.
+	pi.on("user_bash", () => { settledAt = 0; });
+	pi.on("before_agent_start", (_event, ctx) => {
+		settledAt = 0;
+		activity(ctx, { type: "run" });
+	});
+	pi.on("session_start", (_event, ctx) => {
+		const block = process.env.REX_BLOCK;
+		if (ctx.mode !== "tui" || !block || !ctx.sessionManager.getSessionFile()) return;
+		const file = chatFile(getAgentDir(), projectOf(ctx));
+		unlisten = ctx.ui.onTerminalInput(() => { touched = Date.now(); return undefined; });
+		const idle = () => timer !== undefined && settledAt > 0 && Date.now() - Math.max(settledAt, touched) >= FINISHED_IDLE_MS && !waiting && ctx.isIdle() && !ctx.hasPendingMessages() && ctx.ui.getEditorText() === "";
+		const eligible = (chat: Chat, now: number) => {
+			const agent = chat.agents.get(name);
+			return agent && agent.block === block && !agent.keepOpen && now - agent.pinChangedAt >= FINISHED_IDLE_MS && handled >= agent.told && chat.finished(agent, now) ? agent : undefined;
+		};
+		const check = async () => {
+			if (!idle()) return;
+			const agent = eligible(readChat(file), Date.now());
+			if (!agent || !(await safeCheckout(pi, ctx.cwd, agent.worktree))) return;
+			// Recheck after git, under the lock: a new assignment or Keep open wins up to this point.
+			if (change(file, (chat, add, now) => {
+				if (!idle() || !eligible(chat, now) || !existsSync(ctx.sessionManager.getSessionFile() ?? "")) return false;
+				add({ type: "gone", by: whoAmI(ctx).id, at: now, name, automatic: true, sessionFile: ctx.sessionManager.getSessionFile() });
+				return true;
+			})) ctx.shutdown();
+		};
+		timer = setInterval(() => { void check().catch(() => {}); }, KEEP_MS);
+		timer.unref();
+	});
+
 	pi.on("message_end", (event) => {
 		const message = event.message as { role?: string; content?: unknown; stopReason?: string; errorMessage?: string };
 		if (message.role !== "assistant") return;
@@ -338,6 +401,8 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		// Stopped, the tasks it holds are paused, not left to run out.
 		if (quiet) change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name, ...(event.aborted && !limit ? { stopped: true } : {}) }));
 		else report(file, me, parent, failed ? `Failed: ${failed}` : lastText);
+		for (const asker of askers) handled = Math.max(handled, asker.seq);
+		settledAt = event.aborted ? 0 : Date.now();
 		askers.length = 0;
 		// Free again: if a task was for me and nobody took it, I am told of it now.
 		if (!event.aborted && !failed && offerNext(file, me)) pi.events.emit(POLL, undefined);
@@ -347,8 +412,14 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		turns = 0;
 	});
 	pi.on("session_shutdown", (event, ctx) => {
+		clearInterval(timer);
+		timer = undefined;
+		unlisten?.();
 		if (event.reason !== "quit") return;
-		change(chatFile(getAgentDir(), projectOf(ctx)), (_chat, add, now) => add({ type: "gone", by: whoAmI(ctx).id, at: now, name }));
+		change(chatFile(getAgentDir(), projectOf(ctx)), (chat, add, now) => {
+			const agent = chat.agents.get(name);
+			if (agent && !agent.gone && agent.block === process.env.REX_BLOCK) add({ type: "gone", by: whoAmI(ctx).id, at: now, name });
+		});
 		if (process.env[FILES_ENV]) rmSync(process.env[FILES_ENV], { recursive: true, force: true });
 	});
 }
@@ -378,17 +449,19 @@ export default function (pi: ExtensionAPI) {
 		const file = chatFile(getAgentDir(), projectOf(ctx));
 		const chat = readChat(file);
 		const checked = await Promise.all(live(chat).map(async (agent) => ({ agent, code: (await onBlock(agent, "block", "inspect")).code })));
-		const closed = checked.filter((check) => check.code === REX_MISSING).map((check) => check.agent.name);
+		const closed = checked.filter((check) => check.code === REX_MISSING).map((check) => check.agent);
 		if (!closed.length) return chat;
 		const me = whoAmI(ctx);
 		return change(file, (current, add, now) => {
-			for (const name of closed) add({ type: "gone", by: me.id, at: now, name });
+			for (const agent of closed) if (current.agents.get(agent.name)?.block === agent.block && !current.agents.get(agent.name)?.gone) add({ type: "gone", by: me.id, at: now, name: agent.name });
 			return current;
 		});
 	};
 
+	const working = (agent: Agent) => isWorking(agent) || (agent.harness === "claude" && !!agent.files && existsSync(join(agent.files, "busy")));
+	const stateOf = (agent: Agent) => [agent.stopped ? "stopped" : agent.waiting ? "waiting for input" : working(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : "idle", agent.keepOpen ? "kept open" : agent.harness === "claude" ? "manual close" : ""].filter(Boolean).join(" · ");
 	const statusLine = (agent: Agent) => {
-		const state = isWorking(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : agent.stopped ? "stopped" : "idle";
+		const state = stateOf(agent);
 		const tree = agent.worktree ? ` (worktree ${agent.worktree.path}, branch ${agent.worktree.branch})` : "";
 		return `${agent.name}: ${state} — ${agent.purpose} [${agent.model}]${tree}`;
 	};
@@ -419,7 +492,7 @@ export default function (pi: ExtensionAPI) {
 			command = claudeCommand(files, promptFile, { file, id: `${name}@${randomBytes(2).toString("hex")}`, parent: me.name, from: sizeOf(file) }, options.model || undefined);
 		} else {
 			writeFileSync(promptFile, rolePrompt(name, me.name, options.profile, options.instructions, options.worktree), { mode: 0o600 });
-			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file), options.profile?.maxTurns), ...piCommand(["--no-session", "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : [])])];
+			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file), options.profile?.maxTurns), ...piCommand(["--session-dir", join(getAgentDir(), "worker-sessions"), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : [])])];
 		}
 		// In the session that holds the first agent's pane, not the one this agent's own tab may have been moved to.
 		const opened = await rex("window", "new", name, "-s", rootBlock(), "-c", cwd, "--focus=false", "--json", "--", ...command);
@@ -451,6 +524,8 @@ export default function (pi: ExtensionAPI) {
 	/** Say something to a running agent: in my team channel when it is one of mine, otherwise in main. */
 	const tell = (file: string, me: Who, agent: Agent, text: string, job?: Thread) =>
 		change(file, (chat, add, now) => {
+			const current = chat.agents.get(agent.name);
+			if (!current || current.gone || current.block !== agent.block) throw new Error(`'${agent.name}' closed before delivery. Send again to start it afresh.`);
 			const team = agent.parent === me.name ? chat.teamOf(me.name) : undefined;
 			// What is said with a task goes under the task.
 			if (job) add({ type: "offer", by: me.id, at: now, task: job.id, to: [agent.name] });
@@ -482,14 +557,22 @@ export default function (pi: ExtensionAPI) {
 		const file = chatFile(getAgentDir(), projectOf(ctx));
 		const me = whoAmI(ctx);
 		// The agents it started go with it, the furthest first.
-		const started = readChat(file).descendants(agent.name).reverse();
+		const current = readChat(file);
+		const target = current.agents.get(agent.name);
+		if (!target || target.gone || target.block !== agent.block) throw new Error(`That tab of '${agent.name}' has already closed.`);
+		const started = current.descendants(agent.name).reverse();
 		let said = started.length ? ` Closed with it: ${started.map((other) => other.name).join(", ")}.` : "";
 		for (const one of [...started, agent]) {
-			await onBlock(one, "block", "close");
-			// A pi child says it is gone itself as its tab closes.
-			change(file, (chat, add, now) => {
-				if (!chat.agents.get(one.name)?.gone) add({ type: "gone", by: me.id, at: now, name: one.name });
-			});
+			const result = await onBlock(one, "block", "close");
+			if (result.code === REX_MISSING) continue;
+			if (result.code !== 0) throw new Error(`Rex could not close ${one.name}: ${result.err || result.out}`);
+			// A pi child says it is gone itself. Never clean up a replacement with the same name.
+			if (!change(file, (chat, add, now) => {
+				const current = chat.agents.get(one.name);
+				if (current?.block !== one.block) return false;
+				if (!current.gone) add({ type: "gone", by: me.id, at: now, name: one.name });
+				return true;
+			})) continue;
 			if (one.files) rmSync(one.files, { recursive: true, force: true });
 			if (one.worktree) said += await releaseWorktree(pi, one.worktree);
 		}
@@ -505,7 +588,11 @@ export default function (pi: ExtensionAPI) {
 			// Its run is over without its stop hook saying so: its watcher may wake it again.
 			if (agent.files) rmSync(join(agent.files, "busy"), { force: true });
 		}
-		change(chatFile(getAgentDir(), projectOf(ctx)), (_chat, add, now) => add(agent.harness === "claude" ? { type: "idle", by: me.id, at: now, name: agent.name, stopped: true } : { type: "stop", by: me.id, at: now, name: agent.name }));
+		change(chatFile(getAgentDir(), projectOf(ctx)), (chat, add, now) => {
+			const current = chat.agents.get(agent.name);
+			if (!current || current.gone || current.block !== agent.block) throw new Error(`That tab of '${agent.name}' has already closed.`);
+			add(agent.harness === "claude" ? { type: "idle", by: me.id, at: now, name: agent.name, stopped: true } : { type: "stop", by: me.id, at: now, name: agent.name });
+		});
 	};
 
 	const description = () => {
@@ -517,7 +604,7 @@ export default function (pi: ExtensionAPI) {
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
-			"close closes its tab; using the name again starts a fresh conversation. Close a child once you have its result and need nothing more from it: an idle child keeps its tab and counts toward the limit. " +
+			"close closes its tab; using the name again starts a fresh conversation. A finished Pi worker closes its own tab after 30 minutes idle if safe, unless kept open via /agents. Claude workers need manual close. Each open worker counts toward the limit. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own git worktree on branch pi/<name>, so children working at the same time never edit the same checkout; ' +
@@ -652,8 +739,8 @@ export default function (pi: ExtensionAPI) {
 	const round = async (ctx: ExtensionContext) => {
 		try {
 			const file = chatFile(getAgentDir(), projectOf(ctx));
-			const checked = await Promise.all(live(readChat(file)).map(async (agent) => ({ name: agent.name, code: (await onBlock(agent, "block", "inspect")).code })));
-			if (keep(file, checked.filter((check) => check.code === REX_MISSING).map((check) => check.name))) pi.events.emit(POLL, undefined);
+			const checked = await Promise.all(live(readChat(file)).map(async (agent) => ({ agent, code: (await onBlock(agent, "block", "inspect")).code })));
+			if (keep(file, checked.filter((check) => check.code === REX_MISSING).map((check) => check.agent))) pi.events.emit(POLL, undefined);
 		} catch {
 			// The next round tries again.
 		}
@@ -670,20 +757,39 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => clearInterval(keeping));
 
 	pi.registerCommand("agents", {
-		description: "List the subagents: task, state and time. Pick one to go to its tab, stop it or close it",
+		description: "Active worker tabs, finished tabs, and Keep open (skip automatic cleanup)",
 		handler: async (_args, ctx) => {
-			const agents = live(await refresh(ctx));
+			const chat = await refresh(ctx);
+			const agents = live(chat);
 			if (!agents.length) {
 				const listed = [...profiles.values()].map((profile) => `${profile.name}${profile.description ? `: ${profile.description}` : ""}`);
 				ctx.ui.notify(`No subagents are running.${listed.length ? `\nProfiles:\n${listed.join("\n")}` : ""}`, "info");
 				return;
 			}
-			const rows = agents.map((agent) => `${isWorking(agent) ? "◐" : "○"} ${agent.name} · ${isWorking(agent) ? `working · ${clock(Date.now() - agent.startedAt)}` : "idle"} · ${agent.purpose}`);
-			const picked = await ctx.ui.select("Subagents", rows);
-			const agent = picked === undefined ? undefined : agents[rows.indexOf(picked)];
+			const finished = agents.filter((one) => !one.keepOpen && !working(one) && chat.finished(one, Date.now()));
+			let shown = agents.filter((one) => !finished.includes(one));
+			const row = (one: Agent) => `${one.name} · ${stateOf(one)} · ${one.purpose}`;
+			const more = `Show finished (${finished.length})`;
+			let rows = shown.map(row);
+			let picked = await ctx.ui.select("Active subagents", [...rows, ...(finished.length ? [more] : [])]);
+			if (picked === more) {
+				shown = finished;
+				rows = shown.map(row);
+				picked = await ctx.ui.select("Finished subagents · still open", rows);
+			}
+			const agent = picked === undefined ? undefined : shown[rows.indexOf(picked)];
 			if (!agent) return;
-			const action = await ctx.ui.select(`${agent.name} [${agent.model}, ${agent.thinking}]`, ["Go to its tab", "Stop its current run", "Close it"]);
-			if (action === "Go to its tab") {
+			const pin = agent.keepOpen ? "Allow automatic cleanup" : "Keep open";
+			const action = await ctx.ui.select(`${agent.name} [${agent.model}, ${agent.thinking}]`, ["Go to its tab", ...(agent.harness === "pi" ? [pin] : []), "Stop its current run", "Close it"]);
+			if (action === pin) {
+				const ok = change(chatFile(getAgentDir(), projectOf(ctx)), (current, add, now) => {
+					const one = current.agents.get(agent.name);
+					if (!one || one.gone || one.block !== agent.block) return false;
+					add({ type: "pin", by: "you", at: now, name: one.name, keepOpen: !agent.keepOpen });
+					return true;
+				});
+				ctx.ui.notify(!ok ? "That tab has already closed." : agent.keepOpen ? "Automatic cleanup allowed after 30 minutes." : `Keeping ${agent.name} open.`, "info");
+			} else if (action === "Go to its tab") {
 				const focused = await onBlock(agent, "focus");
 				if (focused.code !== 0) ctx.ui.notify(`Rex could not show ${agent.name}: ${focused.err}`, "error");
 			} else if (action === "Stop its current run") {

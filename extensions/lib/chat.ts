@@ -52,6 +52,9 @@
 //   left     name: that pi quit, so its name is free
 //   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files,
 //            color (which of the agents' colours its name takes)
+//   run      name: a Pi worker started a run (also for direct input in its tab)
+//   prompt   name, waiting: its UI is waiting for a human response
+//   pin      name, keepOpen: the user's automatic cleanup preference for this tab
 //   idle     name: the agent's run ended with nothing to report. With `stopped`, it was stopped,
 //            and the tasks it holds are paused until it is at work again
 //   gone     name: its tab is closed. With `lost`, it was at work when the keeper found the tab gone,
@@ -202,6 +205,12 @@ export interface Agent {
 	/** Where in the chat it was last given something to do, and where it last said its run ended. */
 	told: number;
 	reported: number;
+	/** Direct input in the tab also starts a run, without a wake in the chat. */
+	runFrom: number;
+	running: boolean;
+	waiting: boolean;
+	keepOpen: boolean;
+	pinChangedAt: number;
 	gone: boolean;
 	/** Its run was stopped, by who started it or in its tab: the tasks it holds are paused until it is at work again. */
 	stopped: boolean;
@@ -214,7 +223,7 @@ export const AGENT_COLORS = 12;
 export const membersOf = (thread: Thread) => [...new Set([nameOf(thread.by), ...thread.to.map(nameOf)])];
 export const isMember = (who: Who, thread: Thread) => membersOf(thread).includes(who.name);
 
-export const isWorking = (agent: Agent) => !agent.gone && agent.told > agent.reported;
+export const isWorking = (agent: Agent) => !agent.gone && (agent.running || agent.told > agent.reported);
 
 export type ChatEvent = Record<string, unknown>;
 
@@ -308,6 +317,23 @@ export class Chat {
 	/** Whether an agent has something unfinished: a run it has not reported from, or a task it holds. */
 	busy(agent: Agent, now: number): boolean {
 		return isWorking(agent) || this.threads.some((thread) => thread.base === "claimed" && thread.until > now && nameOf(thread.holder ?? "") === agent.name);
+	}
+
+	/** An actual result from this incarnation, not just a quiet or interrupted run. */
+	finished(agent: Agent, now: number): boolean {
+		if (agent.gone || agent.stopped || agent.waiting || isWorking(agent)) return false;
+		// A grandchild can outlive a manually closed intermediate tab.
+		for (const other of this.agents.values()) {
+			if (other.gone || other === agent) continue;
+			const seen = new Set<string>();
+			for (let parent = this.agents.get(other.parent); parent && !seen.has(parent.name); parent = this.agents.get(parent.parent)) {
+				if (parent === agent) return false;
+				seen.add(parent.name);
+			}
+		}
+		const mine = (id: string | undefined) => id !== undefined && nameOf(id) === agent.name;
+		if (this.threads.some((t) => t.task && isOpen(this.state(t, now)) && (mine(t.by) || mine(t.holder) || mine(t.blocker) || mine(t.settledBy) || t.to.some(mine) || t.told.some(mine)))) return false;
+		return this.threads.some((t) => (t.report && t.seq === agent.reported && mine(t.by)) || (t.task && t.settled > agent.runFrom && mine(t.settledBy) && (t.base === "completed" || t.base === "failed")));
 	}
 
 	/**
@@ -427,7 +453,7 @@ export class Chat {
 			const told = (agent.name !== nameOf(by) || kind === "offer") && woken.some((who) => nameOf(who) === agent.name);
 			if (told) agent.told = this.seq;
 			// A stopped agent that is told something, or does something, is at work again: its tasks go on, claimed anew.
-			if (agent.stopped && (told || (agent.name === nameOf(by) && kind !== "gone" && event.stopped !== true))) {
+			if (agent.stopped && (told || (agent.name === nameOf(by) && kind !== "gone" && kind !== "prompt" && event.stopped !== true))) {
 				agent.stopped = false;
 				for (const thread of this.threads) if (thread.base === "claimed" && nameOf(thread.holder ?? "") === agent.name) thread.until = (numberOf(event, "at") ?? 0) + LEASE_MS;
 			}
@@ -483,7 +509,10 @@ export class Chat {
 				replies: [],
 			});
 			const reporter = event.report === true ? this.agents.get(nameOf(by)) : undefined;
-			if (reporter) reporter.reported = this.seq;
+			if (reporter) {
+				reporter.reported = this.seq;
+				reporter.running = false;
+			}
 			return;
 		}
 		if (kind === "agent") {
@@ -504,6 +533,11 @@ export class Chat {
 				startedAt: numberOf(event, "at") ?? 0,
 				told: this.seq,
 				reported: 0,
+				runFrom: this.seq,
+				running: false,
+				waiting: false,
+				keepOpen: false,
+				pinChangedAt: 0,
 				gone: false,
 				stopped: false,
 				// One that was started before colours were handed out takes them in turn.
@@ -562,9 +596,21 @@ export class Chat {
 			for (const told of this.got.values()) if (told.delete(from)) told.add(to);
 			return;
 		}
-		if (kind === "idle" || kind === "gone" || kind === "stop") {
+		if (kind === "prompt" || kind === "pin" || kind === "run" || kind === "idle" || kind === "gone" || kind === "stop") {
 			const agent = this.agents.get(textOf(event, "name") ?? "");
-			if (agent && kind === "idle") agent.reported = this.seq;
+			if (agent && kind === "prompt") agent.waiting = event.waiting === true;
+			if (agent && kind === "pin") {
+				agent.keepOpen = event.keepOpen === true;
+				agent.pinChangedAt = numberOf(event, "at") ?? 0;
+			}
+			if (agent && kind === "run") {
+				agent.running = true;
+				agent.runFrom = this.seq;
+			}
+			if (agent && kind === "idle") {
+				agent.reported = this.seq;
+				agent.running = false;
+			}
 			if (agent && kind === "gone") agent.gone = true;
 			// Stopped by who started it, or (an idle that says so) in its own tab.
 			if (agent && (kind === "stop" || event.stopped === true)) agent.stopped = true;
@@ -827,14 +873,18 @@ export function offerNext(file: string, me: Who): boolean {
  * passed on to the next free agent it is for. Returns whether anything was written. Each of these is
  * decided under the chat's lock from what the chat says then, so two pis keeping do not say it twice.
  */
-export function keep(file: string, closed: string[]): boolean {
-	const due = (chat: Chat, now: number) => closed.some((name) => chat.agents.get(name)?.gone === false) || chat.lapsed(now).length > 0 || chat.overdue(now) !== undefined;
+export function keep(file: string, closed: Pick<Agent, "name" | "block">[]): boolean {
+	const missing = (chat: Chat, { name, block }: Pick<Agent, "name" | "block">) => {
+		const current = chat.agents.get(name);
+		return current && !current.gone && current.block === block ? current : undefined;
+	};
+	const due = (chat: Chat, now: number) => closed.some((one) => missing(chat, one)) || chat.lapsed(now).length > 0 || chat.overdue(now) !== undefined;
 	if (!due(readChat(file), Date.now())) return false;
 	return change(file, (chat, add, now) => {
 		const before = chat.seq;
-		for (const name of closed) {
-			const agent = chat.agents.get(name);
-			if (agent && !agent.gone) add({ type: "gone", by: KEEPER, at: now, name, ...(chat.busy(agent, now) ? { lost: true } : {}) });
+		for (const one of closed) {
+			const agent = missing(chat, one);
+			if (agent) add({ type: "gone", by: KEEPER, at: now, name: agent.name, ...(chat.busy(agent, now) ? { lost: true } : {}) });
 		}
 		for (const thread of chat.lapsed(now)) add({ type: "lapse", by: KEEPER, at: now, task: thread.id, epoch: thread.epoch, holder: nameOf(thread.holder ?? "") });
 		for (let next = chat.overdue(now); next; next = chat.overdue(now)) add({ type: "offer", by: KEEPER, at: now, task: next.thread.id, to: [next.name] });
