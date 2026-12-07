@@ -342,6 +342,7 @@ export default function (pi: ExtensionAPI) {
 						keys,
 						{
 							read: () => chat,
+							here: () => whoAmI(ctx).name,
 							// What I say without a tag is for the agent whose pi I typed it in, unless the channel is another agent's team.
 							say: (text, id, channel) => done(me({ action: "say", text, id, channel, to: [whoAmI(ctx).name] })),
 							channel: (name, members) => done(me({ action: "channel", channel: name, to: members })),
