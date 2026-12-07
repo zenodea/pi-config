@@ -93,21 +93,22 @@ const say = (text) => ({ type: "text", text });
 const tool = (id, name = "read", args = {}) => ({ type: "toolCall", id, name, arguments: args });
 const reply = (timestamp, ...content) => ({ timestamp, content });
 const itemsOf = (...replies) => replies.flatMap((one) => (one === "me" ? ["break"] : scan(one)));
-const kinds = (group) => group.map((item) => (item.tool ? `tool ${item.id}` : item.thought !== undefined ? `thought ${item.thought}` : `said ${item.said}`));
+const kinds = (group) => group.map((item) => (item.tool ? `tool ${item.id}` : `thought ${item.thought}`));
 
-test("grouped: a turn is one group, with its thoughts and remarks in order", () => {
+test("grouped: a turn is one group with its thoughts, and what is said splits it", () => {
 	const turn = [
 		reply(1, tool("a")),
 		reply(2, think("which file"), say("I will check the installer first."), tool("b", "bash")),
 		reply(3, think("so that is why"), say("The installers fight over the links.")),
 	];
 	const groups = groupItems(itemsOf("me", ...turn, "me", reply(4, tool("c"))), true);
-	assert.deepEqual(kinds(groups.byTool.get("a")), ["tool a", "thought which file", "said I will check the installer first.", "tool b", "thought so that is why"]);
-	assert.equal(groups.byTool.get("b"), groups.byTool.get("a"));
+	// The words end the tree; the thought before them stays in it, and the next call starts a new one.
+	assert.deepEqual(kinds(groups.byTool.get("a")), ["tool a", "thought which file"]);
+	assert.deepEqual(kinds(groups.byTool.get("b")), ["tool b", "thought so that is why"]);
 	// My message ends the group: the next turn has its own.
 	assert.deepEqual(kinds(groups.byTool.get("c")), ["tool c"]);
-	// The remark's reply draws nothing; the answer keeps its words and loses its thought row.
-	assert.deepEqual(turn.map(folds), [true, true, false]);
+	// Only a reply with no words draws nothing; the others keep their words and lose their thought rows.
+	assert.deepEqual(turn.map(folds), [true, false, false]);
 	assert.deepEqual(thoughtRows(turn[2]).map((ids) => ids.every((id) => groups.inTree.has(id))), [true]);
 });
 
@@ -121,11 +122,9 @@ test("grouped: what stays out of the tree", () => {
 	assert.equal(folds(shown), false);
 	assert.deepEqual(kinds(withFigure.byTool.get("a")), ["tool a", "thought a picture helps"]);
 	assert.equal(withFigure.byTool.has("f"), false);
-	// A failed reply is drawn as pi draws it, and with thinking shown in full a remark ends the group.
-	assert.equal(folds({ ...reply(3, say("x"), tool("b")), stopReason: "error" }), false);
-	const open = groupItems(itemsOf("me", reply(1, tool("a")), reply(2, think("t"), say("next"), tool("b"))), false);
-	assert.notEqual(open.byTool.get("a"), open.byTool.get("b"));
-	assert.equal(open.inTree.size, 0);
+	// A failed reply is drawn as pi draws it, and with thinking shown in full no thought is in a tree.
+	assert.equal(folds({ ...reply(3, think("t"), tool("b")), stopReason: "error" }), false);
+	assert.equal(groupItems(itemsOf("me", reply(1, tool("a")), reply(2, think("t"), tool("b"))), false).inTree.size, 0);
 	// A thought still being written marks its group as live, so the tree keeps drawing.
 	const live = groupItems([...itemsOf("me", reply(1, tool("a"))), ...scan(reply(2, think("hm")), true)], true);
 	assert.equal(live.liveHead, "a");
@@ -141,9 +140,7 @@ test("grouped: a reply's rows without the thought rows the tree shows", () => {
 	assert.equal(strip(["", "answer"], [true]), undefined);
 });
 
-test("grouped: a remark and a thought being written are lines of the tree", () => {
-	const remark = { id: "s", kind: "said", values: ["I will check the installer first."], done: true, failed: false, elapsedMs: 0, open: false, body: [] };
+test("grouped: a thought being written is a line of the tree", () => {
 	const thinking = { id: "t", kind: "thinking", values: [], done: false, failed: false, elapsedMs: 2000, open: false, body: [] };
-	assert.equal(text([call("read", { path: "a.ts" }), remark, call("bash", { command: "ls" }), thinking]), "● 2 tool calls\n├ Read a.ts\n├ I will check the installer first.\n├ Ran ls\n└ ⠋ Thinking (2s)");
-	assert.equal(text([call("read", { path: "a.ts" }), { ...remark, open: true, body: ["I will check", "the installer first."] }]), "● 1 tool call\n├ Read a.ts\n└ I will check the installer first.\n  I will check\n  the installer first.");
+	assert.equal(text([call("read", { path: "a.ts" }), call("bash", { command: "ls" }), thinking]), "● 2 tool calls\n├ Read a.ts\n├ Ran ls\n└ ⠋ Thinking (2s)");
 });

@@ -218,7 +218,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 	return change(file, (chat, add, now) => {
 		const sent: Sent[] = [];
 		const record = (type: string, fields: ChatEvent) => add({ type, by: me.id, at: now, ...fields });
-		const holds = (thread: Thread) => thread.base === "claimed" && thread.holder === me.id;
+		const holds = (thread: Thread) => thread.base === "claimed" && chat.nameNow(nameOf(thread.holder ?? "")) === me.name;
 		const inChannel = (channel: string) => person || chat.isIn(channel, me.name);
 		const thread = () => {
 			if (params.id === undefined) throw new Error("id is required");
@@ -396,7 +396,17 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 					const found = params.id !== undefined ? task() : (ready.find((candidate) => isFor(me, candidate.to)) ?? ready.find((candidate) => !candidate.to.length));
 					if (!found) return "No task is ready for you.";
 					const state = chat.state(found, now);
-					if (holds(found) && (state === "claimed" || state === "paused")) return `You already hold #${found.id}.`;
+					if (holds(found) && (state === "claimed" || state === "paused")) {
+						if (found.holder === me.id) return `You already hold #${found.id}.`;
+						record("claim", { task: found.id, epoch: found.epoch + 1, until: now + LEASE_MS });
+						return `Claimed #${found.id} ${found.title} again: ${found.holder} was you in an earlier session.\n\n${describe(chat, found, now)}`;
+					}
+					const author = person || chat.nameNow(nameOf(found.by)) === me.name;
+					if (author && params.id !== undefined && (state === "claimed" || state === "paused")) {
+						const from = found.holder;
+						record("claim", { task: found.id, epoch: found.epoch + 1, until: now + LEASE_MS });
+						return `Took over #${found.id} ${found.title} from ${from}, which can no longer settle it.\n\n${describe(chat, found, now)}`;
+					}
 					if (state !== "ready") throw new Error(`#${found.id} is ${state}${holderNote(found, state)}, so it cannot be claimed`);
 					record("claim", { task: found.id, epoch: found.epoch + 1, until: now + LEASE_MS });
 					return `Claimed #${found.id} ${found.title} for 30 minutes (any chat action renews it).\n\n${describe(chat, found, now)}`;

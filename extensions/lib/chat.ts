@@ -174,6 +174,7 @@ export interface Worktree {
 	path: string;
 	branch: string;
 	cwd: string;
+	copied?: Record<string, string>;
 }
 
 /** A pi that I started myself in the project, as opposed to a subagent. */
@@ -248,6 +249,7 @@ export class Chat {
 	got = new Map<number, Set<string>>();
 	/** How many events have been applied: a place in the chat. */
 	seq = 0;
+	awake = 0;
 
 	/** The name an agent goes by now, for one it may have gone by before. */
 	nameNow(name: string): string {
@@ -469,6 +471,13 @@ export class Chat {
 			offered.toldAt = numberOf(event, "at") ?? offered.toldAt;
 			return;
 		}
+		if (kind === "wake") {
+			const at = numberOf(event, "at") ?? 0;
+			const gap = at - Math.max(numberOf(event, "from") ?? at, this.awake);
+			this.awake = Math.max(this.awake, at);
+			if (gap > 0) for (const thread of this.threads) if (thread.task && thread.base === "claimed" && thread.until > at - gap) thread.until += gap;
+			return;
+		}
 		if (kind === "lapse") {
 			const lapsed = this.thread(event);
 			if (lapsed?.base === "claimed" && numberOf(event, "epoch") === lapsed.epoch) {
@@ -531,7 +540,7 @@ export class Chat {
 				purpose: textOf(event, "purpose") ?? "",
 				model: textOf(event, "model") ?? "",
 				thinking: textOf(event, "thinking") ?? "",
-				worktree: tree && typeof tree.root === "string" && typeof tree.path === "string" && typeof tree.branch === "string" && typeof tree.cwd === "string" ? { root: tree.root, path: tree.path, branch: tree.branch, cwd: tree.cwd } : undefined,
+				worktree: tree && typeof tree.root === "string" && typeof tree.path === "string" && typeof tree.branch === "string" && typeof tree.cwd === "string" ? { root: tree.root, path: tree.path, branch: tree.branch, cwd: tree.cwd, ...(tree.copied && typeof tree.copied === "object" ? { copied: tree.copied } : {}) } : undefined,
 				files: textOf(event, "files") ?? "",
 				seq: this.seq,
 				startedAt: numberOf(event, "at") ?? 0,
@@ -879,15 +888,16 @@ export function offerNext(file: string, me: Who): boolean {
  * passed on to the next free agent it is for. Returns whether anything was written. Each of these is
  * decided under the chat's lock from what the chat says then, so two pis keeping do not say it twice.
  */
-export function keep(file: string, closed: Pick<Agent, "name" | "block">[]): boolean {
+export function keep(file: string, closed: Pick<Agent, "name" | "block">[], slept = 0): boolean {
 	const missing = (chat: Chat, { name, block }: Pick<Agent, "name" | "block">) => {
 		const current = chat.agents.get(name);
 		return current && !current.gone && current.block === block ? current : undefined;
 	};
-	const due = (chat: Chat, now: number) => closed.some((one) => missing(chat, one)) || chat.lapsed(now).length > 0 || chat.overdue(now) !== undefined;
+	const due = (chat: Chat, now: number) => slept > 0 || closed.some((one) => missing(chat, one)) || chat.lapsed(now).length > 0 || chat.overdue(now) !== undefined;
 	if (!due(readChat(file), Date.now())) return false;
 	return change(file, (chat, add, now) => {
 		const before = chat.seq;
+		if (slept > 0) add({ type: "wake", by: KEEPER, at: now, from: now - slept });
 		for (const one of closed) {
 			const agent = missing(chat, one);
 			if (agent) add({ type: "gone", by: KEEPER, at: now, name: agent.name, ...(chat.busy(agent, now) ? { lost: true } : {}) });

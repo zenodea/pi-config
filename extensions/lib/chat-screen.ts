@@ -64,6 +64,8 @@ export interface Screen {
 export interface ChatActions {
 	/** The chat as it is now. */
 	read(): Chat;
+	/** The name of the pi the screen was opened in. */
+	here?(): string;
 	/** Say `text`: as a reply on thread `id`, or as a new message in `channel`. */
 	say(text: string, id?: number, channel?: string): string;
 	/** Make a channel with these members beside me. */
@@ -790,6 +792,30 @@ export class ChatScreen implements Component, Focusable {
 		return names.length === 1 && names[0] === tag ? [] : names;
 	}
 
+	/**
+	 * The agents that are running, as Slack lists who is online: a heading, then each name after a dot
+	 * for what it is doing. Green: at work. Yellow: a task of its waits for my decision. Dim: stopped,
+	 * its tasks paused. Hollow: idle, and the pis I started, whose work the chat does not record.
+	 * The pi the screen was opened in comes first, in bold, marked "here". At most `most` lines; past
+	 * that, how many more there are.
+	 */
+	private people(now: number, most: number): string[] {
+		const { theme } = this;
+		const here = this.actions.here?.();
+		const names = this.agents().sort((a, b) => Number(b === here) - Number(a === here));
+		if (!names.length || most < 3) return [];
+		const dot = (name: string) => {
+			const agent = this.chat.agents.get(name);
+			if (!agent) return theme.fg("dim", "○");
+			if (this.chat.threads.some((thread) => thread.task && thread.base === "blocked" && nameOf(thread.blocker ?? "") === name)) return theme.fg("warning", "●");
+			if (agent.stopped) return theme.fg("dim", "●");
+			return this.chat.busy(agent, now) ? theme.fg("success", "●") : theme.fg("dim", "○");
+		};
+		const fit = names.length > most - 2 ? most - 3 : names.length;
+		const more = names.length - fit;
+		return ["", theme.fg("dim", "Agents"), ...names.slice(0, fit).map((name) => (name === here ? `  ${dot(name)} ${theme.bold(this.named(name))}${theme.fg("dim", " here")}` : `  ${dot(name)} ${this.named(name)}`)), ...(more ? [theme.fg("dim", `  + ${more} more`)] : [])];
+	}
+
 	/** The agents that are running: the pis I started, and their subagents. */
 	private agents(): string[] {
 		return [...[...this.chat.leads.values()].filter((lead) => !lead.gone).map((lead) => lead.name), ...[...this.chat.agents.values()].filter((agent) => !agent.gone).map((agent) => agent.name)];
@@ -839,10 +865,13 @@ export class ChatScreen implements Component, Focusable {
 			if (this.side !== "channels" || this.asking) return theme.bold(line);
 			return theme.bg("selectedBg", truncateToWidth(theme.bold(line.startsWith(" ") ? `${theme.fg("accent", "▌")}${line.slice(1)}` : line), left, "…", true));
 		});
-		const first = Math.max(0, Math.min(this.at - Math.floor((height - 2) / 2), rows.length - (height - 2)));
-		const sidebar = this.column(theme.bold(this.title), rows.slice(first), [], left, height);
+		// Under the places, at the bottom of the column: the agents that are running.
+		const people = this.people(now, Math.floor((height - 2) / 2));
+		const room = height - 2 - people.length;
+		const first = Math.max(0, Math.min(this.at - Math.floor(room / 2), rows.length - room));
+		const sidebar = this.column(theme.bold(this.title), rows.slice(first), people, left, height);
 		const overThread = (from: number, to: number, owners: number[], lines: string[]) => ({ from, to, lines, pick: (row: number) => this.pickReply(owners[row] ?? -1), move: (by: number) => this.moveReply(by) });
-		this.regions = [{ from: 0, to: left, pick: (row) => this.pickPlace(first + row, true), move: (by) => this.movePlace(by) }];
+		this.regions = [{ from: 0, to: left, pick: (row) => void (row < room && this.pickPlace(first + row, true)), move: (by) => this.movePlace(by) }];
 
 		// The names offered for a tag stand above the box that is being written in.
 		const offers = this.offers();

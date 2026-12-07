@@ -5,7 +5,7 @@ import { basename, dirname } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { thoughtLabel } from "./thoughts.ts";
 
-export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "chat" | "artifact" | "thinking" | "said";
+export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "chat" | "artifact" | "thinking";
 export type Color = "accent" | "success" | "error" | "dim" | "text";
 /** The two things the drawing needs from a theme. */
 export interface Paint {
@@ -28,7 +28,6 @@ const VERB: Record<Kind, string> = {
 	chat: "",
 	artifact: "",
 	thinking: "",
-	said: "",
 };
 
 /** Neighbouring finished calls of these kinds share one line: "Read a.ts, b.ts". */
@@ -284,7 +283,7 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 	let pending = false;
 	let failed = 0;
 	for (const call of calls) {
-		if (call.kind !== "thinking" && call.kind !== "said") toolCount++;
+		if (call.kind !== "thinking") toolCount++;
 		pending ||= !call.done;
 		if (call.failed) failed++;
 		const previous = runs.at(-1);
@@ -341,16 +340,18 @@ export interface Reply {
 	stopReason?: string;
 }
 
-/** What the transcript holds, in order: tool calls, thoughts, remarks, and the things that end a group. */
-export type Item = { id: string; tool?: string; thought?: string; said?: string; /** A thought's reply and place in it, for its timing. */ at?: unknown; index?: number; live?: boolean } | "break";
+/** What the transcript holds, in order: tool calls, thoughts, and the things that end a group. */
+export type Item = { id: string; tool?: string; thought?: string; /** A thought's reply and place in it, for its timing. */ at?: unknown; index?: number; live?: boolean } | "break";
 
 /**
- * A reply whose words are remarks, not the answer: it goes on to call tools, all of them lines
- * of the tree. Such a reply draws nothing itself. A failed reply is drawn as pi draws it.
+ * A reply with no words that goes on to call tools, all of them lines of the tree: it draws
+ * nothing itself. A reply with words draws them, so they break the tree. A failed reply is drawn as pi draws it.
  */
 export function folds(reply: Reply): boolean {
 	if (!Array.isArray(reply.content) || reply.stopReason === "error" || reply.stopReason === "aborted") return false;
-	const tools = (reply.content as Part[]).filter((part) => part.type === "toolCall");
+	const parts = reply.content as Part[];
+	if (parts.some((part) => part.type === "text" && part.text?.trim())) return false;
+	const tools = parts.filter((part) => part.type === "toolCall");
 	return tools.length > 0 && tools.every((part) => !STANDALONE.has(part.name ?? "") && !publishes(part.name ?? "", part.arguments));
 }
 
@@ -359,10 +360,9 @@ export function scan(reply: Reply, streaming = false): Item[] {
 	if (!Array.isArray(reply.content)) return [];
 	const parts = reply.content as Part[];
 	const failed = reply.stopReason === "error" || reply.stopReason === "aborted";
-	const folded = folds(reply);
 	const items: Item[] = [];
 	for (const [index, part] of parts.entries()) {
-		if (part.type === "text" && part.text?.trim()) items.push(folded ? { id: `said:${reply.timestamp}:${index}`, said: part.text.trim() } : "break");
+		if (part.type === "text" && part.text?.trim()) items.push("break");
 		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
 		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
 		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
@@ -374,13 +374,13 @@ export function scan(reply: Reply, streaming = false): Item[] {
 export interface Groups {
 	/** id of every grouped tool call -> its group. */
 	byTool: Map<string, Item[]>;
-	/** The thoughts and remarks that are lines of some tree, so nothing else draws them. */
+	/** The thoughts that are lines of some tree, so nothing else draws them. */
 	inTree: Set<string>;
 	/** The first tool call of the group whose last thought is still being written. */
 	liveHead?: string;
 }
 
-/** Cuts the items into groups. Without `thoughtsInTree` (thinking shown in full) a remark ends a group, as the answer does. */
+/** Cuts the items into groups. What the agent says ends a group, so its words sit between two trees. */
 export function groupItems(items: readonly Item[], thoughtsInTree: boolean): Groups {
 	const groups: Groups = { byTool: new Map(), inTree: new Set() };
 	let current: Exclude<Item, "break">[] = [];
@@ -396,7 +396,7 @@ export function groupItems(items: readonly Item[], thoughtsInTree: boolean): Gro
 		current = [];
 	};
 	for (const item of items) {
-		if (item === "break" || (!thoughtsInTree && item.said !== undefined)) close();
+		if (item === "break") close();
 		else current.push(item);
 	}
 	close();

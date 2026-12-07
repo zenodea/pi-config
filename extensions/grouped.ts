@@ -9,16 +9,16 @@
  *   └ Exited 1 zig fmt, zig build test
  *
  * A turn is one group: everything the agent does between my message and its
- * answer, in order. Its thoughts are lines of the tree, and so is what it says
- * on the way to a tool call; pi's own rows for those are left out. Neighbouring
+ * answer, in order. Its thoughts are lines of the tree; pi's own rows for those
+ * are left out. What it says on the way breaks the tree: the words are drawn in
+ * full, as pi draws them, and a new tree starts below. Neighbouring
  * calls of one kind share a line. A running call spins and says how long it has
  * run. Click a line to open that entry: the call and its output as pi would
- * have drawn them (a thought or a remark: its text). ctrl+o opens every entry.
+ * have drawn them (a thought: its text). ctrl+o opens every entry.
  *
  * todo, ask_user, figure and codemode keep their own look and end a group. A
  * published artifact is a line of its own, with its address as a link. With
- * every thought shown in full (ctrl+t), thoughts and remarks stay where pi
- * draws them and a remark ends a group.
+ * every thought shown in full (ctrl+t), thoughts stay where pi draws them.
  *
  * /grouped turns it off and on (remembered in <agent dir>/grouped.json); the
  * calls already on screen keep the look they were drawn with.
@@ -220,11 +220,6 @@ export default function (pi: ExtensionAPI) {
 					calls.push({ id: item.id, kind: "thinking", values: [], done: !item.live, failed: false, elapsedMs: ms ?? -1, open, body: open ? wrapTextWithAnsi(this.theme.fg("thinkingText", item.thought), Math.max(10, width - 2)) : [] });
 					continue;
 				}
-				if (item.said !== undefined) {
-					const open = openThoughts.has(item.id);
-					calls.push({ id: item.id, kind: "said", values: [oneLine(item.said)], done: true, failed: false, elapsedMs: 0, open, body: open ? wrapTextWithAnsi(this.theme.fg("text", item.said), Math.max(10, width - 2)) : [] });
-					continue;
-				}
 				const entry = entries.get(item.id);
 				// A call pi has not drawn yet (its row comes later in this same frame).
 				if (!entry) {
@@ -300,8 +295,8 @@ export default function (pi: ExtensionAPI) {
 		};
 	});
 
-	// With thinking hidden, a reply on its way to a tool call draws nothing itself: its thoughts and
-	// remarks are in the tree. Any other reply loses only the thought rows the tree already shows.
+	// With thinking hidden, a reply with no words on its way to a tool call draws nothing itself: its
+	// thoughts are in the tree. Any other reply loses only the thought rows the tree already shows.
 	const prototype = (AssistantMessageComponent as any)?.prototype;
 	if (typeof prototype?.render === "function") {
 		const render: (width: number) => readonly string[] = (prototype[ORIGINAL_RENDER] ??= prototype.render);

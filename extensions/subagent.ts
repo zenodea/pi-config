@@ -47,7 +47,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,12 +57,14 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
 import { selectedProject } from "./lib/chat-route.ts";
+import { copyChanges, onlyCopied } from "./lib/worktree.ts";
 import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
 /** How often a pi I started myself keeps house. */
 const KEEP_MS = 30_000;
 const FINISHED_IDLE_MS = 30 * 60_000;
+const SLEPT_MS = 60_000;
 const NAME = /^[a-z0-9_-]{1,64}$/;
 /** Set in a child's environment: it holds the child's name, and stops it from starting children. */
 const CHILD_ENV = "PI_SUBAGENT";
@@ -162,7 +164,7 @@ async function git(pi: ExtensionAPI, dir: string, ...args: string[]): Promise<{ 
 }
 
 /** Different projects may both have a worker named `parser`; never give them the same checkout. */
-async function createWorktree(pi: ExtensionAPI, cwd: string, name: string, project: string): Promise<Worktree> {
+async function createWorktree(pi: ExtensionAPI, cwd: string, name: string, project: string): Promise<{ worktree: Worktree; note: string }> {
 	const top = await git(pi, cwd, "rev-parse", "--show-toplevel");
 	if (!top.ok) throw new Error("This folder is not in a git repository, so there is no worktree to make.");
 	const root = top.out;
@@ -173,13 +175,17 @@ async function createWorktree(pi: ExtensionAPI, cwd: string, name: string, proje
 	const found = { root, path, branch, cwd: inside && !inside.startsWith("..") ? join(path, inside) : path };
 	if (existsSync(path)) {
 		const head = await git(pi, path, "rev-parse", "--abbrev-ref", "HEAD");
-		if (head.ok && head.out === branch) return found;
+		if (head.ok && head.out === branch) return { worktree: found, note: "" };
 		throw new Error(`${path} already exists and is not the checkout of ${branch}. Pick another name or remove it.`);
 	}
 	const exists = (await git(pi, root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`)).ok;
 	const added = exists ? await git(pi, root, "worktree", "add", path, branch) : await git(pi, root, "worktree", "add", "-b", branch, path, "HEAD");
 	if (!added.ok) throw new Error(`git worktree add failed: ${added.err}`);
-	return found;
+	if (exists) return { worktree: found, note: "" };
+	const copied = copyChanges(root, path);
+	if (typeof copied === "string") return { worktree: found, note: ` Your uncommitted changes could not be copied into it (${copied}), so it starts from HEAD.` };
+	const count = Object.keys(copied).length;
+	return count ? { worktree: { ...found, copied }, note: ` It starts with your ${count} uncommitted file${count === 1 ? "" : "s"} copied in, uncommitted; the child is told to leave them out of its commits.` } : { worktree: found, note: "" };
 }
 
 /** Closing a tab automatically must not strand work. Never remove its checkout or branch. */
@@ -202,8 +208,9 @@ async function safeCheckout(pi: ExtensionAPI, cwd: string, tree: Worktree | unde
 /** Remove the worktree when it has nothing uncommitted, and then its branch when that is merged into the main checkout. */
 async function releaseWorktree(pi: ExtensionAPI, worktree: Worktree): Promise<string> {
 	const status = await git(pi, worktree.path, "status", "--porcelain");
-	if (status.ok && status.out) return ` Kept its worktree ${worktree.path}: it has uncommitted changes. Branch ${worktree.branch}.`;
-	if (!status.ok || !(await git(pi, worktree.root, "worktree", "remove", worktree.path)).ok) return ` Could not remove its worktree ${worktree.path}; branch ${worktree.branch}.`;
+	const leftover = status.ok && status.out !== "" && onlyCopied(worktree);
+	if (status.ok && status.out && !leftover) return ` Kept its worktree ${worktree.path}: it has uncommitted changes. Branch ${worktree.branch}.`;
+	if (!status.ok || !(await git(pi, worktree.root, "worktree", "remove", ...(leftover ? ["--force"] : []), worktree.path)).ok) return ` Could not remove its worktree ${worktree.path}; branch ${worktree.branch}.`;
 	try {
 		// The folder the worktrees are in goes with the last of them.
 		rmdirSync(dirname(worktree.path));
@@ -223,10 +230,16 @@ function piCommand(args: string[]): string[] {
 	return [/^(node|bun)(\.exe)?$/i.test(basename(process.execPath)) ? "pi" : process.execPath, ...args];
 }
 
+function treeNote(worktree: Worktree | undefined, parent: string): string {
+	if (!worktree) return "";
+	const copied = Object.keys(worktree.copied ?? {});
+	const listed = copied.length > 12 ? `${copied.slice(0, 12).join(", ")} and ${copied.length - 12} more` : copied.join(", ");
+	const carried = copied.length ? ` It started with ${parent}'s uncommitted changes copied in (${listed}), so you work on what ${parent} has now. They are ${parent}'s work in progress: leave them out of your commits, and stage your own files by name.` : "";
+	return ` You work in your own git worktree, ${worktree.path}, on branch ${worktree.branch}; the main checkout is ${worktree.root}. Commit your work on your branch before you report: ${parent} merges it.${carried} When more work comes after ${parent} merged your branch, first merge the main checkout's current branch into yours, so you build on what is there now.`;
+}
+
 function rolePrompt(name: string, parent: string, profile: Profile | undefined, instructions: string | undefined, worktree: Worktree | undefined): string {
-	const tree = worktree
-		? ` You work in your own git worktree, ${worktree.path}, on branch ${worktree.branch}; the main checkout is ${worktree.root}. Commit your work on your branch before you report: ${parent} merges it.`
-		: "";
+	const tree = treeNote(worktree, parent);
 	return `${profile?.prompt ? `${profile.prompt}\n\n` : ""}<subagent_instructions>
 ${instructions ?? ""}
 </subagent_instructions>
@@ -242,6 +255,12 @@ Your report:
 Stay within the files your task owns. If the task is wrong, unclear, or clashes with other work, say so in your report instead of guessing. Run the task's acceptance check yourself before you report success.
 </subagent_role>
 `;
+}
+
+function sessionDir(file: string): string {
+	const dir = join(getAgentDir(), "subagent-sessions", basename(file, ".jsonl"));
+	mkdirSync(dir, { recursive: true });
+	return dir;
 }
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
@@ -283,9 +302,7 @@ function claudeCommand(files: string, promptFile: string, chat: { file: string; 
 }
 
 function claudeRolePrompt(name: string, parent: string, launcher: string, profile: Profile | undefined, instructions: string | undefined, worktree: Worktree | undefined): string {
-	const tree = worktree
-		? ` You work in your own git worktree, ${worktree.path}, on branch ${worktree.branch}; the main checkout is ${worktree.root}. Commit your work on your branch before you report: ${parent} merges it.`
-		: "";
+	const tree = treeNote(worktree, parent);
 	return `${profile?.prompt ? `${profile.prompt}\n\n` : ""}<subagent_instructions>
 ${instructions ?? ""}
 </subagent_instructions>
@@ -494,7 +511,7 @@ export default function (pi: ExtensionAPI) {
 			command = claudeCommand(files, promptFile, { file, id: `${name}@${randomBytes(2).toString("hex")}`, parent: me.name, from: sizeOf(file) }, options.model || undefined);
 		} else {
 			writeFileSync(promptFile, rolePrompt(name, me.name, options.profile, options.instructions, options.worktree), { mode: 0o600 });
-			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file), options.profile?.maxTurns), ...piCommand(["--session-dir", join(getAgentDir(), "worker-sessions"), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : [])])];
+			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file), options.profile?.maxTurns), ...piCommand(["--session-dir", sessionDir(file), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : [])])];
 		}
 		// In the session that holds the first agent's pane, not the one this agent's own tab may have been moved to.
 		const opened = await rex("window", "new", name, "-s", rootBlock(), "-c", cwd, "--focus=false", "--json", "--", ...command);
@@ -607,7 +624,7 @@ export default function (pi: ExtensionAPI) {
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
-			"close closes its tab; using the name again starts a fresh conversation. A finished Pi worker closes its own tab after 30 minutes idle if safe, unless kept open via /agents. Claude workers need manual close. Each open worker counts toward the limit. " +
+			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 30 idle minutes if safe, unless pinned with Keep open in /agents. Claude workers need manual close. Each open worker counts toward the limit. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own project-scoped git worktree and branch, so children working at the same time never edit the same checkout; ' +
@@ -676,9 +693,10 @@ export default function (pi: ExtensionAPI) {
 						const wanted = params.model ?? chosen?.model ?? profile?.model;
 						const { model, note } = harness === "claude" ? { model: params.model ?? "", note: "" } : pickModel(ctx, wanted, params.model ? "call" : chosen?.model ? "tier" : "profile");
 						const thinking = harness === "claude" ? "" : (params.effort ?? chosen?.thinking ?? profile?.thinking ?? pi.getThinkingLevel());
-						const worktree = params.worktree ? await createWorktree(pi, ctx.cwd, name!, projectOf(ctx)) : undefined;
+						const made = params.worktree ? await createWorktree(pi, ctx.cwd, name!, projectOf(ctx)) : undefined;
+						const worktree = made?.worktree;
 						await start(ctx, me, name!, text, { harness, model, thinking, profile, instructions: params.instructions, worktree, job });
-						const tree = worktree ? ` It works in ${worktree.path} on branch ${worktree.branch}.` : "";
+						const tree = worktree ? ` It works in ${worktree.path} on branch ${worktree.branch}.${made?.note ?? ""}` : "";
 						return ok(`Started subagent '${name}' in its own tab${job ? `, on task #${job.id}` : ""}. It is working alongside you; its ${job ? "result" : "report"} will arrive separately.${note}${tree}`, { agent: name, model, thinking });
 					}
 					case "wait": {
@@ -739,11 +757,16 @@ export default function (pi: ExtensionAPI) {
 	 * agents' tabs are still there, and has the chat say what no agent says by itself (keep).
 	 */
 	let keeping: ReturnType<typeof setInterval> | undefined;
+	let clocks = { wall: Date.now(), mono: performance.now() };
 	const round = async (ctx: ExtensionContext) => {
+		const now = { wall: Date.now(), mono: performance.now() };
+		const slept = now.wall - clocks.wall - (now.mono - clocks.mono);
 		try {
 			const file = chatFile(getAgentDir(), projectOf(ctx));
 			const checked = await Promise.all(live(readChat(file)).map(async (agent) => ({ agent, code: (await onBlock(agent, "block", "inspect")).code })));
-			if (keep(file, checked.filter((check) => check.code === REX_MISSING).map((check) => check.agent))) pi.events.emit(POLL, undefined);
+			const wrote = keep(file, checked.filter((check) => check.code === REX_MISSING).map((check) => check.agent), slept > SLEPT_MS ? slept : 0);
+			clocks = now;
+			if (wrote) pi.events.emit(POLL, undefined);
 		} catch {
 			// The next round tries again.
 		}
@@ -754,6 +777,7 @@ export default function (pi: ExtensionAPI) {
 		register();
 		if (child) return;
 		clearInterval(keeping);
+		clocks = { wall: Date.now(), mono: performance.now() };
 		keeping = setInterval(() => void round(ctx), KEEP_MS);
 		keeping.unref();
 	});
