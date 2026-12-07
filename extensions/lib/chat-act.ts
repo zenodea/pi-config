@@ -75,8 +75,8 @@ export function receipt(chat: Chat, seq: number, to: string[]): string {
  * messages. For me, seeing one is opening it in /chat.
  */
 export function unseen(chat: Chat, name: string, thread?: Thread): number[] {
-	const threads = thread ? [thread] : chat.threads.filter((one) => one.dm);
-	return threads.flatMap((one) => [one, ...one.replies].filter((said) => said.to.includes(name) && !chat.got.get(said.seq)?.has(name)).map((said) => said.seq));
+	const threads = (thread ? [thread] : chat.threads).filter((one) => one.dm && membersOf(one).includes(name));
+	return threads.flatMap((one) => [one, ...one.replies].filter((said) => nameOf(said.by) !== name && !chat.got.get(said.seq)?.has(name)).map((said) => said.seq));
 }
 
 function line(chat: Chat, thread: Thread, now: number): string {

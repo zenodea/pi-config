@@ -285,7 +285,7 @@ export class ChatScreen implements Component, Focusable {
 		this.title = title;
 		this.close = close;
 		this.chat = actions.read();
-		// The first time, everything said so far counts as read: only what comes after is new.
+		// Channel history starts as read. Personal DMs use explicit receipts, including before the first visit.
 		const kept = actions.marks();
 		this.marks = kept ?? { "": this.chat.seq };
 		if (!kept) actions.mark(this.marks);
@@ -383,11 +383,11 @@ export class ChatScreen implements Component, Focusable {
 
 	/**
 	 * The place that is open is read by me, as far as it goes. Coming to it, where I had read to is kept
-	 * for the visit: that is where "new" is drawn. A direct message is also told that I read it, once.
+	 * for the visit: that is where "new" is drawn. Personal DMs use readThread instead of channel marks.
 	 */
 	private read(): void {
 		const place = this.place;
-		const key = this.keyOf(place);
+		const key = "dm" in place && membersOf(place.dm).includes("you") ? undefined : this.keyOf(place);
 		if ((key ?? "") !== this.visiting) {
 			this.visiting = key ?? "";
 			this.came = key ? (this.marks[key] ?? this.marks[""] ?? 0) : Number.POSITIVE_INFINITY;
@@ -401,8 +401,6 @@ export class ChatScreen implements Component, Focusable {
 			this.marks[key] = newest;
 			this.actions.mark(this.marks);
 		}
-		const seqs = "dm" in place ? unseen(this.chat, "you", place.dm) : [];
-		if (seqs.length) this.actions.seen(seqs);
 	}
 
 	/**
@@ -410,7 +408,15 @@ export class ChatScreen implements Component, Focusable {
 	 * line stays where it is until I leave the thread. Opened again, it has none.
 	 */
 	private readThread(): void {
-		const thread = this.open();
+		// Highlighting a DM in the sidebar previews it; only going into the conversation reads it.
+		const thread = this.side === "channels" ? undefined : this.open();
+		if (thread?.dm && membersOf(thread).includes("you")) {
+			const seqs = unseen(this.chat, "you", thread);
+			if (thread.id !== this.reading) this.threadSince = (seqs[0] ?? Infinity) - 1;
+			this.reading = thread.id;
+			if (seqs.length) this.actions.seen(seqs);
+			return;
+		}
 		if (thread?.id !== this.reading) {
 			this.reading = thread?.id;
 			const mark = Math.max(this.came, thread ? (this.seenIn.get(thread.id) ?? 0) : 0);
@@ -809,16 +815,22 @@ export class ChatScreen implements Component, Focusable {
 		const rule = theme.fg("borderMuted", " │ ");
 		const left = Math.max(16, Math.min(24, Math.floor(width * 0.2)));
 
+		// Reserve the badge's width first: long agent names must not push it off the sidebar.
+		const counted = (label: string, count: number, suffix = "") => {
+			const tail = (count ? theme.fg("accent", `  ● ${count}`) : "") + suffix;
+			return truncateToWidth(label, Math.max(0, left - visibleWidth(tail)), "…") + tail;
+		};
 		// The left column: the project, then the places, the open one lit.
 		const rows = this.places.map((row, i) => {
 			const on = i === this.at;
 			let line: string;
-			if ("head" in row) line = theme.fg("dim", row.head) + (row.makes ? theme.fg("accent", "  +") : "");
+			if ("head" in row) line = counted(theme.fg("dim", row.head), row.makes === "dm" ? unseen(this.chat, "you").length : 0, row.makes ? theme.fg("accent", "  +") : "");
 			else if ("draft" in row) line = `  ${this.named(row.draft)}${DRAFTS.has(`to ${row.draft}`) ? theme.fg("dim", "  ✎") : ""}`;
 			else if ("fold" in row) line = theme.fg("dim", `${this.others ? "▾" : "▸"} Between agents  ${row.fold}`);
 			else if ("dm" in row) {
 				const unread = unseen(this.chat, "you", row.dm).length;
-				line = `  ${membersOf(row.dm).filter((name) => name !== "you").map((name) => this.named(name)).join(", ")}${unread ? `  ${theme.fg("accent", `● ${unread}`)}` : ""}${DRAFTS.has(`@${row.dm.id}`) ? theme.fg("dim", "  ✎") : ""}`;
+				const names = membersOf(row.dm).filter((name) => name !== "you").map((name) => this.named(name)).join(", ");
+				line = counted(`  ${names}`, unread, DRAFTS.has(`@${row.dm.id}`) ? theme.fg("dim", "  ✎") : "");
 			}
 			else {
 				const waiting = this.chat.threads.filter((one) => one.task && one.channel === row.channel && this.chat.state(one, now) === "blocked").length;
