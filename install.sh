@@ -47,6 +47,8 @@ link "$repo/rules" "$agent/rules"
 link "$repo/keybindings.json" "$agent/keybindings.json"
 link "$repo/models.json" "$agent/models.json"
 link "$repo/shortcuts.json" "$agent/shortcuts.json"
+# Legacy manual command. An older running pi may still overwrite this path, so never link it to the source.
+[[ -e "$agent/browser-watch.mjs" || -L "$agent/browser-watch.mjs" ]] || cp -n "$repo/extensions/lib/browser-watch.mjs" "$agent/browser-watch.mjs"
 for item in "$repo"/extensions/*; do
   link "$item" "$agent/extensions/$(basename "$item")"
 done

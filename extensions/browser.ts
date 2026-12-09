@@ -51,7 +51,7 @@ import { type AddressInfo, BlockList, createServer, isIP, type Server, type Sock
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { hyperlink, Text } from "@earendil-works/pi-tui";
@@ -121,7 +121,7 @@ const FLOAT = { span: 12_000, step: 120, swell: 1500 };
 const REST: [number, number] = [30, 30];
 // The pane runs WATCH_VIEWER, which only passes bytes between its terminal and WATCH_SOCKET: what it
 // shows and what I do in it are both handled here.
-const WATCH_VIEWER = join(getAgentDir(), "browser-watch.mjs");
+const WATCH_VIEWER = fileURLToPath(new URL("./lib/browser-watch.mjs", import.meta.url));
 // Chromium sends a picture of the page whenever the page changes. FRAME_MS is the least time between two that
 // are passed on to the pane; once neither the agent nor I have touched the browser for IDLE_AFTER_MS it is
 // IDLE_FRAME_MS, so a page that never stops moving by itself does not keep the machine busy for nobody.
@@ -274,19 +274,6 @@ const SELECTED = `() => {
 	const held = el && typeof el.selectionStart === "number" ? el.value.slice(el.selectionStart, el.selectionEnd) : "";
 	return (held || String(getSelection())).slice(0, 100000);
 }`;
-
-// The pane's program, given the socket to join. It puts its terminal back the way it was when the browser, or I, end it.
-const VIEWER = `import { connect } from "node:net";
-const pipe = connect(process.argv[2]);
-const bye = (why) => {
-	process.stdout.write("\\x1b]22;\\x07\\x1b[?1003l\\x1b[?1004l\\x1b[?1006l\\x1b[?2048l\\x1b[?25h\\x1b[?1049l" + why);
-	process.exit(0);
-};
-pipe.on("error", () => bye("The agent's browser is not open: it opens on the agent's first browser_ call.\\n"));
-pipe.on("close", () => bye(""));
-process.stdin.setRawMode(true);
-process.stdin.pipe(pipe).pipe(process.stdout);
-`;
 
 // The page as text, in document order. Everything that can be clicked or typed
 // into gets a number, and the elements are kept in piRefs for the next call.
@@ -1158,7 +1145,8 @@ export default function (pi: ExtensionAPI) {
 	// Opens the pane beside pi. In Rex that is a split of pi's own block; anywhere else I start the viewer myself.
 	function openPane() {
 		const { REX_BLOCK, REX_SESSION } = process.env;
-		const byHand = () => ui?.notify(`To watch the agent's browser, run this in a terminal with kitty graphics:  node ${tilde(WATCH_VIEWER)} ${tilde(WATCH_SOCKET)}`, "info");
+		const quote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`;
+		const byHand = () => ui?.notify(`To watch the agent's browser, run this in a terminal with kitty graphics:  node ${quote(WATCH_VIEWER)} ${quote(WATCH_SOCKET)}`, "info");
 		if (!REX_BLOCK) return byHand();
 		const where = ["-b", REX_BLOCK, ...(REX_SESSION ? ["-s", REX_SESSION] : [])];
 		const rex = spawn("rex", ["split", ...where, "--focus=false", "--shell=none", "--label", "browser", "--", process.execPath, WATCH_VIEWER, WATCH_SOCKET], { stdio: "ignore" });
@@ -1168,7 +1156,6 @@ export default function (pi: ExtensionAPI) {
 
 	async function openWatch() {
 		rmSync(WATCH_SOCKET, { force: true });
-		writeFileSync(WATCH_VIEWER, VIEWER);
 		const listening = createServer((socket) => {
 			// One pane at a time: a new one takes over.
 			viewer?.end();
