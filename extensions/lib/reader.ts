@@ -54,8 +54,8 @@ export const SKIP_MARK = "\x1b_pi:skip\x07";
 const FOCUSED_CURSOR = /\x1b_pi:c\x07(?:\x1b_pi:fc\x07(.*?)(?:\x1b_pi:\/fc\x07|$))?/gs;
 const BULLET = /^([-*•+]|\d+[.)])\s/;
 const ABBREVIATIONS = new Set(["e.g", "i.e", "vs", "etc", "mr", "mrs", "ms", "dr", "st", "no", "approx", "incl", "cf"]);
-// SGR/CSI codes, and OSC/APC strings ended by BEL or ST (hyperlinks use ST, pi's cursor marker is APC).
-const ANSI = /\x1b\[[0-9;:]*[A-Za-z]|\x1b[\]_][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+// Only styling can reset the highlight. Leave hyperlinks and Pi's paired cursor markers intact.
+const SGR = /\x1b\[[0-9;:]*m/g;
 // Left bars pi and the visual extensions draw: your messages ▌, thinking ▏.
 const BARS = /^[▌▏▎▍]$/;
 const BARS_ALL = /[▌▏▎▍]/g;
@@ -463,7 +463,7 @@ export function paintColumns(line: string, start: number, end: number, open: str
 	const body = sliceByColumn(line, start, end - start, true);
 	const tail = sliceByColumn(line, end, width - end, true);
 	const restore = close ?? (open === "\x1b[7m" ? "\x1b[27m" : lastBackground(head + body));
-	return `${head}${open}${body.replace(ANSI, (code) => code + open)}${restore}${tail}`;
+	return `${head}${open}${body.replace(SGR, (code) => code + open)}${restore}${tail}`;
 }
 
 // The last background colour set in a string, or the default.

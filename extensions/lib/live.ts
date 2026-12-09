@@ -12,11 +12,11 @@ export interface Transcript {
 	rows: string[];
 }
 
-export function transcript(tui: any): Transcript | undefined {
+export function transcript(tui: any, layout = tui?.currentLayout): Transcript | undefined {
 	const view = tui?.getPrimaryScrollView?.();
 	if (!view) return undefined;
 	const find = (box: any): any => (box?.scrollView === view ? box : box?.children?.map(find).find(Boolean));
-	const box = find(tui.currentLayout?.root);
+	const box = find(layout?.root);
 	const rows: string[] | undefined = box?.scrollContentLines;
 	return rows ? { view, box, rows } : undefined;
 }

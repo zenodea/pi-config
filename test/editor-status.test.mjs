@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { stripVTControlCharacters as plain } from "node:util";
 import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import footer from "../extensions/footer.ts";
+import { transcript } from "../extensions/lib/live.ts";
 import modal from "../extensions/modal-editor.ts";
 import working from "../extensions/working.ts";
 
@@ -66,6 +67,47 @@ test("the real editor fits the status beside the mode, keeps scroll hints and pu
 	assert.ok(item >= 0 && rows.findIndex(row => row.includes(CURSOR_MARKER)) > item);
 	assert.match(plain(rows.at(-1)), /模型 • high.* INSERT $/);
 	assert.deepEqual(host.terminal.write.mock.calls.map(call => call.arguments[0]), ["\x1b[2 q", "\x1b[6 q"]);
+});
+
+test("normal-mode brackets read the transcript without disturbing a draft or its Vim commands", t => {
+	const rows = ["First.", "", "Middle. More.", "", "Last."], view = { scrollTop: 0, viewportHeight: 5, scrollTo() {} };
+	const host = { requestRender() {}, terminal: { rows: 24 }, getPrimaryScrollView: () => view,
+		currentLayout: { root: { scrollView: view, scrollContentLines: rows } }, copyTextToClipboard: t.mock.fn() };
+	const events = handlers(modal);
+	let editor;
+	events.session_start({}, { ui: { setEditorComponent: factory => { editor = factory(host, { borderColor: identity }, { matches: () => false }); } } });
+	t.after(() => events.session_shutdown({ reason: "quit" }));
+	const key = k => editor.handleInput(k), mode = () => plain(editor.modeLabel()).trim();
+	const draft = "keep [this] draft";
+	editor.setText(draft);
+	key("0"); key("w"); // park the draft cursor inside the line
+	const cursor = editor.getCursor();
+	for (const [jump, selected] of [["[", "First."], ["]", "More."], ["{", "First."], ["}", "Last."], ["2]", "Last."]]) {
+		for (const k of jump) key(k);
+		assert.equal(mode(), "READING", jump);
+		key("y");
+		assert.equal(host.copyTextToClipboard.mock.calls.at(-1).arguments[0], selected);
+		key("g"); key("g");
+		assert.equal(mode(), "READING");
+		key("\x1b");
+		assert.equal(mode(), "NORMAL");
+		assert.deepEqual(editor.getCursor(), cursor);
+		assert.equal(editor.getText(), draft);
+	}
+	key("d"); key("i"); key("]"); // a bracket inside a Vim command still edits the draft
+	assert.equal(editor.getText(), "keep [] draft");
+	key("i"); key("{");
+	assert.equal(mode(), "INSERT");
+	assert.ok(editor.getText().includes("{"));
+});
+
+test("transcript lookup uses the painting frame, even before Pi updates its cached layout", () => {
+	const view = {}, layout = row => ({ root: { children: [{ scrollView: view, scrollContentLines: [row] }] } });
+	const tui = { getPrimaryScrollView: () => view, currentLayout: layout("old") };
+	assert.deepEqual(transcript(tui).rows, ["old"]);
+	assert.deepEqual(transcript(tui, layout("new")).rows, ["new"]);
+	assert.equal(transcript(tui, {}), undefined);
+	assert.equal(transcript({}), undefined); // regular (not fullscreen) mode
 });
 
 test("the timer and stream update figures without restarting a same-accent spinner", t => {

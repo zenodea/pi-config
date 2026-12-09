@@ -42,7 +42,9 @@
 // agents: @parser, @everyone. While the word I am typing starts with @, the names it can
 // become are listed above the box: ctrl+j and ctrl+k pick one, enter or tab takes it.
 
-import { type Component, CURSOR_MARKER, type Focusable, getPngDimensions, Image, Input, type KeyId, Markdown, type MarkdownTheme, matchesKey, renderFakeCursor, sliceByColumn, stripTerminalSequences, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
+import { type Component, Editor, type Focusable, getPngDimensions, Image, type KeyId, Markdown, type MarkdownTheme, matchesKey, sliceByColumn, stripTerminalSequences, type TUI, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { draftPaste, DraftViewport, draftWidth } from "./draft-box.ts";
 import { unseen } from "./chat-act.ts";
 import { type Chat, EVERYONE, isOpen, MAIN, membersOf, nameOf, type State, type Thread } from "./chat.ts";
 import { colorOf, NOTE_BOX, type NoteBox, Notes, parseSent, type ReadTarget, type SentNote } from "./notes.ts";
@@ -55,38 +57,13 @@ export interface Paint {
 	inverse(text: string): string;
 	italic?(text: string): string;
 }
-export interface TypingBox {
-	focused: boolean;
-	getValue(): string;
-	setValue(value: string): void;
-	handleInput(data: string): void;
-	insert(text: string): void;
-	cursor(): number;
+export interface TypingBox extends Pick<Editor, "focused" | "getExpandedText" | "setText" | "handleInput" | "insertTextAtCursor" | "render"> {
 	busy?(): boolean;
-	label?(): string;
-	selection?(): [number, number] | undefined;
+	modeLabel?(): string;
 	shape?(): void;
-	write?(): void;
+	startWriting?(): void;
 	release?(): void;
 	readWith?(target: ReadTarget): void;
-}
-
-function plainBox(input: Input): TypingBox {
-	return {
-		get focused() {
-			return input.focused;
-		},
-		set focused(value: boolean) {
-			input.focused = value;
-		},
-		getValue: () => input.getValue(),
-		setValue: (value) => input.setValue(value),
-		handleInput: (data) => input.handleInput(data),
-		insert: (text) => {
-			for (const letter of text) input.handleInput(letter);
-		},
-		cursor: () => Math.min(input.getValue().length, (input as unknown as { cursor?: number }).cursor ?? input.getValue().length),
-	};
 }
 
 export interface Keys {
@@ -166,11 +143,6 @@ function day(at: number, now: number): string {
 	return ago === 0 ? "Today" : ago === 1 ? "Yesterday" : new Date(at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 }
 
-/**
- * A line break in what is being typed. The box I type in holds one line and takes no real break, so
- * this stands in for one until the message is sent.
- */
-const BREAK = "\u2028";
 /** Marks the lines Markdown draws around a code block (```python and ```), so that a box can be drawn in their place. */
 const FENCE = "\uE000";
 /**
@@ -180,31 +152,6 @@ const FENCE = "\uE000";
 const CODE = "\x1b_chat:code:";
 /** A line without what colours it and without what stands in it unseen. */
 const plain = (line: string) => line.replace(/\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;]*m/g, "");
-/** How many rows the box I write in may grow to. */
-const BOX_ROWS = 5;
-
-/** Cut text into rows of at most `width` columns, at its line breaks and at spaces where there are any. Each row is where it starts and ends. */
-function wrap(text: string, width: number): [from: number, to: number][] {
-	const rows: [number, number][] = [];
-	let from = 0;
-	while (text.length - from > 0) {
-		let to = from;
-		let space = -1;
-		while (to < text.length && text[to] !== BREAK && visibleWidth(text.slice(from, to + 1)) <= width) {
-			if (text[to] === " ") space = to;
-			to++;
-		}
-		// A line break ends its row and stays on it. Any other row that is not the last ends after its last space, so no word is cut that fits on a row.
-		if (text[to] === BREAK) to++;
-		else if (to < text.length && space >= from) to = space + 1;
-		if (to === from) to++;
-		rows.push([from, to]);
-		from = to;
-	}
-	// After a line break at the very end there is an empty row, for the cursor.
-	if (!rows.length || text.endsWith(BREAK)) rows.push([text.length, text.length]);
-	return rows;
-}
 
 /**
  * A row of the left column: a heading, a channel, a direct message, or the fold that holds the direct
@@ -255,6 +202,7 @@ export class ChatScreen implements Component, Focusable {
 	private codes: string[] = [];
 	private raw: string[] = [];
 	private readonly input: TypingBox;
+	private readonly viewport = new DraftViewport();
 	/** Where the columns were drawn last, for the mouse: what a click on a row of each picks, and what the wheel moves. */
 	private regions: { from: number; to: number; lines?: string[]; pick(row: number, twice: boolean): void; move(by: number): void }[] = [];
 	/** For the blocks drawn last: which block each line belongs to, -1 for the gaps between them. */
@@ -312,7 +260,7 @@ export class ChatScreen implements Component, Focusable {
 
 	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId, drafts = new Map<string, string>(), box?: TypingBox) {
 		this.drafts = drafts;
-		this.input = box ?? plainBox(new Input({ prompt: "" }));
+		this.input = box ?? new Editor(tui as TUI, { borderColor: text => text, selectList: getSelectListTheme() });
 		reader.stop();
 		const target: ReadTarget = {
 			get active() {
@@ -498,17 +446,13 @@ export class ChatScreen implements Component, Focusable {
 		const now = closing ? undefined : this.target();
 		if (now === this.writing) return;
 		if (this.writing) {
-			const left = this.input.getValue();
+			const left = this.input.getExpandedText();
 			if (left.trim()) this.drafts.set(this.writing, left);
 			else this.drafts.delete(this.writing);
 		}
 		this.writing = now;
-		this.input.setValue("");
-		const kept = now ? this.drafts.get(now) : undefined;
-		if (!now || !kept) return;
-		this.drafts.delete(now);
-		// Put in as a paste, which leaves the cursor at its end.
-		this.input.handleInput(`\x1b[200~${kept}\x1b[201~`);
+		this.input.setText(now ? this.drafts.get(now) ?? "" : "");
+		if (now) this.drafts.delete(now);
 	}
 
 	/** A line across a column with a word in it: in the middle for a day, at the end for "new". */
@@ -820,39 +764,13 @@ export class ChatScreen implements Component, Focusable {
 		const { theme } = this;
 		const edge = (text: string) => theme.fg(active ? "accent" : "borderMuted", text);
 		const top = truncateToWidth(`─ ${label} `, Math.max(0, width - 2), "");
-		const inner = Math.max(1, width - 4);
-		const rows = active ? this.typed(inner) : [""];
-		const mode = active ? (this.input.label?.() ?? "") : "";
+		const inner = draftWidth(width);
+		const rows = active ? this.viewport.body(this.input.render(inner)) : [" ".repeat(inner)];
+		const mode = active ? (this.input.modeLabel?.() ?? "") : "";
 		const room = Math.max(0, width - 2 - visibleWidth(mode));
 		const copied = showCopy && this.copied && room >= 9 ? edge("─") + theme.fg("success", " Copied ") : "";
 		const bottom = edge("╰") + copied + edge("─".repeat(room - visibleWidth(copied))) + mode + edge("╯");
-		return [edge(`╭${top}${"─".repeat(Math.max(0, width - 2 - visibleWidth(top)))}╮`), ...rows.map((row) => `${edge("│")} ${row}${" ".repeat(Math.max(0, inner - visibleWidth(row)))} ${edge("│")}`), bottom];
-	}
-
-	/** What is typed, on as many rows as it takes up to a handful, with the cursor in it and its row always among them. */
-	private typed(width: number): string[] {
-		const value = this.input.getValue();
-		const cursor = Math.min(value.length, this.input.cursor());
-		const selected = this.input.selection?.();
-		const show = (from: number, to: number) => {
-			const text = value.slice(from, to);
-			if (!selected || selected[1] <= from || selected[0] >= to) return text.replace(BREAK, "");
-			const [a, b] = [Math.max(selected[0], from) - from, Math.min(selected[1], to) - from];
-			return `${text.slice(0, a)}\x1b[7m${text.slice(a, b)}\x1b[27m${text.slice(b)}`.replace(BREAK, "");
-		};
-		// One column is kept free, for the cursor after the last letter of a full row.
-		const rows = wrap(value, Math.max(1, width - 1));
-		let on = rows.findIndex(([from, to]) => cursor >= from && cursor < to);
-		if (on === -1) on = rows.length - 1;
-		// The last rows show, or the cursor's row and those after it when it is further up.
-		const first = Math.max(0, Math.min(on, rows.length - BOX_ROWS));
-		return rows.slice(first, first + BOX_ROWS).map(([from, to], i) => {
-			if (first + i !== on) return show(from, to);
-			if (selected) return `${show(from, cursor)}${this.input.focused ? CURSOR_MARKER : ""}${show(cursor, to)}`;
-			const rest = value.slice(cursor, to).replace(BREAK, "");
-			const at = [...rest][0];
-			return `${value.slice(from, cursor)}${this.input.focused ? CURSOR_MARKER : ""}${renderFakeCursor(at ?? " ")}${rest.slice(at?.length ?? 0)}`;
-		});
+		return [edge(`╭${top}${"─".repeat(Math.max(0, width - 2 - visibleWidth(top)))}╮`), ...rows.map((row) => `${edge("│")} ${row} ${edge("│")}`), bottom];
 	}
 
 	/** A column: its heading, its lines, then what stands at its foot. */
@@ -870,10 +788,10 @@ export class ChatScreen implements Component, Focusable {
 	private offers(): string[] {
 		// For a new direct message, the agents it can be to, by what is typed so far.
 		if (this.asking === "dm") {
-			const typed = this.input.getValue().trim().replace(/^@/, "").toLowerCase();
+			const typed = this.input.getExpandedText().trim().replace(/^@/, "").toLowerCase();
 			return this.agents().filter((name) => name.startsWith(typed) && name !== typed);
 		}
-		const tag = this.side === "channels" && !this.asking ? undefined : /(?:^|\s)@([a-z0-9_-]*)$/i.exec(this.input.getValue())?.[1]?.toLowerCase();
+		const tag = this.side === "channels" && !this.asking ? undefined : /(?:^|\s)@([a-z0-9_-]*)$/i.exec(this.input.getExpandedText())?.[1]?.toLowerCase();
 		if (tag === undefined) return [];
 		const place = this.place;
 		const channel = this.open()?.channel || ("channel" in place ? place.channel : MAIN);
@@ -913,9 +831,9 @@ export class ChatScreen implements Component, Focusable {
 
 	/** Finish the tag being typed as the picked name, by typing the rest of it: the cursor stays where typing leaves it. */
 	private take(name: string): void {
-		if (this.asking === "dm") return this.input.setValue(""), void this.writeTo(name);
-		const typed = /@([a-z0-9_-]*)$/i.exec(this.input.getValue())?.[1] ?? "";
-		this.input.insert(`${name.slice(typed.length)} `);
+		if (this.asking === "dm") return this.input.setText(""), void this.writeTo(name);
+		const typed = /@([a-z0-9_-]*)$/i.exec(this.input.getExpandedText())?.[1] ?? "";
+		this.input.insertTextAtCursor(`${name.slice(typed.length)} `);
 		this.offer = 0;
 	}
 
@@ -1116,8 +1034,8 @@ export class ChatScreen implements Component, Focusable {
 		this.asking = what;
 		this.side = "channels";
 		this.sync();
-		this.input.setValue("");
-		this.input.write?.();
+		this.input.setText("");
+		this.input.startWriting?.();
 	}
 
 	/** Go to the direct messages with an agent: the conversation there is, or a draft of one until its first message. */
@@ -1134,8 +1052,8 @@ export class ChatScreen implements Component, Focusable {
 
 	/** Make the channel the box names: its name first, then who is in it. Then go into it. */
 	private makeChannel(): void {
-		const [name = "", ...members] = this.input.getValue().trim().toLowerCase().split(/\s+/).map((word) => word.replace(/^[#@]/, ""));
-		this.input.setValue("");
+		const [name = "", ...members] = this.input.getExpandedText().trim().toLowerCase().split(/\s+/).map((word) => word.replace(/^[#@]/, ""));
+		this.input.setText("");
 		this.asking = undefined;
 		if (!name) return;
 		this.run(() => this.actions.channel(name, members));
@@ -1262,12 +1180,12 @@ export class ChatScreen implements Component, Focusable {
 
 	/** Say what is typed: in a thread it is a reply; anywhere else, a new message in the open channel. */
 	private send(): void {
-		const typed = this.input.getValue().replaceAll(BREAK, "\n").trim();
+		const typed = this.input.getExpandedText().trim();
 		const place = this.place;
 		const ready = "draft" in place ? [] : notes.ready;
 		if ((!typed && !ready.length) || "fold" in place) return;
 		const thread = this.open();
-		this.input.setValue("");
+		this.input.setText("");
 		// The first message of a direct message makes the conversation.
 		if ("draft" in place) {
 			this.run(() => this.actions.dm(place.draft, typed));
@@ -1309,13 +1227,13 @@ export class ChatScreen implements Component, Focusable {
 			const offered = this.offers();
 			if (cancel) {
 				this.asking = undefined;
-				this.input.setValue("");
+				this.input.setText("");
 			} else if (offered.length && (matchesKey(data, "tab") || this.keys.matches(data, "tui.select.up") || this.keys.matches(data, "tui.select.down"))) {
 				if (matchesKey(data, "tab")) this.take(offered[this.offer] ?? offered[0]!);
 				else this.offer = (this.offer + (this.keys.matches(data, "tui.select.up") ? -1 : 1) + offered.length) % offered.length;
 			} else if (confirm && this.asking === "dm") {
-				const typedName = this.input.getValue().trim().replace(/^@/, "").toLowerCase();
-				this.input.setValue("");
+				const typedName = this.input.getExpandedText().trim().replace(/^@/, "").toLowerCase();
+				this.input.setText("");
 				this.writeTo(offered[this.offer] ?? typedName);
 			} else if (confirm) this.makeChannel();
 			else this.input.handleInput(data);
@@ -1323,7 +1241,7 @@ export class ChatScreen implements Component, Focusable {
 			return;
 		}
 		// Among the channels nothing is being written, whatever was left in the box.
-		const typed = this.side === "channels" ? "" : this.input.getValue().trim();
+		const typed = this.side === "channels" ? "" : this.input.getExpandedText().trim();
 		const place = this.place;
 		if (this.side === "channels" && (data === "n" || data === "m")) {
 			this.ask(data === "n" ? "channel" : "dm");
@@ -1346,8 +1264,11 @@ export class ChatScreen implements Component, Focusable {
 			return;
 		}
 		// A new line in what is being written; pasted text keeps its lines the same way.
-		if (this.side !== "channels" && (matchesKey(data, "shift+enter") || matchesKey(data, "alt+enter"))) return this.input.handleInput(BREAK);
-		if (this.side !== "channels" && data.includes("\x1b[200~")) return this.input.handleInput(data.replace(/\r\n|\r|\n/g, BREAK));
+		if (this.side !== "channels") {
+			if (matchesKey(data, "shift+enter") || matchesKey(data, "alt+enter")) return this.input.insertTextAtCursor("\n");
+			const paste = draftPaste(data);
+			if (paste !== undefined) return this.input.insertTextAtCursor(paste);
+		}
 		const thread = this.open();
 		const state = thread?.task ? this.chat.state(thread, Date.now()) : undefined;
 		const up = this.keys.matches(data, "tui.select.up");
@@ -1357,7 +1278,7 @@ export class ChatScreen implements Component, Focusable {
 			// Out: from a thread to its channel's messages, from there (or a direct message) to the channels.
 			if (this.side !== "channels") this.side = this.side === "thread" && "channel" in place ? "messages" : "channels";
 			// A draft that was left without a first message is dropped.
-			if (this.side === "channels" && this.draft && !this.input.getValue().trim()) {
+			if (this.side === "channels" && this.draft && !this.input.getExpandedText().trim()) {
 				this.draft = undefined;
 				this.refresh();
 			}

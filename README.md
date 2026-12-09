@@ -66,7 +66,7 @@ In insert mode, type `/` at the start of any line or after a space to see comman
 
 Press Esc just after sending a text prompt to take it out of the current thread and edit it again. This works while Pi is waiting for the first response, not after it has streamed text or thinking or begun a tool call. It won’t overwrite a new draft or queued input. The abandoned turn remains accessible in `/tree`.
 
-In reading mode, `{` and `}` jump to a paragraph and highlight it, including the spaces between sentences. `[` and `]` jump by sentence. Other movements highlight only the sentence under the cursor (one cell in a table, one line in code). `j` and `k` skip blank lines; `y` copies the highlight.
+In normal mode, `[`, `]`, `{`, or `}` enters reading mode even with an unfinished prompt or `/chat` draft. Esc returns to the same place in the draft. In reading mode, `{` and `}` jump to a paragraph and highlight it, including the spaces between sentences. `[` and `]` jump by sentence. Other movements highlight only the sentence under the cursor (one cell in a table, one line in code). `j` and `k` skip blank lines; `y` copies the highlight. Press `c` to comment on the highlighted passage. The comment and `/chat` editors grow to five visible rows, counting wrapped lines, then scroll with the cursor. Enter saves the whole comment; Ctrl+D discards it.
 
 ## Chat projects and workers
 

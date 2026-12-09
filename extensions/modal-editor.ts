@@ -10,8 +10,8 @@
  *   insert      i a I A o O
  *   select      v / V, then motions, text objects or o; y d x c s ~ u U J p act on it
  *   transcript  ctrl+u / ctrl+d half page, ctrl+b / ctrl+f page, ctrl+y / ctrl+e line
- *   reading     (label READING) with an empty prompt, a cursor walks the transcript and lights up
- *               the sentence or table cell under it (lib/reader.ts):
+ *   reading     (label READING) [ ] { } enter even with a draft; with an empty prompt any reading motion enters.
+ *               A cursor walks the transcript and lights up the sentence or table cell under it (lib/reader.ts):
  *               h j k l move   [ ] sentences   { } paragraphs   ( ) messages
  *               gg G first / last   0 $ line   y copy what is lit   c comment on it   Escape hide
  *   voice       alt+v, or space in normal mode (voice/): what I say lands at the cursor while the label says LISTEN
@@ -22,6 +22,7 @@
 
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteProvider, getKeybindings, type KeyId, matchesKey, type OverlayHandle, type OverlayOptions, type SelectList, truncateToWidth, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
+import { draftPaste, DraftViewport, draftWidth } from "./lib/draft-box.ts";
 import { liveTheme, transcript } from "./lib/live.ts";
 import type { TypingBox } from "./lib/chat-screen.ts";
 import { chip, colorOf, type Editing, NOTE_BOX, type Note, Notes, type ReadTarget } from "./lib/notes.ts";
@@ -40,7 +41,6 @@ const STATUS_LINE = Symbol.for("dotfiles.pi.status-line");
 const HEAR = Symbol.for("dotfiles.pi.hear");
 const VOICE = Symbol.for("dotfiles.pi.voice");
 const VIM_BOX = Symbol.for("dotfiles.pi.vim-box");
-const BREAK = "\u2028";
 const DIM = "\x1b[2m";
 const DIM_OFF = "\x1b[22m";
 
@@ -166,7 +166,7 @@ class ModalEditor extends CustomEditor {
 		}
 	}
 
-	private base(data: string): void {
+	protected base(data: string): void {
 		super.handleInput(data);
 	}
 
@@ -257,7 +257,7 @@ class ModalEditor extends CustomEditor {
 		// A settled phrase is plain text from here on.
 		this.heard = words.guess ? { ...h, at, text, dim: words.guess.length } : { at: 0, text: "", dim: 0, skip: words.done.length, mute: false };
 		this.place(at + text.length);
-		reader.stop();
+		this.reading?.stop();
 	};
 
 	// [from, to) of the visual selection; V takes whole lines.
@@ -362,17 +362,21 @@ class ModalEditor extends CustomEditor {
 		if (this.mode === "visual" || this.mode === "vline") return this.visualKey(keys);
 		if (keys === " ") return void (globalThis as any)[VOICE]?.toggle(this.hear);
 
-		// With an empty prompt the keys read the transcript; y copies what is lit.
 		const reading = this.reading;
-		if (reading && !t && keys === "c" && reading.active) return void reading.comment();
-		if (reading && !t && /^([1-9]\d*)?y$/.test(keys)) return void reading.read("y", 1);
+		const browse = !t || reading?.active;
+		if (reading?.active && keys === "c") return void reading.comment();
+		if (reading && browse && /^([1-9]\d*)?y$/.test(keys)) return void reading.read("y", 1);
 		const m = /^([1-9]\d*)?(?:([dcy])([1-9]\d*)?)?([\s\S]*)$/.exec(keys)!;
 		const hasCount = Boolean(m[1] || m[3]);
 		const count = Number(m[1] ?? 1) * Number(m[3] ?? 1);
 		const op = m[2];
 		const rest = m[4]!;
 		if (!rest || (UNFINISHED.test(rest) && (op || !/^[ia]$/.test(rest)))) return "more";
-		if (reading && !t && !op && READER_KEYS.has(rest) && reading.read(rest, count)) return;
+		if (reading && !op && READER_KEYS.has(rest) && (browse || "[]{}".includes(rest))) {
+			if (reading.read(rest, count) && (reading.active || !t)) return;
+		}
+		// A draft-only command hands the cursor back to the editor before it moves or edits.
+		if (t && reading?.active) reading.stop();
 
 		if (op && rest === op) return this.operate(op, this.lines(count), keys);
 		if (op && /^[ia].$/.test(rest)) {
@@ -488,37 +492,23 @@ class ModalEditor extends CustomEditor {
 	// Paint [from, to) onto the rendered rows. Rows between the borders are padding
 	// plus one wrapped chunk of the text, styled however pi likes, so ranges are
 	// placed by visible columns and painted around any escapes.
-	private paintRange(lines: string[], width: number, [from, to]: Range, open: string, close?: string): void {
+	private paintRange(lines: string[], width: number, [from, to, linewise]: Range, open: string, close?: string): void {
 		const editor = this as any;
-		const pad = Math.min(editor.paddingX ?? 0, Math.max(0, Math.floor((width - 1) / 2)));
-		const text = this.getLines();
-		const all = this.getText();
+		const pad = Math.min(this.getPaddingX(), Math.max(0, Math.floor((width - 1) / 2)));
+		const text = this.getLines(), all = this.getText();
 		const [start, end] = [toLineCol(all, from), toLineCol(all, to)];
-
-		// Which logical line and offsets each wrapped row holds.
-		const layout: { text: string }[] = editor.layoutText(editor.lastWidth);
-		const rows: { line: number; from: number; to: number }[] = [];
-		for (let line = 0, at = 0; line < text.length && at < layout.length; line++) {
-			let a = 0;
-			do {
-				const b = a + layout[at++]!.text.length;
-				rows.push({ line, from: a, to: b });
-				a = b;
-			} while (a < text[line]!.length && at < layout.length);
-		}
-
-		const visible = editor.renderedVisibleLineCount ?? 0;
-		for (let index = 0; index < visible; index++) {
-			const row = rows[(editor.scrollOffset ?? 0) + index];
-			const rendered = lines[index + 1];
-			if (!row || rendered === undefined || row.line < start.line || row.line > end.line) continue;
-			const a = Math.max(row.from, row.line === start.line ? start.col : 0);
-			const b = Math.min(row.to, row.line === end.line ? end.col : row.to);
-			const line = text[row.line] ?? "";
-			// An empty stretch (a blank line, or the newline itself) still shows one cell.
-			const x = pad + visibleWidth(line.slice(row.from, Math.min(a, row.to)));
-			const y = b > a ? pad + visibleWidth(line.slice(row.from, b)) : x + 1;
-			lines[index + 1] = paintColumns(rendered, x, y, open, close);
+		const rows = editor.buildVisualLineMap(editor.lastWidth);
+		for (let i = 0; i < editor.renderedVisibleLineCount; i++) {
+			const { logicalLine, startCol, length } = rows[editor.scrollOffset + i];
+			if (logicalLine < start.line || logicalLine > end.line) continue;
+			const line = text[logicalLine]!;
+			const a = Math.max(startCol, logicalLine === start.line ? start.col : 0);
+			const b = Math.min(startCol + length, logicalLine === end.line ? end.col : line.length);
+			// A selected newline still lights one cell, but not on unrelated wraps of its line.
+			if (b <= a && !(a === line.length && b === a && (logicalLine < end.line || linewise || from === to))) continue;
+			const x = pad + visibleWidth(line.slice(startCol, a));
+			const y = b > a ? pad + visibleWidth(line.slice(startCol, b)) : x + 1;
+			lines[i + 1] = paintColumns(lines[i + 1]!, x, y, open, close);
 		}
 	}
 
@@ -552,18 +542,8 @@ class ModalEditor extends CustomEditor {
 		return this.mode === "normal" && this.reading?.active ? "reading" : this.mode;
 	}
 
-	offset(): number {
-		return this.pos;
-	}
-
 	busy(): boolean {
 		return this.mode !== "normal" || this.keys !== "" || !!this.reading?.active;
-	}
-
-	selection(): [number, number] | undefined {
-		if (this.mode !== "visual" && this.mode !== "vline") return undefined;
-		const [from, to] = this.selected();
-		return [from, to];
 	}
 
 	modeLabel(): string {
@@ -599,8 +579,7 @@ class ModalEditor extends CustomEditor {
 		if (found) reader.page(found.rows, delta);
 	}
 
-	// Reading keys with an empty prompt. The first key only shows the cursor
-	// (on the sentence nearest the middle); jumps also move from there.
+	// Start near the middle of the viewport. A jump also moves from there on its first keypress.
 	private read(command: string, count = 1): boolean {
 		const tui = this.tui as any;
 		const found = transcript(tui);
@@ -640,8 +619,7 @@ class ModalEditor extends CustomEditor {
 			if (this.getText() === "") notes.markSent();
 			else this.write(typed);
 		}
-		// The reading cursor belongs to an empty prompt in normal mode.
-		if (this.reading?.active && (this.mode !== "normal" || this.getText() !== "")) {
+		if (this.reading?.active && this.mode !== "normal") {
 			this.reading.stop();
 			this.tui.requestRender();
 		}
@@ -689,10 +667,10 @@ class ModalEditor extends CustomEditor {
 		for (const [key, pages, lines] of SCROLLS) {
 			if (matchesKey(data, key)) return this.scrollTranscript(pages, lines);
 		}
-		if (matchesKey(data, "ctrl+r")) return this.stepHistory(true, 1);
-
 		// Printable keys are commands; control keys (enter, arrows, ...) go to pi's editor.
 		if (data.length === 1 && data.charCodeAt(0) >= 32) return this.feed(data);
+		this.reading?.stop();
+		if (matchesKey(data, "ctrl+r")) return this.stepHistory(true, 1);
 		this.keys = "";
 		if (this.mode !== "normal") this.mode = "normal";
 		this.base(data);
@@ -729,10 +707,8 @@ class ModalEditor extends CustomEditor {
 	private frame(width: number): string[] {
 		const lines = [...super.render(width)];
 		this.highlightSlashes(lines, width);
-		if (hardwareCursor) {
-			if (this.focused) this.syncCursor();
-			if (this.mode === "visual" || this.mode === "vline") this.paintRange(lines, width, this.selected(), "\x1b[7m");
-		}
+		if (hardwareCursor && this.focused) this.syncCursor();
+		if (this.mode === "visual" || this.mode === "vline") this.paintRange(lines, width, this.selected(), "\x1b[7m");
 		if (this.heard?.dim) {
 			const end = this.heard.at + this.heard.text.length;
 			this.paintRange(lines, width, [end - this.heard.dim, end], DIM, DIM_OFF);
@@ -782,15 +758,16 @@ class NoteEditor extends ModalEditor {
 	protected override reads = false;
 	override reading: ReadTarget | undefined = undefined;
 	height = 3;
+	private readonly viewport = new DraftViewport();
 	private note: Note;
 	private done: (text?: string) => void;
 
 	constructor(tui: TUI, theme: any, kb: any, note: Note, done: (text?: string) => void) {
-		super(tui, theme, kb, { paddingX: 1 });
+		super(tui, theme, kb);
 		this.note = note;
 		this.done = done;
 		this.onSubmit = (text: string) => this.done(text.trim());
-		this.onEscape = () => this.done(this.getText().trim());
+		this.onEscape = () => this.done(this.getExpandedText().trim());
 		if (note.text) this.setText(note.text);
 		this.insert("", false);
 	}
@@ -800,10 +777,20 @@ class NoteEditor extends ModalEditor {
 		super.handleInput(data);
 	}
 
+	protected override base(data: string): void {
+		const paste = draftPaste(data);
+		if (paste !== undefined) return this.insertTextAtCursor(paste);
+		super.base(data);
+	}
+
+	override handleMouse(event: TuiMouseEvent) {
+		if (event.y < 1 || event.y >= this.height - 1) return undefined;
+		return super.handleMouse({ ...event, x: event.x - 2, y: event.y + this.viewport.first });
+	}
+
 	render(width: number): string[] {
 		const theme = liveTheme();
-		const inner = Math.max(4, width - 2);
-		const body = super.render(inner).slice(1, -1);
+		const body = this.viewport.body(super.render(draftWidth(width)));
 		if (!theme) return body;
 		const edge = (text: string) => theme.fg(colorOf(this.note), text);
 		const label = chip(theme, this.note);
@@ -811,7 +798,7 @@ class NoteEditor extends ModalEditor {
 		const word = theme.fg(this.modeColor(theme) as any, theme.bold(mode === "vline" ? "v-line" : mode));
 		const rows = [
 			`${edge("╭─ ")}${label}${edge(` ${"─".repeat(Math.max(0, width - 5 - visibleWidth(label)))}╮`)}`,
-			...body.map((row) => `${edge("│")}${row}${" ".repeat(Math.max(0, inner - visibleWidth(row)))}${edge("│")}`),
+			...body.map((row) => `${edge("│")} ${row} ${edge("│")}`),
 			`${edge(`╰${"─".repeat(Math.max(0, width - 5 - visibleWidth(word)))} `)}${word}${edge(" ─╯")}`,
 		];
 		this.height = rows.length;
@@ -824,38 +811,18 @@ class ChatEditor extends ModalEditor {
 	override reading: ReadTarget | undefined = undefined;
 
 	protected override scrollTranscript(): void {}
+
+	release(): void {
+		(globalThis as any)[VOICE]?.release(this.hear);
+	}
+
+	readWith(target: ReadTarget): void {
+		this.reading = target;
+	}
 }
 
 function chatBox(tui: TUI): TypingBox | undefined {
-	if (!kit) return undefined;
-	const editor = new ChatEditor(tui, kit.theme, kit.kb);
-	const lines = (text: string) => text.replaceAll(BREAK, "\n");
-	return {
-		get focused() {
-			return editor.focused;
-		},
-		set focused(value: boolean) {
-			editor.focused = value;
-		},
-		getValue: () => editor.getExpandedText().replaceAll("\n", BREAK),
-		setValue: (value) => editor.setText(lines(value)),
-		handleInput: (data) => {
-			if (data === BREAK) return editor.insertTextAtCursor("\n");
-			if (data.startsWith("\x1b[200~")) return editor.insertTextAtCursor(lines(data.replace(/\x1b\[20[01]~/g, "")));
-			editor.handleInput(data);
-		},
-		insert: (text) => editor.insertTextAtCursor(text),
-		cursor: () => editor.offset(),
-		busy: () => editor.busy(),
-		label: () => editor.modeLabel(),
-		selection: () => editor.selection(),
-		shape: () => editor.shape(),
-		write: () => editor.startWriting(),
-		release: () => (globalThis as any)[VOICE]?.release(editor.hear),
-		readWith: (target) => {
-			editor.reading = target;
-		},
-	};
+	return kit && new ChatEditor(tui, kit.theme, kit.kb);
 }
 
 let kit: { tui: TUI; theme: any; kb: any } | undefined;
@@ -898,12 +865,10 @@ function paintReaderOn(host: any): void {
 	host[READER_PAINT] = (screen: string[], layout: any) => {
 		const painted = screen.map((line) => (line.includes(SKIP_MARK) ? line.replaceAll(SKIP_MARK, "") : line));
 		const theme = liveTheme();
-		const view = host.getPrimaryScrollView?.();
-		if ((!reader.active && !notes.list.length) || !theme || !view) return painted;
-		const find = (box: any): any => (box?.scrollView === view ? box : box?.children?.map(find).find(Boolean));
-		const box = find(layout?.root);
-		const rows: string[] | undefined = box?.scrollContentLines;
-		if (!rows || !box.rect) return painted;
+		if ((!reader.active && !notes.list.length) || !theme) return painted;
+		const found = transcript(host, layout);
+		if (!found?.box.rect) return painted;
+		const { box, rows, view } = found;
 		const frame = { rows, rect: box.rect, top: view.scrollTop, theme };
 		let out = notes.highlight(painted, frame);
 		if (reader.active && !editing) out = reader.paint(out, rows, box, view.scrollTop, theme, hardwareCursor);
