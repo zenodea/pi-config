@@ -377,15 +377,14 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 					};
 					// Check every task before adding any, so a plan lands whole or not at all.
 					const first = chat.nextId();
-					items.forEach((item, i) => {
+					const resolved = items.map((item, i) => {
 						if (keys.has(item.key)) throw new Error(`Two tasks have the key ${item.key}`);
-						for (const ref of item.needs ?? []) need(ref, item.key);
+						const needs = (item.needs ?? []).map((ref) => need(ref, item.key));
 						keys.set(item.key, first + i);
+						return { ...item, needs };
 					});
-					keys.clear();
-					const lines = items.map((item) => {
-						const id = create({ title: item.title, text: item.text, needs: (item.needs ?? []).map((ref) => need(ref, item.key)), to: item.to }, where);
-						keys.set(item.key, id);
+					const lines = resolved.map((item) => {
+						const id = create(item, where);
 						return `#${id} ${item.key} (${chat.state(chat.find(id)!, now)}) ${item.title}`;
 					});
 					return `Added ${items.length} tasks${where === MAIN ? "" : ` in #${where}`}:\n${lines.join("\n")}${offers.length ? `\n${offers.join("\n")}` : ""}`;
