@@ -1,7 +1,7 @@
 import { AssistantMessageComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { MouseRegion, Text } from "@earendil-works/pi-tui";
+import { MouseRegion } from "@earendil-works/pi-tui";
 import { liveTheme } from "./lib/live.ts";
-import { noteThinking, THOUGHT_MARK, thoughtLabel, thoughtMs } from "./lib/thoughts.ts";
+import { noteThinking, THOUGHT_MARK, thinkingRuns, thoughtLabel, thoughtMs, type ThoughtRun } from "./lib/thoughts.ts";
 
 const ORIGINAL = Symbol.for("dotfiles.pi.thinking.original");
 const TOGGLE = Symbol.for("pi-config.thinking.toggle");
@@ -45,26 +45,6 @@ function accentLine(line: string, theme: Theme): string {
 		.join("");
 }
 
-type Content = { type: string; text?: string; thinking?: string };
-// first..end: the content blocks the run covers, for its timing.
-type Run = { text: string; last: boolean; first: number; end: number };
-
-function thinkingRuns(content: Content[]): Run[] {
-	const runs: Run[] = [];
-	for (let i = 0; i < content.length; i++) {
-		if (content[i]!.type !== "thinking") continue;
-		const parts: string[] = [];
-		const first = i;
-		for (; i < content.length && content[i]!.type === "thinking"; i++) {
-			const text = content[i]!.thinking?.trim();
-			if (text) parts.push(text);
-		}
-		if (parts.length) runs.push({ text: parts.join("\n\n"), last: i >= content.length, first, end: i - 1 });
-		i--;
-	}
-	return runs;
-}
-
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const plainColor = (theme: Theme, color: string, text: string) => theme.fg(color, text).replace(/\x1b\[2?3m/g, "");
 
@@ -72,7 +52,7 @@ const plainColor = (theme: Theme, color: string, text: string) => theme.fg(color
  * A hidden thought is one line at the edge: "⠋ Thinking (2s)" while it runs, then
  * "● Thought (3s)". An open one keeps its text, behind an accent bar.
  */
-function decorate(component: any, runs: Run[], theme: Theme, timestamp: unknown, streaming: boolean): void {
+function decorate(component: any, runs: ThoughtRun[], theme: Theme, timestamp: unknown, streaming: boolean): void {
 	const overrides: Map<number, boolean> = component.thinkingVisibilityOverrides;
 	const bar = `\x1b[2m${theme.fg("accent", BAR)}\x1b[22m`;
 	const regions = (component.contentContainer?.children ?? []).filter((child: unknown) => child instanceof MouseRegion);
@@ -118,17 +98,16 @@ function patch() {
 		};
 	}
 
-	prototype.updateContent = function (this: any, message: { content: Content[] }, isStreaming: boolean = this.isStreaming) {
+	prototype.updateContent = function (this: any, message: { content: { type: string; thinking?: string }[]; timestamp?: unknown }, isStreaming: boolean = this.isStreaming) {
 		const theme = liveTheme();
 		// Thoughts start closed whatever settings.json says: a saved "show thinking" does not outlive its session.
 		this.hideThinkingBlock = state.toggled ? state.hidden : true;
-		let runs: Run[] = [];
-		try {
-			runs = thinkingRuns(message.content);
-		} catch {}
 		const result = updateContent.call(this, message, isStreaming);
 		try {
-			if (theme && runs.length) decorate(this, runs, theme, (message as { timestamp?: unknown }).timestamp, isStreaming);
+			if (theme) {
+				const runs = thinkingRuns(message.content);
+				if (runs.length) decorate(this, runs, theme, message.timestamp, isStreaming);
+			}
 		} catch {}
 		return result;
 	};

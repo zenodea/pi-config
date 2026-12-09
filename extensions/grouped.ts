@@ -130,7 +130,6 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const grouping = (): Groups => (groups ??= groupItems([...committed, ...streaming], thoughtsInTree));
-	const groupOf = (id: string): Item[] | undefined => grouping().byTool.get(id);
 
 	/** The transcript as it is stored: after a resume, a fork, or a jump in the tree. */
 	const rebuild = (ctx: ExtensionContext) => {
@@ -207,13 +206,11 @@ export default function (pi: ExtensionAPI) {
 
 		render(width: number): string[] {
 			this.rows = [];
-			const group = groupOf(this.id) ?? [{ id: this.id, tool: entries.get(this.id)?.name }];
-			const tools = group.filter((item): item is Exclude<Item, "break"> => typeof item !== "string" && !!item.tool);
-			if (tools[0]?.id !== this.id) return [];
+			const group = grouping().byTool.get(this.id) ?? [{ id: this.id, tool: entries.get(this.id)?.name }];
+			if (group.find((item) => item.tool)?.id !== this.id) return [];
 			const expanded = entries.get(this.id)?.context?.expanded === true;
 			const calls: Call[] = [];
 			for (const item of group) {
-				if (typeof item === "string") continue;
 				if (item.thought !== undefined) {
 					if (!thoughtsInTree) continue;
 					const open = openThoughts.has(item.id);

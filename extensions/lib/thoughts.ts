@@ -9,6 +9,29 @@ const times: Times = ((globalThis as any)[KEY] ??= new Map());
 /** Starts a row that is a thought line, so the code that indents the agent's words leaves it at the edge. */
 export const THOUGHT_MARK = "\x1b[49;39;49m";
 
+export interface ThoughtRun {
+	first: number;
+	end: number;
+	last: boolean;
+	members: number[];
+}
+
+/** Pi draws adjacent thinking blocks as one row. Blank blocks count toward timing, not tree entries. */
+export function thinkingRuns(content: readonly { type: string; thinking?: string }[]): ThoughtRun[] {
+	const runs: ThoughtRun[] = [];
+	for (let i = 0; i < content.length;) {
+		if (content[i]!.type !== "thinking") { i++; continue; }
+		const first = i;
+		const members: number[] = [];
+		while (i < content.length && content[i]!.type === "thinking") {
+			if (content[i]!.thinking?.trim()) members.push(i);
+			i++;
+		}
+		if (members.length) runs.push({ first, end: i - 1, last: i === content.length, members });
+	}
+	return runs;
+}
+
 const key = (timestamp: unknown, index: number) => `${timestamp}:${index}`;
 
 /** Feed every message_update event here: it notes when a thinking block starts and ends. */

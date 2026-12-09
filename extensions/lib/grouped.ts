@@ -3,7 +3,7 @@
 
 import { basename, dirname } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { thoughtLabel } from "./thoughts.ts";
+import { thinkingRuns, thoughtLabel } from "./thoughts.ts";
 
 export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "chat" | "artifact" | "thinking";
 export type Color = "accent" | "success" | "error" | "dim" | "text";
@@ -342,7 +342,8 @@ export interface Reply {
 }
 
 /** What the transcript holds, in order: tool calls, thoughts, and the things that end a group. */
-export type Item = { id: string; tool?: string; thought?: string; /** A thought's reply and place in it, for its timing. */ at?: unknown; index?: number; live?: boolean } | "break";
+type GroupItem = { id: string; tool?: string; thought?: string; /** A thought's reply and place in it, for its timing. */ at?: unknown; index?: number; live?: boolean };
+export type Item = GroupItem | "break";
 
 /**
  * A reply with no words that goes on to call tools, all of them lines of the tree: it draws
@@ -374,7 +375,7 @@ export function scan(reply: Reply, streaming = false): Item[] {
 
 export interface Groups {
 	/** id of every grouped tool call -> its group. */
-	byTool: Map<string, Item[]>;
+	byTool: Map<string, GroupItem[]>;
 	/** The thoughts that are lines of some tree, so nothing else draws them. */
 	inTree: Set<string>;
 	/** The first tool call of the group whose last thought is still being written. */
@@ -384,7 +385,7 @@ export interface Groups {
 /** Cuts the items into groups. What the agent says ends a group, so its words sit between two trees. */
 export function groupItems(items: readonly Item[], thoughtsInTree: boolean): Groups {
 	const groups: Groups = { byTool: new Map(), inTree: new Set() };
-	let current: Exclude<Item, "break">[] = [];
+	let current: GroupItem[] = [];
 	const close = () => {
 		const head = current.find((item) => item.tool);
 		if (head) {
@@ -406,18 +407,8 @@ export function groupItems(items: readonly Item[], thoughtsInTree: boolean): Gro
 
 /** The ids of a reply's thought rows as pi draws them: neighbouring thinking parts are one row. */
 export function thoughtRows(reply: Reply): string[][] {
-	const rows: string[][] = [];
-	let run: string[] | undefined;
-	for (const [index, part] of (Array.isArray(reply.content) ? (reply.content as Part[]) : []).entries()) {
-		if (part.type !== "thinking") {
-			run = undefined;
-			continue;
-		}
-		if (!part.thinking?.trim()) continue;
-		if (!run) rows.push((run = []));
-		run.push(`thought:${reply.timestamp}:${index}`);
-	}
-	return rows;
+	if (!Array.isArray(reply.content)) return [];
+	return thinkingRuns(reply.content).map(({ members }) => members.map((index) => `thought:${reply.timestamp}:${index}`));
 }
 
 /**
