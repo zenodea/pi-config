@@ -7,7 +7,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ASSETS = join(dirname(fileURLToPath(import.meta.url)), "assets");
@@ -49,13 +49,6 @@ export function kindGuide(name: string): string {
 	return asset("kinds", name, "guide.txt").toString("utf8");
 }
 
-/** Replace `needle`, which must be there exactly `count` times: a page that changed shape is noticed here. */
-function replaceCount(input: string, needle: string, replacement: string, count: number): string {
-	const parts = input.split(needle);
-	if (parts.length - 1 !== count) throw new Error(`artifact index asset references do not match the files: ${needle}`);
-	return parts.join(replacement);
-}
-
 const JS = "text/javascript; charset=utf-8";
 const CSS = "text/css; charset=utf-8";
 const cache = new Map<string, KindFile[]>();
@@ -70,24 +63,19 @@ export function kindFiles(name: string): KindFile[] | undefined {
 	if (!findKind(name)) return undefined;
 	const cached = cache.get(name);
 	if (cached) return cached;
-	const fixed = `/_kinds/${name}/`;
-	// The canvas, the diagram and the graph draw their own page; the others share the kind editor.
-	// The graph is a bare board: it takes nothing from the shared files.
-	const bare = name === "graph";
-	const structured = name !== "canvas" && name !== "diagram" && !bare;
-	const styled = structured || name === "canvas" || bare;
-	let index = replaceCount(asset("kinds", name, "index.html").toString("utf8"), "../shared/", fixed, bare ? 0 : structured ? 4 : 3);
-	index = replaceCount(index, "./page.js", `${fixed}page.js`, 1);
-	if (styled) index = replaceCount(index, "./page.css", `${fixed}page.css`, 1);
-	const files: KindFile[] = [
-		{ path: "index.html", bytes: Buffer.from(index), contentType: "text/html; charset=utf-8" },
-		{ path: "style.css", bytes: asset("kinds", "shared", "style.css"), contentType: CSS },
-		{ path: "common.js", bytes: asset("kinds", "shared", "common.js"), contentType: JS },
-		{ path: "page.js", bytes: asset("kinds", name, "page.js"), contentType: JS },
-	];
-	if (!bare) files.push({ path: "schema.js", bytes: asset("kinds", "shared", "schema.js"), contentType: JS });
-	if (styled) files.push({ path: "page.css", bytes: asset("kinds", name, "page.css"), contentType: CSS });
-	if (structured) files.push({ path: "kind-edit.js", bytes: asset("kinds", "shared", "kind-edit.js"), contentType: JS });
+	// Only these fixed assets are served, even if a template accidentally references another file.
+	// Graph doesn't use the shared style or common script, but their old URLs still work.
+	const sources = ["../shared/style.css", "../shared/common.js", "./page.js"];
+	if (name !== "graph") sources.push("../shared/schema.js");
+	if (name !== "diagram") sources.push("./page.css");
+	if (name === "graph") sources.push("./geometry.js");
+	else if (name !== "canvas" && name !== "diagram") sources.push("../shared/kind-edit.js");
+	const index = asset("kinds", name, "index.html").toString("utf8").replace(/\b(src|href)="(\.[^"]+)"/g, (_, attr, source: string) => {
+		if (!sources.includes(source)) throw new Error(`Unknown ${name} index asset: ${source}`);
+		return `${attr}="/_kinds/${name}/${basename(source)}"`;
+	});
+	const files: KindFile[] = [{ path: "index.html", bytes: Buffer.from(index), contentType: "text/html; charset=utf-8" }];
+	for (const source of sources) files.push({ path: basename(source), bytes: asset("kinds", name, source), contentType: source.endsWith(".css") ? CSS : JS });
 	cache.set(name, files);
 	return files;
 }

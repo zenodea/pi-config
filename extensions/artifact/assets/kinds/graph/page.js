@@ -5,38 +5,9 @@
 // Every change is saved; changes pi makes arrive while I draw and are merged with mine, part
 // by part. The line at the bottom talks to pi.
 (() => {
-  // The same numbers and rules as lib/graph.ts, where pi places the boxes it adds.
-  const BOX = { height: 46, min: 110, char: 9, pad: 36, gap: 70, line: 20 };
-  const SHAPES = ["rect", "oval", "diamond", "cylinder", "text"];
-  const boxWidth = text => Math.max(BOX.min, [...(text || "")].length * BOX.char + BOX.pad);
+  const { BOX, SHAPES, boxWidth, boxSize, wrap } = typeof module === "object" ? require("./geometry.js") : window.GraphGeometry;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const clone = value => JSON.parse(JSON.stringify(value));
-
-  /** The words of a box as rows of at most `max` characters. */
-  function wrap(text, max) {
-    const rows = [];
-    let row = "";
-    for (let word of text.split(" ")) {
-      while ([...word].length > max) {
-        if (row) rows.push(row);
-        row = "";
-        rows.push([...word].slice(0, max).join(""));
-        word = [...word].slice(max).join("");
-      }
-      if (row && [...row].length + 1 + [...word].length > max) { rows.push(row); row = word; }
-      else row = row ? `${row} ${word}` : word;
-    }
-    if (row || !rows.length) rows.push(row);
-    return rows;
-  }
-
-  /** How big a box is drawn, and its words row by row: the size I gave it, or the size of its words. */
-  function boxSize(node) {
-    const text = node.text || "", roomy = node.shape === "diamond" ? 44 : node.shape === "oval" ? 16 : 0;
-    const w = node.w ?? boxWidth(text) + roomy;
-    const rows = node.w ? wrap(text, Math.max(4, Math.floor((w - 20 - roomy) / BOX.char))) : [text];
-    return { w, h: Math.max(node.h ?? (node.shape === "diamond" ? 62 : BOX.height), rows.length * BOX.line + 22), rows };
-  }
 
   /** One list of the board after both of us changed it: what I changed stays, the rest is theirs. */
   function mergeList(base, mine, theirs) {

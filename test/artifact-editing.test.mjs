@@ -30,6 +30,8 @@ function dom(html) {
 const md = content('document', 'md');
 const initial = doc.markdown(md);
 const clean = doc.serialize(dom(initial.html));
+const legacy = doc.markdown(md + '\n<!-- pi-page-overrides:W10= -->');
+assert.equal(doc.serialize(dom(legacy.html)), clean); // old documents still open and save as ordinary Markdown
 assert.doesNotMatch(clean, /<\/?(?:p|thead|strong|div|aside)\b|pi-page-overrides/);
 assert.equal(doc.markdown(clean).html, initial.html);
 assert.deepEqual(doc.markdown(clean).headings, initial.headings);

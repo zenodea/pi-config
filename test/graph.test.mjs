@@ -32,13 +32,20 @@ test("graph: a board reads as boxes and arrows, each with its id", () => {
 test("graph: the page and the agent agree on how big a box is", () => {
 	assert.deepEqual(wrap("the compiled files of every dependency", 12), ["the compiled", "files of", "every", "dependency"]);
 	assert.deepEqual(wrap("supercalifragilistic word", 8), ["supercal", "ifragili", "stic", "word"]);
-	for (const node of [{ text: "Gateway" }, { text: "a much longer name for a box" }, { text: "hit?", shape: "diamond" }, { text: "cache", shape: "oval" }, { text: "the compiled files of every dependency", w: 140, h: 40 }, { text: "tiny", w: 60, h: 200, shape: "cylinder" }, { text: "" }]) {
-		assert.deepEqual(boxSize(node), page.boxSize(node), JSON.stringify(node));
-		assert.deepEqual(wrap(node.text, 9), page.wrap(node.text, 9));
+	assert.deepEqual(page.wrap("😀😁😂😃😄", 4), ["😀😁😂😃", "😄"]);
+	assert.equal(page.boxWidth("Gateway"), 110);
+	assert.equal(boxWidth("😀".repeat(10)), 126);
+	for (const [node, expected] of [
+		[{ text: "" }, { w: 110, h: 46, rows: [""] }],
+		[{ text: "hit?", shape: "diamond" }, { w: 154, h: 62, rows: ["hit?"] }],
+		[{ text: "cache", shape: "oval" }, { w: 126, h: 46, rows: ["cache"] }],
+		[{ text: "tiny", w: 60, h: 200, shape: "cylinder" }, { w: 60, h: 200, rows: ["tiny"] }],
+		[{ text: "the compiled files of every dependency", w: 140, h: 40 }, { w: 140, h: 102, rows: ["the compiled", "files of", "every", "dependency"] }],
+	]) {
+		assert.deepEqual(boxSize(node), expected);
+		assert.deepEqual(page.boxSize(node), expected);
 	}
-	assert.equal(boxWidth("Gateway"), page.boxWidth("Gateway"));
-	// A box I resized wraps its words and grows as tall as they need.
-	assert.deepEqual(boxSize({ text: "the compiled files of every dependency", w: 140, h: 40 }), { w: 140, h: 102, rows: ["the compiled", "files of", "every", "dependency"] });
+	assert.deepEqual(page.boxSize({}), { w: 110, h: 46, rows: [""] });
 });
 
 test("graph: the agent's changes are suggestions and marks, made all together or not at all", () => {

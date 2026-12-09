@@ -84,3 +84,22 @@ test('classic schema is loaded before the editor on disk and at fixed version-in
   }
   assert.doesNotMatch(kindFiles('graph')[0].bytes.toString(), /schema\.js/);
 });
+
+test('served kind assets keep the preview HTML, script order, and old public URLs', () => {
+  for (const kind of ['document', 'slides', 'dashboard', 'diagram', 'canvas', 'whiteboard', 'graph']) {
+    const files = kindFiles(kind);
+    const expected = ['index.html', 'common.js', 'style.css', 'page.js'];
+    if (kind !== 'diagram') expected.push('page.css');
+    if (kind === 'graph') expected.push('geometry.js');
+    else expected.push('schema.js');
+    if (['document', 'slides', 'dashboard', 'whiteboard'].includes(kind)) expected.push('kind-edit.js');
+    assert.deepEqual(files.map(f => f.path).sort(), expected.sort());
+    const disk = readFileSync(join(ASSETS, 'kinds', kind, 'index.html'), 'utf8');
+    const served = disk.replace(/(?:\.\.\/shared\/|\.\/)([\w.-]+\.(?:css|js))/g, (src, name) => {
+      assert.deepEqual(files.find(f => f.path === name)?.bytes, readFileSync(join(ASSETS, 'kinds', kind, src)));
+      return `/_kinds/${kind}/${name}`;
+    });
+    assert.equal(files[0].bytes.toString(), served);
+    if (kind === 'graph') assert.deepEqual([...disk.matchAll(/<script defer src="([^"]+)"/g)].map(m => m[1]), ['./geometry.js', './page.js']);
+  }
+});

@@ -1,6 +1,8 @@
 // The thinking half of the graph board (graph.ts, artifact/assets/kinds/graph): what a board
 // holds, how it reads as words for the agent, and how the agent's changes are applied to it.
 // Pure functions, so they can be tested without a browser.
+import geometry from "../artifact/assets/kinds/graph/geometry.js";
+export const { BOX, SHAPES, boxWidth, boxSize, wrap } = geometry;
 
 /**
  * `by`: who drew it. `textBy`: who wrote its words, when that is not who drew it, so a box of
@@ -15,7 +17,7 @@ interface Drawn {
 	state?: "new" | "wrong";
 	note?: string;
 }
-export const SHAPES = ["rect", "oval", "diamond", "cylinder", "text"] as const;
+
 export type Shape = (typeof SHAPES)[number];
 export interface Box extends Drawn {
 	x: number;
@@ -38,38 +40,6 @@ export interface Graph {
 	title: string;
 	nodes: Box[];
 	edges: Arrow[];
-}
-
-/** A box is as wide as its words; the page draws with the same numbers (page.js). */
-export const BOX = { height: 46, min: 110, char: 9, pad: 36, gap: 70, line: 20 };
-export const boxWidth = (text: string) => Math.max(BOX.min, [...text].length * BOX.char + BOX.pad);
-
-/** The words of a box as rows of at most `max` characters: broken between words, and inside a word only when it is longer than a row. */
-export function wrap(text: string, max: number): string[] {
-	const rows: string[] = [];
-	let row = "";
-	for (let word of text.split(" ")) {
-		while ([...word].length > max) {
-			if (row) rows.push(row);
-			row = "";
-			rows.push([...word].slice(0, max).join(""));
-			word = [...word].slice(max).join("");
-		}
-		if (row && [...row].length + 1 + [...word].length > max) {
-			rows.push(row);
-			row = word;
-		} else row = row ? `${row} ${word}` : word;
-	}
-	if (row || !rows.length) rows.push(row);
-	return rows;
-}
-
-/** How big a box is drawn, and its words row by row: the size I gave it, or the size of its words. */
-export function boxSize(node: { text: string; shape?: Shape; w?: number; h?: number }): { w: number; h: number; rows: string[] } {
-	const roomy = node.shape === "diamond" ? 44 : node.shape === "oval" ? 16 : 0;
-	const w = node.w ?? boxWidth(node.text) + roomy;
-	const rows = node.w ? wrap(node.text, Math.max(4, Math.floor((w - 20 - roomy) / BOX.char))) : [node.text];
-	return { w, h: Math.max(node.h ?? (node.shape === "diamond" ? 62 : BOX.height), rows.length * BOX.line + 22), rows };
 }
 
 const oneLine = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
