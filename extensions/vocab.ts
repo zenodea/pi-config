@@ -1,7 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, type Focusable, fuzzyFilter, Input, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, type Focusable, fuzzyFilter, getOsc8LinkAtColumn, hyperlink, Input, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { liveTheme } from "./lib/live.ts";
 import { shortcut } from "./lib/shortcuts.ts";
 
@@ -11,13 +11,15 @@ const WIDTH = 48;
 const LIST_ROWS = 6;
 const MEANING_ROWS = 4;
 const BLOCK = /\s*<!--\s*vocab\b([\s\S]*?)(?:-->|$)/g;
-const BOLD = /\*\*([^*\n]{1,60})\*\*/g;
 const CHAT_MARK = "•";
-const STYLE = /\x1b\[[0-9;:]*m/g;
+// Protect terminal styling, links and image payloads while matching the visible text.
+const CONTROL = /(\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_][^\x07\x1b]*(?:\x07|\x1b\\)))/g;
+const ORIGINAL_INLINE = Symbol.for("dotfiles.pi.vocab.inline");
+const ORIGINAL_TOKEN = Symbol.for("dotfiles.pi.vocab.token");
 const ORIGINAL_RENDER = Symbol.for("dotfiles.pi.vocab.original");
 const DRAWN_AT = Symbol.for("dotfiles.pi.vocab.generation");
 const ORIGINAL_MOUSE = Symbol.for("dotfiles.pi.vocab.mouse");
-const SQUIGGLED = /\x1b\[4:3m(?:\x1b\[58:[0-9:]*m)?(.*?)\x1b\[59m\x1b\[24m/g;
+const TAGGED = /\x1b\]8;;pi-vocab:\d+\x1b\\([\s\S]*?)\x1b\]8;;\x1b\\/g;
 
 const PROMPT = `Define only specialized jargon the user may not know and needs to understand the reply, such as mutex or idempotency.
 Skip everyday words, basic technical terms, and names that are just labels for projects, products, or games (like Tetris). When in doubt, leave it out.
@@ -32,8 +34,11 @@ At most 5 terms per reply; omit the block if no term qualifies. Skip terms that 
 type Entries = Record<string, string>;
 type Found = [term: string, meaning: string];
 
-let known = new Set<string>();
-let generation = 0;
+const normalize = (term: string) => term.trim().replace(/\s+/g, " ").toLowerCase();
+let known = new Map<string, number>();
+let names: string[] = [];
+let mentions: RegExp | undefined;
+const frames = new WeakMap<Markdown, { tagged: string[]; shown: string[] }>();
 let openAt: ((term: string) => void) | undefined;
 
 interface Keys {
@@ -56,64 +61,86 @@ function load(): Entries | undefined {
 }
 
 function know(entries: Entries): void {
-	const terms = Object.keys(entries).map((term) => term.toLowerCase());
-	if (terms.length === known.size && terms.every((term) => known.has(term))) return;
-	known = new Set(terms);
-	generation += 1;
+	const terms = [...new Set(Object.keys(entries).map(normalize).filter(Boolean))];
+	if (terms.length === known.size && terms.every(term => known.has(term))) return;
+	names = terms.sort((a, b) => b.length - a.length);
+	known = new Map(names.map((term, i) => [term, i]));
+	const choices = names.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+"));
+	const word = "[\\p{L}\\p{M}\\p{N}_]";
+	mentions = choices.length ? new RegExp(`(?<!${word})(?:${choices.join("|")})(?!${word})`, "giu") : undefined;
 }
 
-function squiggleEachWord(text: string): string {
+function squiggle(word: string): string {
 	const accent = liveTheme()?.getFgAnsi("accent").match(/\[38;([25]);([0-9;]+)m/);
 	const colour = accent ? `\x1b[58:${accent[1]}:${accent[1] === "2" ? ":" : ""}${accent[2]!.replaceAll(";", ":")}m` : "";
-	return text
-		.split(" ")
-		.map((word) => (word ? `\x1b[4:3m${colour}${word}\x1b[59m\x1b[24m` : word))
-		.join(" ");
+	return `\x1b[4:3m${colour}${word}\x1b[59m\x1b[24m`;
+}
+
+// Pi carries links across soft wraps, even halfway through a word. Use them as temporary
+// click targets during layout, then replace them with squiggles before the terminal sees them.
+function tagMentions(text: string): string {
+	if (!mentions) return text;
+	const runs = text.split(CONTROL);
+	const plain = runs.filter((_, i) => i % 2 === 0).join("");
+	const matches = [...plain.matchAll(mentions)];
+	if (!matches.length) return text;
+	let start = 0, i = 0, linked = false;
+	return runs.map((run, n) => {
+		if (n % 2) {
+			if (run.startsWith("\x1b]8;")) linked = !/^\x1b\]8;[^;]*;(?:\x07|\x1b\\)$/.test(run);
+			return run;
+		}
+		const end = start + run.length;
+		let at = start, out = "";
+		while (i < matches.length && matches[i]!.index < end) {
+			const match = matches[i]!, from = Math.max(start, match.index), to = Math.min(end, match.index + match[0].length);
+			const part = run.slice(from - start, to - start);
+			const id = known.get(normalize(match[0]));
+			out += run.slice(at - start, from - start);
+			out += part.replace(/\S+/g, word => linked || id === undefined ? squiggle(word) : hyperlink(word, `pi-vocab:${id}`));
+			at = to;
+			if (to < match.index + match[0].length) break;
+			i++;
+		}
+		out += run.slice(at - start);
+		start = end;
+		return out;
+	}).join("");
 }
 
 function underlineKnownTerms(): void {
 	const prototype = Markdown?.prototype as any;
-	if (typeof prototype?.render !== "function") return;
-	const render: (width: number) => string[] = (prototype[ORIGINAL_RENDER] ??= prototype.render);
+	if (typeof prototype?.renderInlineTokens !== "function" || typeof prototype.renderToken !== "function") return;
+	const inline = prototype[ORIGINAL_INLINE] ??= prototype.renderInlineTokens;
+	const token = prototype[ORIGINAL_TOKEN] ??= prototype.renderToken;
+	const render = prototype[ORIGINAL_RENDER] ??= prototype.render;
+	// Match the assembled phrase, not each nested bold/italic token independently.
+	let depth = 0;
+	prototype.renderInlineTokens = function (...args: unknown[]) {
+		depth++;
+		try {
+			const text = inline.apply(this, args);
+			return depth === 1 ? tagMentions(text) : text;
+		} finally { depth--; }
+	};
+	prototype.renderToken = function (node: { type: string }, ...args: unknown[]) {
+		const rows: string[] = token.call(this, node, ...args);
+		// These blocks bypass inline rendering.
+		return ["code", "html", "latexBlock"].includes(node.type) ? rows.map(tagMentions) : rows;
+	};
 	prototype.render = function (this: any, width: number): string[] {
-		const theme = this.theme;
-		const bold: ((text: string) => string) | undefined = theme?.bold;
-		if (!bold || known.size === 0) return render.call(this, width);
-		if (this[DRAWN_AT] !== generation) {
-			this[DRAWN_AT] = generation;
+		if (this[DRAWN_AT] !== known) {
+			this[DRAWN_AT] = known;
 			this.invalidate();
 		}
-		theme.bold = (text: string) => (known.has(text.replace(STYLE, "").trim().toLowerCase()) ? bold(squiggleEachWord(text)) : bold(text));
-		try {
-			return render.call(this, width);
-		} finally {
-			theme.bold = bold;
-		}
+		const tagged: string[] = render.call(this, width);
+		if (!mentions) return tagged;
+		const prior = frames.get(this);
+		if (prior?.tagged === tagged) return prior.shown;
+		const shown = tagged.map(line => line.replace(TAGGED, (_all, word) => squiggle(word)));
+		frames.set(this, { tagged, shown });
+		return shown;
 	};
-}
-
-function termAt(lines: string[], row: number, column: number, text: string): string | undefined {
-	const line = lines[row];
-	if (!line) return undefined;
-	const words = [...line.matchAll(SQUIGGLED)].map((match) => {
-		const start = visibleWidth(line.slice(0, match.index));
-		const word = match[1]!.replace(STYLE, "");
-		return { start, end: start + visibleWidth(word), word };
-	});
-	const hit = words.findIndex((word) => column >= word.start && column < word.end);
-	if (hit < 0) return undefined;
-	let first = hit;
-	let last = hit;
-	while (first > 0 && words[first - 1]!.end + 1 === words[first]!.start) first -= 1;
-	while (last < words.length - 1 && words[last]!.end + 1 === words[last + 1]!.start) last += 1;
-	const phrase = words
-		.slice(first, last + 1)
-		.map((word) => word.word)
-		.join(" ")
-		.toLowerCase();
-	if (known.has(phrase)) return phrase;
-	const within = text.toLowerCase();
-	return [...known].find((term) => term.includes(phrase) && within.includes(term));
 }
 
 function openOnClick(): void {
@@ -124,7 +151,10 @@ function openOnClick(): void {
 	prototype.handleMouse = function (this: any, event: { type?: string; button?: string; x: number; y: number; width: number }) {
 		const earlier = handleMouse?.call(this, event);
 		if (earlier || event.type !== "click" || event.button !== "left" || !openAt || known.size === 0) return earlier;
-		const term = termAt(this.render(event.width), event.y, event.x, this.text ?? "");
+		this.render(event.width);
+		const link = getOsc8LinkAtColumn(frames.get(this)?.tagged[event.y] ?? "", event.x);
+		const id = link && /^pi-vocab:(\d+)$/.exec(link);
+		const term = id ? names[Number(id[1])] : undefined;
 		if (!term) return undefined;
 		openAt(term);
 		return { handled: true };
@@ -157,10 +187,10 @@ function extract(text: string): { text: string; found: Found[] } {
 function remember(found: Found[]): void {
 	const entries = load();
 	if (!entries) return;
-	const stored = new Set(Object.keys(entries).map((term) => term.toLowerCase()));
+	const stored = new Set(Object.keys(entries).map(normalize));
 	let added = false;
 	for (const [term, meaning] of found) {
-		const lower = term.toLowerCase();
+		const lower = normalize(term);
 		if (stored.has(lower)) continue;
 		entries[term] = meaning;
 		stored.add(lower);
@@ -171,15 +201,16 @@ function remember(found: Found[]): void {
 }
 
 function usedInChat(ctx: ExtensionContext, entries: Entries): string[] {
-	const stored = new Map(Object.keys(entries).map((term) => [term.toLowerCase(), term]));
+	if (!mentions) return [];
+	const stored = new Map(Object.keys(entries).map(term => [normalize(term), term]));
 	const perReply: string[][] = [];
 	for (const entry of ctx.sessionManager.getBranch()) {
 		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
 		const used: string[] = [];
 		for (const part of entry.message.content) {
 			if (part.type !== "text") continue;
-			for (const match of part.text.matchAll(BOLD)) {
-				const term = stored.get(match[1]!.trim().toLowerCase());
+			for (const match of part.text.matchAll(mentions)) {
+				const term = stored.get(normalize(match[0]));
 				if (term) used.push(term);
 			}
 		}
@@ -220,7 +251,7 @@ class Dictionary implements Component, Focusable {
 	select(wanted: string): void {
 		this.input.setValue("");
 		this.shown = this.terms;
-		this.at = Math.max(0, this.terms.findIndex((term) => term.toLowerCase() === wanted));
+		this.at = Math.max(0, this.terms.findIndex((term) => normalize(term) === wanted));
 		this.tui.requestRender();
 	}
 
