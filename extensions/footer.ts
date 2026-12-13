@@ -1,5 +1,7 @@
 /** The local session's footer, drawn by modal-editor.ts in the bottom border. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { OPEN_GALLERY, OPEN_UNREAD_DM, STATUS_LINE, type StatusHit } from "./lib/status-line.ts";
 
 function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -9,8 +11,6 @@ function formatTokens(count: number): string {
 	return `${Math.round(count / 1000000)}M`;
 }
 
-const STATUS_LINE = Symbol.for("dotfiles.pi.status-line");
-
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
@@ -19,7 +19,7 @@ export default function (pi: ExtensionAPI) {
 			let contextCache: { at: number; usage: ReturnType<typeof ctx.getContextUsage> } | undefined;
 			let totals: { leaf: string | null; cost: number; answered: boolean } | undefined;
 
-			const statusLine = (): string => {
+			const statusLine = (hits: StatusHit[] = [], borderColor?: (text: string) => string): string => {
 				const leaf = ctx.sessionManager.getLeafId();
 				if (!totals || totals.leaf !== leaf) {
 					contextCache = undefined;
@@ -42,22 +42,44 @@ export default function (pi: ExtensionAPI) {
 				const contextColor = (percent ?? 0) > 90 ? "error" : (percent ?? 0) > 70 ? "warning" : "dim";
 				const stats = `${theme.fg("dim", `$${totals.cost.toFixed(3)}`)} ${theme.fg(contextColor, context)}`;
 
-				let model = ctx.model?.id || "no-model";
+				let model = theme.fg("dim", ctx.model?.id || "no-model");
 				if (ctx.model?.reasoning) {
 					const level = pi.getThinkingLevel();
-					model += level === "off" ? " • thinking off" : ` • ${level}`;
+					const paint = borderColor ?? theme.getThinkingBorderColor(level);
+					model += theme.fg("dim", " • ") + paint(level === "off" ? "thinking off" : level);
 				}
 
 				// Show permissions first, with the judge model and mode in one segment.
-				const judges: string[] = [], modes: string[] = [], others: string[] = [];
+				const judges: string[] = [], modes: string[] = [];
+				const others: { key: string; text: string }[] = [];
 				for (const [key, raw] of [...footerData.getExtensionStatuses()].sort(([a], [b]) => a.localeCompare(b))) {
 					const text = raw.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim().replace(/\bjudge:(?:[^/\s]+\/)?/, "");
 					if (!text) continue;
-					const group = !key.includes("permission") ? others : key.includes("classifier") ? judges : modes;
-					group.push(text.includes("\x1b[") ? text : theme.fg(text === "yolo" ? "warning" : "dim", text));
+					if (key === "artifacts") {
+						// A concrete color bypasses script.ts's automatic italics for muted theme tokens.
+						others.push({ key, text: theme.style(text, { fg: theme.colors.mdLink }) });
+						continue;
+					}
+					const colored = key === "chat"
+						? text.split(" · ").map(part => theme.fg(part.startsWith("⚑") ? "warning" : "accent", part)).join(theme.fg("dim", " · "))
+						: text.includes("\x1b[") ? text : theme.fg(text === "yolo" ? "warning" : "dim", text);
+					if (key.includes("permission")) (key.includes("classifier") ? judges : modes).push(theme.italic(colored));
+					else others.push({ key, text: theme.italic(colored) });
 				}
-				const permissions = [...judges, ...modes].join(theme.fg("dim", " · "));
-				return theme.italic([theme.fg("dim", model), stats, permissions, ...others].filter(Boolean).join(theme.fg("dim", " │ ")));
+				const permissions = [...judges, ...modes].join(theme.italic(theme.fg("dim", " · ")));
+				const separator = theme.italic(theme.fg("dim", " │ "));
+				let line = [theme.italic(model), theme.italic(stats), permissions].filter(Boolean).join(separator);
+				for (const { key, text } of others) {
+					line += separator;
+					const badge = key === "artifacts" ? 0 : key === "chat" ? text.indexOf("●") : -1;
+					if (badge >= 0) {
+						const col = visibleWidth(line);
+						const event = key === "artifacts" ? OPEN_GALLERY : OPEN_UNREAD_DM;
+						hits.push({ start: col + visibleWidth(text.slice(0, badge)), end: col + visibleWidth(text), open: () => pi.events.emit(event, undefined) });
+					}
+					line += text;
+				}
+				return line;
 			};
 			(globalThis as any)[STATUS_LINE] = statusLine;
 			return {

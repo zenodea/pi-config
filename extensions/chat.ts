@@ -31,13 +31,16 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { copyToClipboard, type ExtensionAPI, type ExtensionContext, getAgentDir, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
-import { Markdown, Text, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { Text, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait } from "./lib/chat-act.ts";
 import { membersOf, TYPING_MS } from "./lib/chat.ts";
 import { acknowledge, askerOf, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, TOLD, whoAmI, YOU } from "./lib/chat.ts";
-import { ChatScreen, inked, nameColor } from "./lib/chat-screen.ts";
+import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
+import { copyTranscriptText } from "./lib/live.ts";
+import { inked, MessageBody } from "./lib/message-body.ts";
 import { shortcut } from "./lib/shortcuts.ts";
+import { OPEN_UNREAD_DM } from "./lib/status-line.ts";
 import { registerProjects } from "./lib/chat-project-picker.ts";
 import { legacyChatFile, type Project } from "./lib/chat-projects.ts";
 import { PROJECT_ENTRY, selectedProject } from "./lib/chat-route.ts";
@@ -232,6 +235,11 @@ export default function (pi: ExtensionAPI) {
 	};
 	const picker = registerProjects(pi, attach);
 	pi.on("session_start", (event, ctx) => {
+		if (ctx.mode === "tui") pi.events.on(OPEN_UNREAD_DM, () => {
+			poll(); // Another session may already have opened the DM.
+			const first = chat.threads.find(thread => unseen(chat, YOU.name, thread).length > 0);
+			if (first) return openScreen(ctx, first.id);
+		});
 		if (selectedProject(ctx)) return subscribe(ctx, event.reason === "startup");
 		// On upgrade, an old session that actually used this chat can keep its team.
 		// A fresh session in the very same pane must not subscribe to the folder.
@@ -300,18 +308,22 @@ export default function (pi: ExtensionAPI) {
 		const mark = details?.from ? inked(theme as unknown as Parameters<typeof inked>[0], nameColor(chat, details.from), "◉") : theme.fg("dim", "◉");
 		const head = `${mark} ${theme.fg("dim", `chat · ${details?.brief ?? "message"}`)}`;
 		// What was said, without the line in brackets that the head stands for, as Markdown.
-		const said = new Markdown((typeof message.content === "string" ? message.content : "").split("\n").slice(1).join("\n").trim(), 2, 0, getMarkdownTheme());
+		const said = new MessageBody((typeof message.content === "string" ? message.content : "").split("\n").slice(1).join("\n").trim(), theme, getMarkdownTheme(), undefined, copyTranscriptText);
 		return {
 			render: (width: number) => {
 				if (!expanded && !opened.has(key)) return [truncateToWidth(head, width, "…")];
 				return [truncateToWidth(head, width, "…"), ...said.render(width)];
 			},
 			handleMouse: (event: TuiMouseEvent) => {
+				if (event.y > 0 && (expanded || opened.has(key))) {
+					const hit = said.handleMouse({ ...event, y: event.y - 1, height: event.height - 1 });
+					if (hit?.handled) return hit;
+				}
 				if (event.type !== "click" || event.button !== "left" || !key) return undefined;
 				if (!opened.delete(key)) opened.add(key);
 				return { handled: true, render: true };
 			},
-			invalidate() {},
+			invalidate() { said.invalidate(); },
 		};
 	});
 
@@ -349,7 +361,7 @@ export default function (pi: ExtensionAPI) {
 
 	/** The chat as a screen of its own, over the whole terminal, until I close it. */
 	const drafts = new Map<string, Map<string, string>>();
-	const openScreen = async (ctx: ExtensionContext): Promise<void> => {
+	const openScreen = async (ctx: ExtensionContext, dmId?: number): Promise<void> => {
 		if (!selectedProject(ctx)) { await picker(ctx); if (!selectedProject(ctx)) return; }
 		const project = selectedProject(ctx)!;
 		if (!drafts.has(project.key)) drafts.set(project.key, new Map());
@@ -406,6 +418,7 @@ export default function (pi: ExtensionAPI) {
 						TOGGLE,
 						drafts.get(project.key),
 						(globalThis as any)[VIM_BOX]?.(tui),
+						dmId,
 					)),
 				{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%", margin: 0 } },
 			);

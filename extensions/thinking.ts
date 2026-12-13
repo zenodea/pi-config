@@ -1,6 +1,8 @@
-import { AssistantMessageComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { MouseRegion } from "@earendil-works/pi-tui";
-import { liveTheme } from "./lib/live.ts";
+import { AssistantMessageComponent, type ExtensionAPI, type Theme as PiTheme } from "@earendil-works/pi-coding-agent";
+import { MouseRegion, truncateToWidth } from "@earendil-works/pi-tui";
+import { authorLine, MessageBody } from "./lib/message-body.ts";
+import { SKIP_MARK } from "./lib/reader.ts";
+import { copyTranscriptText, liveTheme } from "./lib/live.ts";
 import { noteThinking, THOUGHT_MARK, thinkingRuns, thoughtLabel, thoughtMs, type ThoughtRun } from "./lib/thoughts.ts";
 
 const ORIGINAL = Symbol.for("dotfiles.pi.thinking.original");
@@ -82,6 +84,32 @@ function decorate(component: any, runs: ThoughtRun[], theme: Theme, timestamp: u
 	});
 }
 
+// Pi rebuilds this container for every stream update. Replace only the native text slots;
+// thinking regions, errors and tool-only messages stay under Pi's control.
+const bodies = new WeakMap<object, { text: string; theme: PiTheme; body: MessageBody }>();
+function decorateText(component: any, theme: PiTheme, timestamp?: number): void {
+	const children = component.contentContainer?.children;
+	if (!children || !Array.isArray(component.markdownSlots)) return;
+	let headed = false;
+	for (const { kind, markdown } of component.markdownSlots) {
+		if (kind !== "text" || typeof markdown.text !== "string") continue;
+		const index = children.indexOf(markdown);
+		if (index < 0) continue;
+		let slot = bodies.get(markdown);
+		if (slot && slot.theme === theme && slot.text !== markdown.text && slot.body.updateText(markdown.text)) slot.text = markdown.text;
+		if (!slot || slot.theme !== theme || slot.text !== markdown.text) {
+			const body = new MessageBody(markdown.text, theme, component.markdownTheme, undefined, copyTranscriptText, markdown.options, true);
+			slot = { text: markdown.text, theme, body };
+			bodies.set(markdown, slot);
+		}
+		children[index] = slot.body;
+		if (headed) continue;
+		headed = true;
+		const name = process.env.PI_SUBAGENT || process.env.PI_CHAT_NAME || "pi";
+		children.splice(index, 0, { invalidate() {}, render: (width: number) => [SKIP_MARK + truncateToWidth(authorLine(theme, name, "accent", timestamp), width, "…")] });
+	}
+}
+
 function patch() {
 	const prototype = (AssistantMessageComponent as any)?.prototype;
 	if (typeof prototype?.updateContent !== "function") return;
@@ -107,6 +135,7 @@ function patch() {
 			if (theme) {
 				const runs = thinkingRuns(message.content);
 				if (runs.length) decorate(this, runs, theme, message.timestamp, isStreaming);
+				decorateText(this, theme, typeof message.timestamp === "number" ? message.timestamp : undefined);
 			}
 		} catch {}
 		return result;

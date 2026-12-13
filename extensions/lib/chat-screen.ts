@@ -42,21 +42,18 @@
 // agents: @parser, @everyone. While the word I am typing starts with @, the names it can
 // become are listed above the box: ctrl+j and ctrl+k pick one, enter or tab takes it.
 
-import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
-import { type Component, Editor, type Focusable, getPngDimensions, Image, type KeyId, Markdown, type MarkdownTheme, matchesKey, sliceByColumn, stripTerminalSequences, type TUI, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { getAgentDir, getSelectListTheme } from "@earendil-works/pi-coding-agent";
+import { type Component, Editor, type Focusable, getPngDimensions, Image, type KeyId, type MarkdownTheme, matchesKey, sliceByColumn, stripTerminalSequences, type TUI, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { readDisplayName } from "./display-name.ts";
 import { draftPaste, DraftViewport, draftWidth } from "./draft-box.ts";
 import { unseen } from "./chat-act.ts";
 import { type Chat, EVERYONE, isOpen, MAIN, membersOf, nameOf, type State, type Thread } from "./chat.ts";
-import { colorOf, NOTE_BOX, type NoteBox, Notes, parseSent, type ReadTarget, type SentNote } from "./notes.ts";
-import { Reader } from "./reader.ts";
+import { NOTE_BOX, type NoteBox, Notes, type ReadTarget } from "./notes.ts";
+import { authorLine, badge, CodeBoxes, inked, MessageBody, type Paint } from "./message-body.ts";
+import { BODY_MARK, Reader } from "./reader.ts";
+import { COPIED_LABEL } from "./live.ts";
 
-export interface Paint {
-	fg(color: any, text: string): string;
-	bg(color: any, text: string): string;
-	bold(text: string): string;
-	inverse(text: string): string;
-	italic?(text: string): string;
-}
+export { inked, type Paint } from "./message-body.ts";
 export interface TypingBox extends Pick<Editor, "focused" | "getExpandedText" | "setText" | "handleInput" | "insertTextAtCursor" | "render"> {
 	busy?(): boolean;
 	modeLabel?(): string;
@@ -129,13 +126,9 @@ export function nameColor(chat: Chat, name: string): string {
 	return NAME_COLORS[(chat.agents.get(name)?.color ?? name.length) % NAME_COLORS.length]!;
 }
 
-/** Text in a name's colour. */
-export const inked = (theme: Paint, color: string, text: string) => (color.startsWith("\x1b") ? `${color}${text}\x1b[39m` : theme.fg(color, text));
-
 /** The mark of the program an agent runs in: pi, Claude Code, Codex, Antigravity. It stands before the agent's name among the direct messages. */
 const HARNESS: Record<string, string> = { pi: "π", claude: "✻", codex: "⬡", agy: "Λ" };
 
-const clock = (at: number) => (at ? new Date(at).toTimeString().slice(0, 5) : "");
 const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 /** The day something was said, as it is called today: Today, Yesterday, or its date. */
 function day(at: number, now: number): string {
@@ -143,13 +136,6 @@ function day(at: number, now: number): string {
 	return ago === 0 ? "Today" : ago === 1 ? "Yesterday" : new Date(at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 }
 
-/** Marks the lines Markdown draws around a code block (```python and ```), so that a box can be drawn in their place. */
-const FENCE = "\uE000";
-/**
- * Stands, unseen, at the start of every line of a code box, with the place of the box's code among the
- * codes drawn: a click on such a line copies that code. A terminal passes over it.
- */
-const CODE = "\x1b_chat:code:";
 /** A line without what colours it and without what stands in it unseen. */
 const plain = (line: string) => line.replace(/\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -181,6 +167,7 @@ const PICTURE_ROWS = 14;
 export class ChatScreen implements Component, Focusable {
 	private readonly tui: Screen;
 	private readonly theme: Paint;
+	private readonly displayName = readDisplayName(getAgentDir());
 	private readonly keys: Keys;
 	private readonly actions: ChatActions;
 	private readonly title: string;
@@ -190,17 +177,13 @@ export class ChatScreen implements Component, Focusable {
 	private readonly toggle: KeyId | undefined;
 	/** How Markdown is drawn, and what was drawn already: a message is laid out once per width, not on every key. */
 	private readonly markdown: MarkdownTheme;
-	/** The same, for a message with code in it: the lines around a code block are marked, and the code is not moved in. */
-	private readonly fenced: MarkdownTheme;
-	private readonly laid = new Map<string, string[]>();
+	private readonly bodies = new Map<string, MessageBody>();
+	private boxes = new CodeBoxes();
 	/** The pictures drawn so far, by file and width, and how many rows each line that starts one covers. */
 	private readonly pictures = new Map<string, Image>();
 	private readonly pictureRows = new Map<string, { rows: number; height: number }>();
 	/** How high each picture is, in its own pixels. */
 	private readonly heights = new Map<string, number>();
-	/** The code of every box drawn, as it was written; and, while one message is laid out, the code of its blocks in order. */
-	private codes: string[] = [];
-	private raw: string[] = [];
 	private readonly input: TypingBox;
 	private readonly viewport = new DraftViewport();
 	/** Where the columns were drawn last, for the mouse: what a click on a row of each picks, and what the wheel moves. */
@@ -256,9 +239,8 @@ export class ChatScreen implements Component, Focusable {
 	private layout: Partial<Record<Column, { plain: string[]; first: number; room: number }>> = {};
 	private columns = new Map<Column, { x: number; width: number }>();
 	private readingIn: Column | undefined;
-	private readonly chrome = new Set<string>();
 
-	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId, drafts = new Map<string, string>(), box?: TypingBox) {
+	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId, drafts = new Map<string, string>(), box?: TypingBox, dmId?: number) {
 		this.drafts = drafts;
 		this.input = box ?? new Editor(tui as TUI, { borderColor: text => text, selectList: getSelectListTheme() });
 		reader.stop();
@@ -272,16 +254,6 @@ export class ChatScreen implements Component, Focusable {
 		};
 		this.input.readWith?.(target);
 		this.markdown = markdown;
-		this.fenced = {
-			...markdown,
-			codeBlockIndent: "",
-			codeBlockBorder: (text) => `${FENCE}${text}`,
-			// The code as it was written is kept as it is drawn, for copying.
-			highlightCode: (code, lang) => {
-				this.raw.push(code);
-				return markdown.highlightCode ? markdown.highlightCode(code, lang) : code.split("\n").map((line) => markdown.codeBlock(line));
-			},
-		};
 		this.toggle = toggle;
 		this.tui = tui;
 		this.theme = theme;
@@ -295,6 +267,11 @@ export class ChatScreen implements Component, Focusable {
 		this.marks = kept ?? { "": this.chat.seq };
 		if (!kept) actions.mark(this.marks);
 		this.refresh(false);
+		if (dmId !== undefined) {
+			this.pickPlace(this.places.findIndex(row => "dm" in row && row.dm.id === dmId), true);
+			this.sync();
+			return;
+		}
 		// Open among the channels, on the one where something waits for me if there is one. Nothing is gone into for me.
 		const now = Date.now();
 		const waiting = this.chat.threads.find((thread) => thread.task && this.chat.state(thread, now) === "blocked");
@@ -309,6 +286,7 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	set focused(value: boolean) {
+		if (!value) this.marked = undefined;
 		this.input.focused = value;
 	}
 
@@ -360,6 +338,8 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	invalidate(): void {
+		this.bodies.clear();
+		this.boxes = new CodeBoxes();
 	}
 
 	/** Everything said in a channel or a direct message, replies too. */
@@ -488,56 +468,13 @@ export class ChatScreen implements Component, Focusable {
 		return mark ? `${inked(this.theme, this.colorOf(name), mark)} ${name}` : name;
 	}
 
-	/** A square in a colour with a letter or a mark in it, in front of who said something. */
-	private badge(color: string, letter: string): string {
-		return this.theme.inverse(inked(this.theme, color, this.theme.bold(` ${letter} `)));
-	}
-
-	/** What was said, as Markdown, under a name: four columns in, tags in the colour of links. */
 	private body(text: string, width: number): string[] {
-		const key = `${width}\n${text}`;
-		const known = this.laid.get(key);
-		if (known) return known;
-		if (this.laid.size > 400) {
-			this.laid.clear();
-			this.codes = [];
+		let body = this.bodies.get(text);
+		if (!body) {
+			body = new MessageBody(text, this.theme, this.markdown, this.boxes, undefined, undefined, true);
+			this.bodies.set(text, body);
 		}
-		const tag = (line: string) => line.replace(/(^|[\s(])@([a-z0-9_-]+)/gi, (_match, before: string, name: string) => `${before}${this.theme.fg("mdLink", `@${name}`)}`);
-		// Code stands in a box of its own, which takes four columns: a message with code is laid out that much narrower.
-		const code = text.includes("```");
-		this.raw = [];
-		const drawn = text.trim() ? new Markdown(text.trim(), 0, 0, code ? this.fenced : this.markdown).render(Math.max(1, width - (code ? 8 : 4))) : [];
-		const lines = (code ? this.boxed(drawn) : drawn).map((line) => `    ${tag(line)}`);
-		this.laid.set(key, lines);
-		return lines;
-	}
-
-	/** Each code block in a dashed box as wide as its longest line, in place of the lines Markdown draws around it. */
-	private boxed(lines: readonly string[]): string[] {
-		const edge = (text: string) => this.theme.fg("borderMuted", text);
-		const out: string[] = [];
-		let code: string[] | undefined;
-		let block = 0;
-		// What stands before the block on its lines: the indent of a list it is in.
-		let lead = "";
-		for (const line of lines) {
-			const at = line.indexOf(FENCE);
-			if (at === -1) (code ?? out).push(line);
-			else if (!code) {
-				code = [];
-				lead = line.slice(0, at);
-			} else {
-				// Markdown fills each line out to the column: without that, the box is as wide as the code.
-				const rows = code.map((row) => (row.startsWith(lead) ? row.slice(lead.length) : row).replace(/ +$/, ""));
-				const wide = Math.max(8, ...rows.map((row) => visibleWidth(row)));
-				// Each line of the box says, unseen, which code it is: a click on it copies that.
-				const mark = `${CODE}${this.codes.push(this.raw[block++] ?? "") - 1}\x07`;
-				out.push(`${mark}${lead}${edge(`╭${"┄".repeat(wide + 2)}╮`)}`, ...rows.map((row) => `${mark}${lead}${edge("┆")} ${row}${" ".repeat(wide - visibleWidth(row))} ${edge("┆")}`), `${mark}${lead}${edge(`╰${"┄".repeat(wide + 2)}╯`)}`);
-				code = undefined;
-			}
-		}
-		// A block that was never closed stays as it was written.
-		return code ? [...out, ...code] : out;
+		return [...body.render(width)];
 	}
 
 	/**
@@ -578,31 +515,16 @@ export class ChatScreen implements Component, Focusable {
 	private said(one: Said, width: number, report = false): string[] {
 		const { theme } = this;
 		const head = this.who(one.by, one.at);
-		const sent = parseSent(one.text);
-		if (sent) return [head, ...this.quoted(sent.notes, width), ...(sent.rest.trim() ? ["", ...this.body(sent.rest, width)] : [])];
 		const outcome = report ? /^Outcome:\s*(\w+)[.:;,]?\s*/i.exec(one.text.trimStart()) : null;
-		if (!outcome) return [head, ...this.body(one.text, width), ...this.picture(one.figure, width).map((line) => this.frame(line))];
+		if (!outcome) return [head, ...this.body(one.text, width), ...this.picture(one.figure, width)];
 		const failed = outcome[1]!.toLowerCase() === "failed";
-		return [head, this.frame(`    ${theme.fg(failed ? "error" : "success", `${failed ? "✗" : "✓"} ${outcome[1]!.toLowerCase()}`)}`), ...this.body(one.text.trimStart().slice(outcome[0].length), width)];
-	}
-
-	private italic(text: string): string {
-		return this.theme.italic?.(text) ?? text;
-	}
-
-	private quoted(list: SentNote[], width: number): string[] {
-		return list.flatMap((note, i) => [
-			...(i ? [""] : []),
-			this.frame(`    ${this.theme.fg(colorOf({ n: note.n, sent: false }), "▎")} ${this.theme.fg("dim", this.italic(truncateToWidth(note.quote, Math.max(8, width - 8), "…")))}`),
-			...this.body(note.text, width),
-		]);
+		return [head, `    ${theme.fg(failed ? "error" : "success", `${failed ? "✗" : "✓"} ${outcome[1]!.toLowerCase()}`)}`, ...this.body(one.text.trimStart().slice(outcome[0].length), width)];
 	}
 
 	/** The line that says who said something, and when. */
 	private who(by: string, at: number): string {
 		const name = nameOf(by);
-		const color = this.colorOf(name);
-		return this.frame(`${this.badge(color, name.charAt(0).toUpperCase())} ${this.theme.bold(inked(this.theme, color, name))}  ${this.theme.fg("dim", clock(at))}`);
+		return authorLine(this.theme, name === "you" ? this.displayName : name, this.colorOf(name), at);
 	}
 
 	/** A task, as what its author said: under their name, the task with its mark in a square, then where it stands and through whom. */
@@ -617,9 +539,9 @@ export class ChatScreen implements Component, Focusable {
 				: state === "claimed" || state === "paused"
 					? theme.fg("dim", `${nameOf(thread.holder ?? "someone")} ${state === "paused" ? "is paused" : "is on it"}`)
 					: theme.fg(state === "failed" ? "error" : "dim", state === "completed" || state === "failed" ? `${state}${through}` : thread.to.length ? `for ${thread.to.join(", ")}` : "open");
-		const lines = [this.who(thread.by, thread.at), `    ${this.badge(color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, this.frame(`        ${stands}`)];
+		const lines = [this.who(thread.by, thread.at), `    ${badge(theme, color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `        ${stands}`];
 		if (thread.outcome && (state === "blocked" || state === "completed" || state === "failed")) lines.push(...this.body(thread.outcome, width - 4).map((line) => `    ${line}`));
-		if (thread.choice) lines.push(this.frame(`        ${theme.fg("dim", `decided: ${thread.choice}`)}`));
+		if (thread.choice) lines.push(`        ${theme.fg("dim", `decided: ${thread.choice}`)}`);
 		return lines;
 	}
 
@@ -630,7 +552,7 @@ export class ChatScreen implements Component, Focusable {
 		// New are the replies since I came to the channel, or since I last had the thread open.
 		const mark = Math.max(this.came, this.seenIn.get(thread.id) ?? 0);
 		const fresh = thread.replies.filter((reply) => this.isNew(reply, mark)).length;
-		return replies ? [...lines, this.frame(`    ${this.theme.fg("mdLink", `↳ ${replies} ${replies === 1 ? "reply" : "replies"}`)}${fresh ? `  ${this.theme.fg("accent", `● ${fresh} new`)}` : ""}`)] : lines;
+		return replies ? [...lines, `    ${this.theme.fg("mdLink", `↳ ${replies} ${replies === 1 ? "reply" : "replies"}`)}${fresh ? `  ${this.theme.fg("accent", `● ${fresh} new`)}` : ""}`] : lines;
 	}
 
 	/** Blocks one under the other, as many lines as there is room for: their end, or with one picked, that one lit and in view. */
@@ -655,7 +577,7 @@ export class ChatScreen implements Component, Focusable {
 				return pictured-- > 0 ? line : this.theme.bg("selectedBg", truncateToWidth(line, width, "…", true));
 			});
 			lines.push(...(on ? lit : block), "");
-			const readable = block.map((line) => (this.chrome.has(line) ? "" : line));
+			const readable = block.map(line => line.includes(BODY_MARK) ? line : "");
 			const opens = readable.findIndex((line) => stripTerminalSequences(line).trim());
 			if (opens !== -1) readable[opens] = `${MESSAGE_START}${readable[opens]}`;
 			plain.push(...readable, "");
@@ -691,7 +613,7 @@ export class ChatScreen implements Component, Focusable {
 		const who = names.map((name) => inked(this.theme, this.colorOf(name), name)).join(this.theme.fg("dim", ", "));
 		// Three dots that fill up and start over, a step each time the screen is drawn again while someone types.
 		const dots = "•".repeat(1 + (Math.floor(Date.now() / 400) % 3)).padEnd(3);
-		return [this.frame(`    ${who} ${this.theme.fg("dim", `${names.length > 1 ? "are" : "is"} typing`)} ${this.theme.fg("accent", dots)}`)];
+		return [`    ${who} ${this.theme.fg("dim", `${names.length > 1 ? "are" : "is"} typing`)} ${this.theme.fg("accent", dots)}`];
 	}
 
 	/** The open channel's messages and tasks, the newest at the bottom, each with who is replying to it right now. */
@@ -753,7 +675,7 @@ export class ChatScreen implements Component, Focusable {
 			.map(([row, [a, b]]) => {
 			const line = lines[row + 2] ?? "";
 			const text = line.includes(PICTURE) ? "" : plain(sliceByColumn(line, a, b - a, true)).trimEnd();
-			return { whole: a === 0, edge: /^\s*[╭╰]┄+[╮╯]$/.test(text), text: text.replace(/^(\s*)┆ (.*?)\s*┆$/, "$1$2") };
+			return { whole: a === 0, edge: this.boxes.at(line) !== undefined && /[╮╯]\s*$/.test(plain(line)), text: text.replace(/^(\s*)┆ (.*?)\s*┆$/, "$1$2") };
 		}).filter((row) => !row.edge);
 		const indent = Math.min(...rows.filter((row) => row.whole && row.text.trim()).map((row) => row.text.length - row.text.trimStart().length), Number.POSITIVE_INFINITY);
 		return rows.map((row) => (row.whole && Number.isFinite(indent) ? row.text.slice(indent) : row.text)).join("\n").trim();
@@ -763,14 +685,16 @@ export class ChatScreen implements Component, Focusable {
 	private box(label: string, width: number, active: boolean, showCopy = true): string[] {
 		const { theme } = this;
 		const edge = (text: string) => theme.fg(active ? "accent" : "borderMuted", text);
-		const top = truncateToWidth(`─ ${label} `, Math.max(0, width - 2), "");
+		const space = Math.max(0, width - 2);
+		const copied = showCopy && this.copied && space > COPIED_LABEL.length ? theme.fg("success", COPIED_LABEL) : "";
+		const room = space - visibleWidth(copied);
+		const top = truncateToWidth(`─ ${label} `, room, "");
 		const inner = draftWidth(width);
 		const rows = active ? this.viewport.body(this.input.render(inner)) : [" ".repeat(inner)];
 		const mode = active ? (this.input.modeLabel?.() ?? "") : "";
-		const room = Math.max(0, width - 2 - visibleWidth(mode));
-		const copied = showCopy && this.copied && room >= 9 ? edge("─") + theme.fg("success", " Copied ") : "";
-		const bottom = edge("╰") + copied + edge("─".repeat(room - visibleWidth(copied))) + mode + edge("╯");
-		return [edge(`╭${top}${"─".repeat(Math.max(0, width - 2 - visibleWidth(top)))}╮`), ...rows.map((row) => `${edge("│")} ${row} ${edge("│")}`), bottom];
+		const head = edge(`╭${top}${"─".repeat(room - visibleWidth(top))}`) + copied + edge("╮");
+		const bottom = edge(`╰${"─".repeat(Math.max(0, width - 2 - visibleWidth(mode)))}`) + mode + edge("╯");
+		return [head, ...rows.map((row) => `${edge("│")} ${row} ${edge("│")}`), bottom];
 	}
 
 	/** A column: its heading, its lines, then what stands at its foot. */
@@ -839,7 +763,7 @@ export class ChatScreen implements Component, Focusable {
 
 	render(width: number): string[] {
 		this.columns.clear();
-		return this.paintNotes(this.draw(width));
+		return this.paintNotes(this.draw(width)).map(line => line.replaceAll(BODY_MARK, ""));
 	}
 
 	private readColumn(): Column | undefined {
@@ -896,14 +820,9 @@ export class ChatScreen implements Component, Focusable {
 		noteBox()?.open(notes, note);
 	}
 
-	private frame(line: string): string {
-		this.chrome.add(line);
-		return line;
-	}
-
 	private draw(width: number): string[] {
 		const { theme } = this;
-		this.chrome.clear();
+		if (this.bodies.size > 400) this.invalidate();
 		this.input.shape?.();
 		const now = Date.now();
 		const height = Math.max(10, this.tui.terminal.rows);
@@ -1121,6 +1040,11 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if ((this.marked || this.copied) && (event.type === "wheel" || event.type === "press" || event.type === "click")) {
+			this.marked = undefined;
+			this.copied = false;
+			this.tui.requestRender();
+		}
 		// Marking text is mine, not the terminal's or pi's: it starts in the messages or in a thread, and stays in that column.
 		if (event.type === "press" && event.button === "left") {
 			const under = this.regions.find((one) => one.lines && event.x >= one.from && event.x < one.to && event.y >= 2 && event.y - 2 < one.lines.length);
@@ -1142,8 +1066,7 @@ export class ChatScreen implements Component, Focusable {
 		if (event.type === "wheel") region.move(Math.sign(event.wheelDelta ?? 0));
 		else if (event.type === "click" && event.button === "left") {
 			// A click on a code box copies its code; anywhere else it picks what is there.
-			const at = (region.lines?.[event.y - 2] ?? "").indexOf(CODE);
-			const code = at === -1 ? undefined : this.codes[Number.parseInt(region.lines![event.y - 2]!.slice(at + CODE.length), 10)];
+			const code = this.boxes.at(region.lines?.[event.y - 2] ?? "");
 			if (code === undefined) region.pick(event.y - 2, (event.clickCount ?? 1) > 1);
 			else this.copy(code);
 		}

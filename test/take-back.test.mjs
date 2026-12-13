@@ -5,17 +5,17 @@ import { takeBackOnEscape } from "../extensions/lib/take-back.ts";
 const text = "Same prompt.\nSecond line.";
 const user = (id) => ({ id, type: "message", message: { role: "user", content: [{ type: "text", text }] } });
 const assistant = (content = [], stopReason = "aborted") => ({ role: "assistant", content, stopReason });
-function fixture(input = {}) {
+function fixture(input = {}, { captureDraft, navigation } = {}) {
 	const events = {}, commands = {}, jumps = [];
 	const rows = [user("earlier")];
 	let settled, handler, busy = true, draft = "", queued = false, aborts = 0;
-	const ctx = { mode: "tui", ui: { getEditorText: () => draft }, sessionManager: { getLeafId: () => rows.at(-1)?.id, getBranch: () => [...rows] },
+	const ctx = { mode: "tui", ui: { getEditorText: () => draft, setEditorText: text => { draft = text; } }, sessionManager: { getLeafId: () => rows.at(-1)?.id, getBranch: () => [...rows] },
 		isIdle: () => !busy, hasPendingMessages: () => queued, abort: () => aborts++, waitForIdle: () => new Promise(ok => { settled = ok; }),
-		navigateTree: async id => { jumps.push(id); return { cancelled: false }; },
+		navigateTree: async id => { jumps.push(id); return navigation?.(ctx) ?? { cancelled: false }; },
 	};
 	const esc = takeBackOnEscape({ on: (name, fn) => events[name] = fn, registerCommand: (name, cmd) => commands[name] = cmd,
 		sendUserMessage: (command, options) => { assert.equal(options.expandPromptTemplates, true); handler = commands[command.slice(1)].handler("", ctx); },
-	});
+	}, captureDraft);
 	events.input({ source: "interactive", text, ...input }, ctx);
 	events.before_agent_start({ messageType: "user", prompt: text }, ctx);
 	return { esc: () => esc(ctx), events, rows, jumps, aborts: () => aborts, draft: t => { draft = t; }, queued: () => { queued = true; },
@@ -30,6 +30,18 @@ test("one early Escape aborts once and rewinds only the latest identical prompt 
 	f.rows.push(user("current"), { id: "abort", type: "message", message: assistant() });
 	assert.deepEqual(f.jumps, []);
 	await f.settle(); assert.deepEqual(f.jumps, ["current"]); assert.equal(f.esc(), false);
+});
+
+test("cancelled navigation or a different editor draft never reopens comments", async () => {
+	for (const [cancelled, editorText] of [[true, text], [false, "new draft"]]) {
+		let restoreCalls = 0;
+		const f = fixture({}, { captureDraft: () => () => { restoreCalls++; return "restored"; }, navigation: ctx => {
+			ctx.ui.setEditorText(editorText); return { cancelled };
+		} });
+		f.rows.push(user("current")); assert.ok(f.esc()); await f.settle();
+		assert.deepEqual(f.jumps, ["current"]);
+		assert.equal(restoreCalls, 0);
+	}
 });
 
 test("after any actual output, tool start, or normal completion Escape belongs to the editor", () => {

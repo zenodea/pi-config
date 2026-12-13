@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { compositeTuiLine, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { paintColumns, type Pos, type Reader, type Span, spanText } from "./reader.ts";
+import { backgroundAnsi, type Color, colorToHex, compositeTuiLine, foregroundAnsi, indexedColor, mixColors, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { paintColumns, type Pos, type Reader, type Span } from "./reader.ts";
 
 export interface Note {
 	n: number;
@@ -44,48 +44,49 @@ export interface Editing {
 	place: (place: Place) => void;
 }
 
-const COLORS = ["warning", "accent", "syntaxFunction", "syntaxKeyword", "success", "error"] as const;
+const COLORS = ["warning", "syntaxFunction", "syntaxKeyword", "success", "error"] as const;
 const QUOTE_LIMIT = 600;
 const BOX_MAX = 64;
 const HEADER = "Notes on what you wrote:";
 const SGR = /\x1b\[[0-9;:]*m/g;
 const RESET = "\x1b[0m";
 
-type Rgb = number[];
-
-function rgb(read: () => string): Rgb | undefined {
-	try {
-		return /\[(?:38|48);2;(\d+);(\d+);(\d+)m/.exec(read())?.slice(1).map(Number);
-	} catch {
-		return undefined;
-	}
-}
-
-const fgCode = (c: Rgb) => `\x1b[38;2;${c.join(";")}m`;
-const bgCode = (c: Rgb) => `\x1b[48;2;${c.join(";")}m`;
-const mix = (a: Rgb, b: Rgb, amount: number) => a.map((v, i) => Math.round(v + (b[i]! - v) * amount));
-
 type Numbered = Pick<Note, "n" | "sent">;
+type Palette = Partial<Pick<Theme, "colors" | "getColorMode">>;
 
-export function colorOf(note: Numbered): (typeof COLORS)[number] {
-	return COLORS[(note.n - 1) % COLORS.length]!;
+// Compare both RGB and terminal output: two distinct theme colors can become the same 256-color cell.
+function differs(theme: Palette, color: Color): boolean {
+	const accent = theme.colors?.accent;
+	const mode = theme.getColorMode?.() ?? "truecolor";
+	return !accent || (colorToHex(color) !== colorToHex(accent) && foregroundAnsi(color, mode) !== foregroundAnsi(accent, mode));
 }
 
-function tones(theme: Theme, note: Numbered): { color?: Rgb; page?: Rgb } {
-	return { color: rgb(() => theme.getFgAnsi(colorOf(note))), page: rgb(() => theme.getBgAnsi("customMessageBg")) };
+export function noteColor(theme: Palette, n: number): Color {
+	const palette = theme.colors;
+	const choices = palette ? COLORS.map(key => palette[key]).filter(color => differs(theme, color)) : [];
+	if (!choices.length) choices.push(...[indexedColor(39), indexedColor(220)].filter(color => differs(theme, color)));
+	return choices[Math.max(0, n - 1) % choices.length]!;
+}
+
+export function noteInk(theme: Palette, n: number, text: string): string {
+	return theme.colors ? foregroundAnsi(noteColor(theme, n), theme.getColorMode?.() ?? "truecolor") + text + "\x1b[39m" : text;
+}
+
+function tint(theme: Theme, color: Color, amount: number): string {
+	const mixed = mixColors(theme.colors.customMessageBg, color, amount, "srgb");
+	return backgroundAnsi(differs(theme, mixed) ? mixed : color, theme.getColorMode());
 }
 
 export function chip(theme: Theme, note: Numbered): string {
-	const { color, page } = tones(theme, note);
 	const label = ` ${note.n} `;
-	if (!color || !page) return `\x1b[7m${label}\x1b[27m`;
-	return note.sent ? `${bgCode(mix(page, color, 0.3))}${fgCode(color)}${label}${RESET}` : `\x1b[1m${bgCode(color)}${fgCode(page)}${label}${RESET}`;
+	if (!theme.colors) return `\x1b[7m${label}\x1b[27m`;
+	const color = noteColor(theme, note.n);
+	const mode = theme.getColorMode();
+	return note.sent ? `${tint(theme, color, 0.3)}${foregroundAnsi(color, mode)}${label}${RESET}` : `\x1b[1m${backgroundAnsi(color, mode)}${foregroundAnsi(theme.colors.customMessageBg, mode)}${label}${RESET}`;
 }
 
 function mark(theme: Theme, note: Note): string {
-	const { color, page } = tones(theme, note);
-	if (!color || !page) return "\x1b[4m";
-	return bgCode(mix(page, color, note.sent ? 0.12 : 0.3));
+	return theme.colors ? tint(theme, noteColor(theme, note.n), note.sent ? 0.12 : 0.3) : "\x1b[4m";
 }
 
 function styleOf(text: string): string {
@@ -166,6 +167,15 @@ export class Notes {
 
 	markSent(only = this.ready): void {
 		for (const note of only) note.sent = true;
+		this.renumberPending();
+	}
+
+	reopen(only: Note[]): void {
+		for (const note of only) note.sent = false;
+		this.renumberPending();
+	}
+
+	private renumberPending(): void {
 		this.pending.forEach((note, i) => (note.n = i + 1));
 		this.next = this.pending.length + 1;
 	}
@@ -177,8 +187,7 @@ export class Notes {
 	}
 
 	private find(note: Note, rows: string[]): Span[] | undefined {
-		const plain = (row: number) => (rows[row] === undefined ? undefined : stripTerminalSequences(rows[row]!));
-		if (note.spans.length && spanText(plain, note.spans) === note.quote) return note.spans;
+		if (this.reader.matches(rows, note.spans, note.quote)) return note.spans;
 		const found = this.reader.locate(rows, note.quote, note.spans[0]?.row ?? 0);
 		if (found) note.spans = found;
 		return found;
@@ -204,7 +213,6 @@ export class Notes {
 	decorate(screen: string[], frame: Frame, hover?: Note, editing?: Editing): string[] {
 		const { rect, top, theme } = frame;
 		const out = [...screen];
-		const right = rect.x + rect.width;
 		const onScreen = (row: number) => row >= top && row < top + rect.height;
 		const located = this.list.map((note) => ({ note, spans: this.where.get(note) })).filter((x): x is { note: Note; spans: Span[] } => !!x.spans?.length);
 
@@ -214,6 +222,8 @@ export class Notes {
 			.sort((a, b) => b.last.end - a.last.end);
 		for (const { note, last } of chips) {
 			const y = rect.y + last.row - top;
+			const cell = this.reader.unitAt(frame.rows, { row: last.row, col: last.start })?.box;
+			const right = rect.x + Math.min(rect.width, cell?.right ?? rect.width);
 			const label = chip(theme, note);
 			out[y] = insert(out[y]!, rect.x + last.end, right, label, label.replace(/ (\d+) /, "$1"));
 		}
@@ -227,17 +237,20 @@ export class Notes {
 		};
 
 		const near = (spans: Span[], height: number) => {
-			const below = rect.y + spans[spans.length - 1]!.row - top + 1;
-			const above = rect.y + spans[0]!.row - top - height;
+			const first = spans[0]!, last = spans[spans.length - 1]!;
+			const below = rect.y + last.row - top + 1, above = rect.y + first.row - top - height;
 			const bottom = rect.y + rect.height;
-			const row = below + height <= bottom ? below : above >= rect.y ? above : Math.max(rect.y, Math.min(below, bottom - height));
-			return { row, indent: Math.max(2, Math.min(spans[0]!.start, rect.width)) };
+			const useAbove = below + height > bottom && above >= rect.y;
+			const row = Math.max(rect.y, Math.min(useAbove ? above : below, bottom - height));
+			return { row, indent: Math.max(2, (useAbove ? first : last).start) };
 		};
 
 		const hovered = hover && located.find((x) => x.note === hover);
-		if (hovered && hovered.note !== editing?.note) {
-			const width = Math.min(BOX_MAX, rect.width - 4);
-			const lines = this.box(theme, hovered.note, width);
+		if (hovered && hovered.note !== editing?.note && rect.width >= 10 && rect.height > 0) {
+			const above = hovered.spans[0]!.row - top, below = top + rect.height - hovered.spans.at(-1)!.row - 1;
+			const room = Math.min(rect.height, Math.max(0, above, below) || rect.height);
+			const lines = this.box(theme, hovered.note, Math.min(BOX_MAX, rect.width - 4), room);
+			const width = visibleWidth(lines[0]!);
 			const { row, indent } = near(hovered.spans, lines.length);
 			composite(row, rect.x + Math.min(indent, rect.width - width - 1), width, lines);
 		}
@@ -251,17 +264,18 @@ export class Notes {
 		return out;
 	}
 
-	private box(theme: Theme, note: Note, width: number): string[] {
+	private box(theme: Theme, note: Note, maxWidth: number, maxRows: number): string[] {
 		const number = note.sent ? "" : `${note.n}`;
-		const inner = Math.max(4, width - number.length - 4);
+		const inner = Math.max(1, maxWidth - 3 - (number ? number.length + 1 : 0));
 		const text = note.sent ? theme.fg("muted", note.text) : note.text;
 		const wrapped = wrapTextWithAnsi(text, inner);
-		return wrapped.map((line, i) => {
-			const lead = !number ? "" : i === 0 ? `${theme.bold(theme.fg(colorOf(note), number))} ` : `${" ".repeat(number.length)} `;
-			const body = `${theme.fg(colorOf(note), "▌")} ${lead}${line}`;
-			const pad = Math.max(0, width - visibleWidth(body));
-			return theme.bg("selectedBg", `${body}${" ".repeat(pad)}`);
+		const rows = wrapped.slice(0, maxRows).map((line, i) => {
+			const lead = !number ? "" : i === 0 ? `${theme.bold(noteInk(theme, note.n, number))} ` : `${" ".repeat(number.length)} `;
+			if (i === maxRows - 1 && wrapped.length > maxRows) line = truncateToWidth(line, inner - 1, "") + "…";
+			return `${noteInk(theme, note.n, "▌")} ${lead}${line}`;
 		});
+		const width = Math.min(maxWidth, 1 + Math.max(...rows.map(visibleWidth)));
+		return rows.map(row => theme.bg("selectedBg", truncateToWidth(row, width, "", true)));
 	}
 
 	chipLine(theme: Theme, width: number): string {
@@ -285,17 +299,4 @@ export function parseSent(text: string): { notes: SentNote[]; rest: string } | u
 		notes.push({ n: Number(found[1]), quote: found[2]!, text: found[3]! });
 	}
 	return notes.length ? { notes, rest: blocks.slice(notes.length).join("\n\n") } : undefined;
-}
-
-export function sentLines(theme: Theme, notes: SentNote[], width: number, bar: string): string[] {
-	const lines: string[] = [];
-	notes.forEach((note, i) => {
-		const label = chip(theme, { n: note.n, sent: false });
-		const indent = " ".repeat(visibleWidth(label) + 1);
-		const room = Math.max(8, width - visibleWidth(bar) - indent.length);
-		if (i > 0) lines.push(bar.trimEnd());
-		lines.push(`${bar}${label} ${theme.fg("dim", `\x1b[3m${truncateToWidth(`“${note.quote}”`, room, "…")}\x1b[23m`)}`);
-		for (const line of wrapTextWithAnsi(note.text, room)) lines.push(`${bar}${indent}\x1b[1m${line}\x1b[22m`);
-	});
-	return lines;
 }

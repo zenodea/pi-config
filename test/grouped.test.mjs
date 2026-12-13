@@ -40,14 +40,17 @@ test("grouped: neighbouring runs merge, edits stay apart, a failure is counted",
 			"└ Exited 1 zig fmt, zig build test",
 		].join("\n"),
 	);
-	assert.equal(text([edit("src/session_report.zig", 1, 0)]), "● Edited src/session_report.zig +1");
+	assert.equal(text([edit("src/session_report.zig", 1, 0)]), "● 1 tool call\n└ Edited src/session_report.zig +1");
 });
 
 test("grouped: a running call spins, says how long, and has no success mark", () => {
 	const running = { ...call("bash", { command: "npm test" }, { done: false }), elapsedMs: 65_000 };
-	assert.equal(text([running]), "● ⠋ Running npm test (1m5s)");
+	assert.deepEqual(draw(plain, [running], 75, "⠋"), [
+		{ text: "● 1 tool call", ids: [] },
+		{ text: "└ ⠋ Running npm test (1m5s)", ids: [running.id] },
+	]);
 	assert.equal(text([call("read", { path: "a.ts" }), running]), "● 2 tool calls\n├ Read a.ts\n└ ⠋ Running npm test (1m5s)");
-	assert.equal(text([running], 75, marked), "<accent>● </><accent>⠋</> <text>Running </><text>*npm*</><dim> test</><dim> (1m5s)</>");
+	assert.equal(text([running], 75, marked), "<accent>● </><text></><text>1 tool call</>\n<accent>└ </><accent>⠋</> <dim>Running </><text>*npm*</><dim> test</><dim> (1m5s)</>");
 });
 
 test("grouped: an open entry shows its body, stops merging, and its rows name what a click toggles", () => {
@@ -61,24 +64,27 @@ test("grouped: an open entry shows its body, stops merging, and its rows name wh
 	);
 	assert.deepEqual(rows.map((row) => row.ids), [[], [first.id], [second.id], [second.id], [second.id], [third.id]]);
 	// Closed, the three share a line, and a click on it opens all three.
-	assert.deepEqual(draw(plain, [first, { ...second, open: false }, third], 60, "⠋")[0], { text: "● Read a.ts, b.ts, c.ts", ids: [first.id, second.id, third.id] });
+	assert.deepEqual(draw(plain, [first, { ...second, open: false }, third], 60, "⠋"), [
+		{ text: "● 3 tool calls", ids: [] },
+		{ text: "└ Read a.ts, b.ts, c.ts", ids: [first.id, second.id, third.id] },
+	]);
 });
 
 test("grouped: what each kind of call is called", () => {
-	assert.equal(text([call("read", { path: "/x/skills/rex/SKILL.md" })]), "● Read skill rex");
-	assert.equal(text([call("read", { path: "a.ts", offset: 10, limit: 5 })]), "● Read a.ts L10-14");
-	assert.equal(text([call("write", { path: "a.ts", content: "one\ntwo\n" })]), "● Wrote a.ts +2");
-	assert.equal(text([call("write", { path: "a.ts", content: "x" }, { isError: true })]), "● Failed a.ts · 1 failed");
-	assert.equal(text([call("web_fetch", { url: "https://pi.dev/docs/x" })]), "● Fetched pi.dev");
-	assert.equal(text([call("mcp__linear__list_issues", {})]), "● Called linear/list_issues");
-	assert.equal(text([call("chat", { action: "claim" }, { fallback: "Claimed the next task" })]), "● Claimed the next task");
+	assert.equal(text([call("read", { path: "/x/skills/rex/SKILL.md" })]), "● 1 tool call\n└ Read skill rex");
+	assert.equal(text([call("read", { path: "a.ts", offset: 10, limit: 5 })]), "● 1 tool call\n└ Read a.ts L10-14");
+	assert.equal(text([call("write", { path: "a.ts", content: "one\ntwo\n" })]), "● 1 tool call\n└ Wrote a.ts +2");
+	assert.equal(text([call("write", { path: "a.ts", content: "x" }, { isError: true })]), "● 1 tool call · 1 failed\n└ Failed a.ts");
+	assert.equal(text([call("web_fetch", { url: "https://pi.dev/docs/x" })]), "● 1 tool call\n└ Fetched pi.dev");
+	assert.equal(text([call("mcp__linear__list_issues", {})]), "● 1 tool call\n└ Called linear/list_issues");
+	assert.equal(text([call("chat", { action: "claim" }, { fallback: "Claimed the next task" })]), "● 1 tool call\n└ Claimed the next task");
 	assert.equal(text([{ ...call("read", {}), kind: "thinking", values: [], elapsedMs: -1 }, { ...call("read", {}), kind: "thinking", values: [], elapsedMs: 65_000 }, call("ls", {})]), "● 1 tool call\n├ Thought\n├ Thought (1m05s)\n└ Listed .");
 	const published = { ...call("artifact", { action: "publish" }, { fallback: "Published Plan · v2" }), address: "http://127.0.0.1:4100/a/x" };
 	assert.equal(text([published]), "● Published Plan · v2 · \x1b]8;;http://127.0.0.1:4100/a/x\x1b\\http://127.0.0.1:4100/a/x\x1b]8;;\x1b\\");
 	assert.equal(text([published], 40), "● Published Plan · v2");
 	assert.equal(text([call("artifact", { action: "list" }, { fallback: "Listed artifacts" }), call("subagent", {}, { fallback: "Messaged parser  fix it" })]), "● 2 tool calls\n├ Listed artifacts\n└ Messaged parser  fix it");
 	// Control sequences in an argument never reach the terminal.
-	assert.equal(text([call("grep", { pattern: "a\x1b[31mb\nc" })]), "● Searched ab c");
+	assert.equal(text([call("grep", { pattern: "a\x1b[31mb\nc" })]), "● 1 tool call\n└ Searched ab c");
 });
 
 test("grouped: commands names the programs, not their arguments or quoted separators", () => {
@@ -112,10 +118,23 @@ test("grouped: a turn is one group with its thoughts, and what is said splits it
 	assert.deepEqual(thoughtRows(turn[2]).map((ids) => ids.every((id) => groups.inTree.has(id))), [true]);
 });
 
+test("grouped: the first thought owns the tree until a tool arrives, but not across prose", () => {
+	const items = itemsOf("me", reply(1, think("one")), reply(2, think("two")));
+	const early = groupItems(items, true);
+	assert.deepEqual(kinds(early.thoughtHeads.get("thought:1:0")), ["thought one", "thought two"]);
+	assert.equal(early.byTool.size, 0);
+	assert.equal(groupItems(items, false).thoughtHeads.size, 0);
+	const toolRow = scan(reply(3, tool("a")));
+	const joined = groupItems([...items, ...toolRow], true);
+	assert.equal(joined.thoughtHeads.size, 0);
+	assert.deepEqual(kinds(joined.byTool.get("a")), ["thought one", "thought two", "tool a"]);
+	assert.deepEqual(kinds(groupItems([...items, "break", ...toolRow], true).byTool.get("a")), ["tool a"]);
+});
+
 test("grouped: what stays out of the tree", () => {
-	// A thought with no tool call around it has no tree to join: pi draws it.
+	// A thought with no tool call owns a tree, but the following prose is outside it.
 	const alone = reply(1, think("easy"), say("Four."));
-	assert.equal(groupItems(itemsOf("me", alone), true).inTree.size, 0);
+	assert.deepEqual(kinds(groupItems(itemsOf("me", alone), true).thoughtHeads.get("thought:1:0")), ["thought easy"]);
 	// Words before a figure are part of the answer; the thought before them joins the tree above.
 	const shown = reply(2, think("a picture helps"), say("Here is the idea."), tool("f", "figure"));
 	const withFigure = groupItems(itemsOf("me", reply(1, tool("a")), shown), true);

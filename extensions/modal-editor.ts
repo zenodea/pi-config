@@ -23,11 +23,13 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteProvider, getKeybindings, type KeyId, matchesKey, type OverlayHandle, type OverlayOptions, type SelectList, truncateToWidth, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { draftPaste, DraftViewport, draftWidth } from "./lib/draft-box.ts";
-import { liveTheme, transcript } from "./lib/live.ts";
+import { COPIED_LABEL, COPY_TRANSCRIPT, liveTheme, transcript } from "./lib/live.ts";
 import type { TypingBox } from "./lib/chat-screen.ts";
-import { chip, colorOf, type Editing, NOTE_BOX, type Note, Notes, type ReadTarget } from "./lib/notes.ts";
-import { paintColumns, Reader, SKIP_MARK } from "./lib/reader.ts";
+import { chip, noteInk, type Editing, NOTE_BOX, type Note, Notes, type ReadTarget } from "./lib/notes.ts";
+import { BODY_MARK, paintColumns, Reader, SKIP_MARK } from "./lib/reader.ts";
+import { STATUS_LINE, type StatusHit } from "./lib/status-line.ts";
 import { takeBackOnEscape } from "./lib/take-back.ts";
+import { dismissTranscriptSelectionOnAction } from "./lib/transient-selection.ts";
 import { highlightSlashRow, slashAtCursor, slashCompletion } from "./lib/slash-completion.ts";
 import { type Find, firstNonBlank, lastChar, lineEnd, lineStart, motion, type Range, type Target, textObject, toLineCol, toOffset } from "./lib/vim.ts";
 
@@ -36,7 +38,6 @@ const notes = new Notes(reader);
 const READER_KEYS = new Set(["h", "j", "k", "l", "[", "]", "{", "}", "(", ")", "gg", "G", "0", "$"]);
 const READER_MARGIN = 2;
 
-const STATUS_LINE = Symbol.for("dotfiles.pi.status-line");
 // voice/ finds the editor's hear() here.
 const HEAR = Symbol.for("dotfiles.pi.hear");
 const VOICE = Symbol.for("dotfiles.pi.voice");
@@ -83,6 +84,13 @@ type Change = { keys: string; typed: string[] };
 
 class ModalEditor extends CustomEditor {
 	takeBack?: () => boolean;
+	private submitted?: { prompt: string; restore: () => string };
+	captureDraft(prompt: string): (() => string) | undefined {
+		const sent = this.submitted;
+		this.submitted = undefined;
+		return sent?.prompt === prompt ? sent.restore : undefined;
+	}
+
 	protected reads = true;
 	reading: ReadTarget | undefined = {
 		get active() {
@@ -611,13 +619,20 @@ class ModalEditor extends CustomEditor {
 	}
 
 	handleInput(data: string): void {
-		const typed = this.reads && notes.ready.length && !this.keys && matchesKey(data, "enter") && !this.parentList && !this.isShowingAutocomplete() ? this.getText() : undefined;
-		const attach = typed !== undefined && !/^\s*[/!]/.test(typed);
-		if (attach) this.write(notes.compose(typed.trim()));
+		const submitting = this.reads && !this.keys && matchesKey(data, "enter") && !this.parentList && !this.isShowingAutocomplete();
+		if (submitting) this.submitted = undefined;
+		const batch = submitting ? notes.ready : [];
+		const typed = batch.length && !/^\s*[/!]/.test(this.getText()) ? this.getText() : undefined;
+		if (typed !== undefined) {
+			const draft = this.getExpandedText();
+			this.write(notes.compose(typed.trim(), batch));
+			// Keep the actual notes: the text sent to Pi shortens quotes and flattens comment paragraphs.
+			this.submitted = { prompt: this.getExpandedText().trim(), restore: () => { notes.reopen(batch); return draft; } };
+		}
 		this.handleKey(data);
-		if (attach) {
-			if (this.getText() === "") notes.markSent();
-			else this.write(typed);
+		if (typed !== undefined) {
+			if (this.getText() === "") notes.markSent(batch);
+			else { this.submitted = undefined; this.write(typed); }
 		}
 		if (this.reading?.active && this.mode !== "normal") {
 			this.reading.stop();
@@ -694,6 +709,9 @@ class ModalEditor extends CustomEditor {
 		return ((this as any).autocompleteMaxVisible ?? 5) + 1;
 	}
 
+	private statusHits: StatusHit[] = [];
+	private statusRow = -1;
+
 	private chipRows(): number {
 		return this.reads && notes.pending.length && liveTheme() ? 1 : 0;
 	}
@@ -701,7 +719,9 @@ class ModalEditor extends CustomEditor {
 	render(width: number): string[] {
 		const lines = this.frame(width);
 		const theme = liveTheme();
-		return this.chipRows() && theme ? [notes.chipLine(theme, width), ...lines] : lines;
+		const rows = this.chipRows() && theme ? [notes.chipLine(theme, width), ...lines] : lines;
+		this.statusRow = rows.length - 1;
+		return rows;
 	}
 
 	private frame(width: number): string[] {
@@ -725,6 +745,11 @@ class ModalEditor extends CustomEditor {
 	}
 
 	handleMouse(event: TuiMouseEvent): ReturnType<CustomEditor["handleMouse"]> {
+		if (event.type === "click" && event.button === "left" && event.y === this.statusRow) {
+			const col = event.x - 2; // The status starts after “─ ”.
+			const hit = this.statusHits.find(({ start, end }) => col >= start && col < end);
+			if (hit) { hit.open(); return { handled: true }; }
+		}
 		const chips = this.chipRows();
 		if (event.y < chips) return undefined;
 		event = { ...event, y: event.y - chips };
@@ -737,20 +762,27 @@ class ModalEditor extends CustomEditor {
 		return undefined;
 	}
 
-	protected statusLine(): string | undefined {
-		return (globalThis as any)[STATUS_LINE]?.();
+	copied = false;
+	protected override renderTopBorder(width: number, hiddenLineCount: number): string {
+		if (!this.copied || width <= COPIED_LABEL.length) return super.renderTopBorder(width, hiddenLineCount);
+		return super.renderTopBorder(width - COPIED_LABEL.length, hiddenLineCount) + (liveTheme()?.fg("success", COPIED_LABEL) ?? COPIED_LABEL);
 	}
 
 	protected override renderBottomBorder(width: number, hiddenLineCount: number): string {
+		this.statusHits = [];
 		const label = MODE_LABEL[this.shownMode()];
 		const space = width - label.length;
 		if (space < 0) return super.renderBottomBorder(width, hiddenLineCount);
 		const mode = this.paintLabel(label);
 		// A scroll hint takes precedence; let pi fit it to the space beside the label.
-		const status = !hiddenLineCount && space > 4 ? this.statusLine() : undefined;
+		const status: string | undefined = !hiddenLineCount && space > 4 ? (globalThis as any)[STATUS_LINE]?.(this.statusHits, this.borderColor) : undefined;
 		if (!status) return super.renderBottomBorder(space, hiddenLineCount) + mode;
 		const left = truncateToWidth(status, space - 4, "…");
-		return `${this.borderColor("─")} ${left} ${this.borderColor("─".repeat(space - 3 - visibleWidth(left)))}${mode}`;
+		const shown = visibleWidth(left);
+		if (visibleWidth(status) > space - 4) {
+			for (const hit of this.statusHits) hit.end = Math.min(hit.end, shown - 1); // Exclude the ellipsis.
+		}
+		return `${this.borderColor("─")} ${left} ${this.borderColor("─".repeat(space - 3 - shown))}${mode}`;
 	}
 }
 
@@ -792,7 +824,7 @@ class NoteEditor extends ModalEditor {
 		const theme = liveTheme();
 		const body = this.viewport.body(super.render(draftWidth(width)));
 		if (!theme) return body;
-		const edge = (text: string) => theme.fg(colorOf(this.note), text);
+		const edge = (text: string) => noteInk(theme, this.note.n, text);
 		const label = chip(theme, this.note);
 		const mode = this.shownMode();
 		const word = theme.fg(this.modeColor(theme) as any, theme.bold(mode === "vline" ? "v-line" : mode));
@@ -863,7 +895,7 @@ const READER_PAINT = Symbol.for("dotfiles.pi.reader-paint");
 const READER_HOOK = Symbol.for("dotfiles.pi.reader-hook");
 function paintReaderOn(host: any): void {
 	host[READER_PAINT] = (screen: string[], layout: any) => {
-		const painted = screen.map((line) => (line.includes(SKIP_MARK) ? line.replaceAll(SKIP_MARK, "") : line));
+		const painted = screen.map(line => line.replaceAll(BODY_MARK, "").replaceAll(SKIP_MARK, ""));
 		const theme = liveTheme();
 		if ((!reader.active && !notes.list.length) || !theme) return painted;
 		const found = transcript(host, layout);
@@ -881,6 +913,17 @@ function paintReaderOn(host: any): void {
 	host[READER_HOOK] = true;
 }
 
+// Reading and search can pause auto-scroll even at the bottom. An empty label also clears Pi's click target.
+const END_LABEL = Symbol.for("dotfiles.pi.end-label");
+function hideJumpAtBottom(host: any): void {
+	if (typeof host.scrollToEndIndicator !== "function") return;
+	const label = host[END_LABEL] ??= host.scrollToEndIndicator.bind(host);
+	host.scrollToEndIndicator = () => {
+		const view = host.getPrimaryScrollView?.();
+		return view && view.scrollTop + view.viewportHeight >= view.contentHeight ? "" : label();
+	};
+}
+
 // pi titles the terminal "π - <session name> - <folder>" (Rex shows it as the
 // window name); every title it writes loses the "π - ".
 const TITLE_PATCHED = Symbol.for("dotfiles.pi.title-prefix");
@@ -891,16 +934,44 @@ function dropTitlePrefix(terminal: any): void {
 	terminal[TITLE_PATCHED] = true;
 }
 
+// Pi normally flashes copy success in the screen corner. Leave errors and other dialogs there.
+function dockCopyFeedback(host: any, editor: ModalEditor): (() => void) | undefined {
+	if (typeof host.flash !== "function") return;
+	const original = host.flash;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const flash = (message: string, duration?: number) => {
+		if (message !== "Copied!" || !editor.focused) return original.call(host, message, duration);
+		clearTimeout(timer);
+		editor.copied = true;
+		host.requestRender();
+		timer = setTimeout(() => { editor.copied = false; host.requestRender(); }, duration ?? 1000);
+		timer.unref();
+	};
+	host.flash = flash;
+	const copy = host.copyTextToClipboard?.bind(host);
+	if (copy) (globalThis as any)[COPY_TRANSCRIPT] = copy;
+	return () => {
+		clearTimeout(timer);
+		editor.copied = false;
+		if (host.flash === flash) host.flash = original;
+		if ((globalThis as any)[COPY_TRANSCRIPT] === copy) delete (globalThis as any)[COPY_TRANSCRIPT];
+	};
+}
+
 export default function (pi: ExtensionAPI) {
-	const takeBack = takeBackOnEscape(pi);
+	let mainEditor: ModalEditor | undefined;
+	const takeBack = takeBackOnEscape(pi, text => mainEditor?.captureDraft(text));
 	(globalThis as any)[VIM_BOX] = chatBox;
 	(globalThis as any)[NOTE_BOX] = { open: (owner: Notes, note: Note) => openNote(note, owner), editing: editingFor };
 	let restore: (() => void) | undefined;
+	let undock: (() => void) | undefined;
+	let restoreSelection: (() => void) | undefined;
 
 	pi.on("session_start", (_event, ctx) => {
 		closeNote();
 		notes.clear();
 		ctx.ui.setEditorComponent((tui, theme, kb) => {
+			restoreSelection ??= dismissTranscriptSelectionOnAction();
 			kit = { tui: tui as TUI, theme, kb };
 			const host = tui as any;
 			if (typeof host.setShowHardwareCursor === "function" && typeof host.terminal?.write === "function") {
@@ -909,9 +980,12 @@ export default function (pi: ExtensionAPI) {
 				restore = () => host.terminal.write(CURSOR_SHAPE_RESET);
 			}
 			paintReaderOn(host);
+			hideJumpAtBottom(host);
 			dropTitlePrefix(host.terminal);
 			// Draw pi's working indicator on the top border instead of on a row of its own.
-			const editor = new ModalEditor(tui, theme, kb, { embedWorkingStatus: true });
+			const editor = mainEditor = new ModalEditor(tui, theme, kb, { embedWorkingStatus: true });
+			undock?.();
+			undock = dockCopyFeedback(host, editor);
 			editor.takeBack = () => takeBack(ctx);
 			(globalThis as any)[HEAR] = editor.hear;
 			return editor;
@@ -919,6 +993,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", (event) => {
+		restoreSelection?.();
+		restoreSelection = undefined;
+		undock?.();
+		undock = undefined;
 		reader.stop();
 		closeNote();
 		notes.clear();

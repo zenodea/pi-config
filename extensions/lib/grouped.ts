@@ -53,6 +53,8 @@ export interface Call {
 	/** Open: `body` is drawn under its line. */
 	open: boolean;
 	body: readonly string[];
+	/** A publish notification is a standalone line, not a tool tree. */
+	standalone?: boolean;
 	/** A link shown after the line when it fits whole: a published artifact's address. */
 	address?: string;
 }
@@ -133,7 +135,7 @@ export interface Tool {
 }
 
 /** What a tool call's line says. `fallback` labels the tools this file has no words for. */
-export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values" | "failed" | "exitCode"> {
+export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values" | "failed" | "exitCode" | "standalone"> {
 	const kind = kindOf(tool.name);
 	const args = tool.args ?? {};
 	const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
@@ -188,6 +190,7 @@ export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values
 	}
 	return {
 		kind,
+		standalone: publishes(tool.name, args),
 		values: kind === "bash" ? commands(text("command")) : [oneLine(value) || "…"],
 		failed,
 		exitCode: failed && kind === "bash" ? exitCode(tool.details, tool.output) : undefined,
@@ -275,10 +278,11 @@ export interface Row {
 }
 
 /**
- * A group: one summary line, then a line per entry when there are several.
+ * A tree starts with a summary and its first entry, even when no other event follows.
  * Each entry opens on its own; the group as a whole does not.
  */
 export function draw(paint: Paint, calls: Call[], width: number, spinner: string): Row[] {
+	if (!calls.length) return [];
 	let toolCount = 0;
 	const runs: Run[] = [];
 	let pending = false;
@@ -299,16 +303,16 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 	const status = failed ? ` · ${failed} failed` : "";
 	const bullet = paint.fg(pending ? "accent" : failed ? "error" : "success", "● ");
 	const rows: Row[] = [];
-	if (runs.length === 1) {
-		// With one entry the summary line is that entry.
+	const branched = !(calls.length === 1 && calls[0]!.standalone);
+	if (!branched) {
 		rows.push({ text: bullet + runLine(paint, runs[0]!, width - 2, spinner, status, true), ids: runs[0]!.ids });
 	} else {
-		const title = `${toolCount} tool call${toolCount === 1 ? "" : "s"}`;
+		const title = toolCount ? `${toolCount} tool call${toolCount === 1 ? "" : "s"}` : runs.length === 1 ? "Thought" : `${runs.length} thoughts`;
 		rows.push({ text: bullet + fitted({ paint, color: pending ? "text" : "dim" }, "", [title], status, width - 2), ids: [] });
 	}
 	for (const [i, run] of runs.entries()) {
 		const last = i + 1 === runs.length;
-		if (runs.length > 1) rows.push({ text: paint.fg("accent", last ? "└ " : "├ ") + runLine(paint, run, width - 2, spinner, "", false), ids: run.ids });
+		if (branched) rows.push({ text: paint.fg("accent", last ? "└ " : "├ ") + runLine(paint, run, width - 2, spinner, "", false), ids: run.ids });
 		const pad = last ? "  " : paint.fg("accent", "│ ");
 		// A click in an open entry's output closes it.
 		if (run.first.open) for (const line of run.first.body) rows.push({ text: pad + line, ids: run.ids, body: true });
@@ -368,7 +372,10 @@ export function scan(reply: Reply, streaming = false): Item[] {
 		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
 		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
 		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
-		else if (part.type === "thinking" && !failed && part.thinking?.trim()) items.push({ id: `thought:${reply.timestamp}:${index}`, thought: part.thinking.trim(), at: reply.timestamp, index, live: streaming && index === parts.length - 1 });
+		else if (part.type === "thinking" && !failed) {
+			const live = streaming && index === parts.length - 1, thought = part.thinking?.trim() ?? "";
+			if (thought || live) items.push({ id: `thought:${reply.timestamp}:${index}`, thought, at: reply.timestamp, index, live });
+		}
 	}
 	return items;
 }
@@ -376,6 +383,8 @@ export function scan(reply: Reply, streaming = false): Item[] {
 export interface Groups {
 	/** id of every grouped tool call -> its group. */
 	byTool: Map<string, GroupItem[]>;
+	/** Until there is a tool row, a run of thoughts is drawn at its first thought. */
+	thoughtHeads: Map<string, GroupItem[]>;
 	/** The thoughts that are lines of some tree, so nothing else draws them. */
 	inTree: Set<string>;
 	/** The first tool call of the group whose last thought is still being written. */
@@ -384,15 +393,17 @@ export interface Groups {
 
 /** Cuts the items into groups. What the agent says ends a group, so its words sit between two trees. */
 export function groupItems(items: readonly Item[], thoughtsInTree: boolean): Groups {
-	const groups: Groups = { byTool: new Map(), inTree: new Set() };
+	const groups: Groups = { byTool: new Map(), thoughtHeads: new Map(), inTree: new Set() };
 	let current: GroupItem[] = [];
 	const close = () => {
-		const head = current.find((item) => item.tool);
+		const tool = current.find((item) => item.tool);
+		const head = tool ?? (thoughtsInTree ? current[0] : undefined);
 		if (head) {
+			if (!tool) groups.thoughtHeads.set(head.id, current);
 			for (const item of current) {
 				if (item.tool) groups.byTool.set(item.id, current);
 				else if (thoughtsInTree) groups.inTree.add(item.id);
-				if (item.live && thoughtsInTree) groups.liveHead = head.id;
+				if (item.live && thoughtsInTree && tool) groups.liveHead = tool.id;
 			}
 		}
 		current = [];

@@ -6,20 +6,22 @@ function hasOutput(message: AssistantMessage): boolean {
 	return message.content.some(part => part.type === "text" ? !!part.text : part.type === "thinking" ? !!(part.thinking || part.redacted) : true);
 }
 
-export function takeBackOnEscape(pi: ExtensionAPI) {
-	let input: string | undefined;
-	let turn: { text: string; previous: string | null; taking: boolean } | undefined;
+type Submitted = { text: string; restore?: () => string };
+
+export function takeBackOnEscape(pi: ExtensionAPI, captureDraft?: (prompt: string) => Submitted["restore"]) {
+	let input: Submitted | undefined;
+	let turn: (Submitted & { previous: string | null; taking: boolean }) | undefined;
 	const clear = () => { input = undefined; turn = undefined; };
 	pi.on("session_start", clear);
 	pi.on("session_shutdown", clear);
 	pi.on("session_tree", clear);
 	pi.on("input", (event, ctx) => {
 		clear();
-		if (ctx.mode === "tui" && event.source === "interactive" && !event.streamingBehavior && !event.images?.length) input = event.text;
+		if (ctx.mode === "tui" && event.source === "interactive" && !event.streamingBehavior && !event.images?.length) input = { text: event.text, restore: captureDraft?.(event.text) };
 	});
 	pi.on("before_agent_start", (event, ctx) => {
-		turn = event.messageType === "user" && input === event.prompt && !event.images?.length
-			? { text: event.prompt, previous: ctx.sessionManager.getLeafId(), taking: false } : undefined;
+		turn = event.messageType === "user" && input && input.text === event.prompt && !event.images?.length
+			? { ...input, previous: ctx.sessionManager.getLeafId(), taking: false } : undefined;
 		input = undefined;
 	});
 	pi.on("message_update", ({ message }) => { if (turn && message.role === "assistant" && hasOutput(message)) clear(); });
@@ -49,7 +51,8 @@ export function takeBackOnEscape(pi: ExtensionAPI) {
 				if (m.role === "assistant" && m.stopReason === "aborted" && !hasOutput(m)) continue;
 				if (m.role === "user" && (typeof m.content === "string" ? m.content === sent.text : m.content.length === 1 && m.content[0]?.type === "text" && m.content[0].text === sent.text)) {
 					// Pi moves to the parent, redraws the thread and fills the editor with this user's text.
-					await ctx.navigateTree(entry.id, { summarize: false });
+					const { cancelled } = await ctx.navigateTree(entry.id, { summarize: false });
+					if (!cancelled && sent.restore && ctx.ui.getEditorText() === sent.text) ctx.ui.setEditorText(sent.restore());
 				}
 				return;
 			}

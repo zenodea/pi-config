@@ -1,4 +1,12 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import { copyToClipboard, type Theme } from "@earendil-works/pi-coding-agent";
+
+export const COPIED_LABEL = " Copied ";
+export const COPY_TRANSCRIPT = Symbol.for("dotfiles.pi.copy-transcript");
+/** Code clicks use the same clipboard and success/failure feedback as a transcript selection. */
+export function copyTranscriptText(text: string): void {
+	const copy = (globalThis as any)[COPY_TRANSCRIPT] ?? copyToClipboard;
+	void Promise.resolve(copy(text)).catch(() => {});
+}
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
@@ -21,12 +29,5 @@ export function transcript(tui: any, layout = tui?.currentLayout): Transcript | 
 	return rows ? { view, box, rows } : undefined;
 }
 
-/** The accent bar user-message.ts draws before every row of what I sent. */
-export function userBar(theme: Theme): string {
-	return `${theme.fg("accent", "│")} `;
-}
-
-/** Whether a transcript row is the first row of a message of mine. */
-export function startsUserMessage(row: string | undefined, bar: string): boolean {
-	return !!row && /^\x1b\]133;A/.test(row) && row.includes(bar);
-}
+/** Identifies a prompt to the pinned preview without depending on its colors or visible text. */
+export const USER_HEAD = "\x1b_pi:user\x07";

@@ -16,7 +16,7 @@ const history = [
 ];
 
 // Opening another screen replays the project's log, including messages received with /chat closed.
-function open(events) {
+function open(events, dmId) {
 	const chat = new Chat();
 	for (const event of events) chat.apply(event);
 	function append(event) { events.push(event); chat.apply(event); }
@@ -26,7 +26,7 @@ function open(events) {
 		{ matches: (key, action) => key === action }, {
 			read: () => chat, marks: () => undefined, mark() {},
 			seen: seqs => seqs.forEach(seq => append({ type: "got", by: "you", seq })),
-		}, "Project", () => {}, {});
+		}, "Project", () => {}, {}, undefined, undefined, undefined, dmId);
 	const sidebar = (width = 120) => screen.render(width).map(line => stripTerminalSequences(line).split(" │ ")[0].trimEnd());
 	return { chat, screen, sidebar, append };
 }
@@ -44,6 +44,12 @@ test("unopened DMs show per-conversation and total counts, even in a narrow side
 	screen.handleInput("tui.select.confirm"); // actively reading #main, not the DM
 	screen.refresh();
 	assert.deepEqual(unseen(chat, "you"), [2, 3, 5]);
+});
+
+test("entering via a DM badge reads that conversation and leaves the next one waiting", () => {
+	const log = [...history];
+	assert.deepEqual(unseen(open(log, 1).chat, "you"), [5]);
+	assert.deepEqual(unseen(open(log, 2).chat, "you"), []);
 });
 
 test("only opening a DM reads it; a preview, refresh and outgoing replies do not", () => {

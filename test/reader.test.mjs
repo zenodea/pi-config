@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences as plain } from "@earendil-works/pi-tui";
-import { paintColumns, Reader } from "../extensions/lib/reader.ts";
+import { BODY_MARK, paintColumns, Reader } from "../extensions/lib/reader.ts";
 
+const body = text => BODY_MARK + text;
 const mark = "\x1b]133;A\x07", fence = "\x1b[34m```\x1b[39m";
 
 test("vertical steps count readable lines; page motions and jumps never land on separators", () => {
-	const rows = ["", "   Alpha.", "\x1b[31m  \x1b[39m", "  ", "Beta.", mark, fence, "", "x", "", fence, "", mark];
+	const rows = ["", body("   Alpha."), "\x1b[31m  \x1b[39m", "  ", body("Beta."), mark, body(fence), "", body("x"), "", body(fence), "", mark];
 	const r = new Reader();
 	r.start(rows, 0, 1);
 	r.move(rows, "gg");
@@ -34,7 +35,7 @@ test("vertical steps count readable lines; page motions and jumps never land on 
 
 test("a transcript with nothing to read has no reading cursor", () => {
 	const r = new Reader();
-	for (const rows of [[], [mark, "   ", "│", "└────┘"]]) {
+	for (const rows of [[], [mark, "● Thought (5s)", "Ran export", "◉ chat · reply from export-queue", body("   "), body("│"), body("└────┘")]]) {
 		r.start(rows, 0, 20);
 		assert.equal(r.active, false);
 		for (const key of ["j", "gg", "G"]) r.move(rows, key);
@@ -52,11 +53,11 @@ function highlighted(line) {
 		else if (part === "\x1b[49m" || part === "\x1b[0m") lit = false;
 		else if (!part.startsWith("\x1b[") && lit) text += part;
 	}
-	return text;
+	return plain(text);
 }
 
 test("braces highlight the entire destination paragraph without gaps; brackets return to sentences", () => {
-	const rows = ["Intro. Still intro.", "", "  First sentence.   \x1b[31mNext\x1b[0m one", "  wraps here. Last one.   ", "", "After."];
+	const rows = ["Intro. Still intro.", "", "  First sentence.   \x1b[31mNext\x1b[0m one", "  wraps here. Last one.   ", "", "After."].map(body);
 	const r = new Reader();
 	const painted = () => {
 		const out = r.paint(rows, rows, { rect: { x: 0, y: 0, height: rows.length } }, 0, theme);
@@ -91,11 +92,11 @@ test("ending a highlight after orange inline code restores the background, not y
 });
 
 test("wide glyphs survive the cursor and don't shift the next sentence's highlight", () => {
-	const rows = ["🙂 Ready. Next sentence."];
+	const rows = [body("🙂 Ready. Next sentence.")];
 	const r = new Reader();
 	r.start(rows, 0, 1);
 	r.move(rows, "l"); // second column of the emoji
-	assert.equal(plain(r.paint(rows, rows, { rect: { x: 0, y: 0, height: 1 } }, 0, theme)[0]), rows[0]);
+	assert.equal(plain(r.paint(rows, rows, { rect: { x: 0, y: 0, height: 1 } }, 0, theme)[0]), plain(rows[0]));
 	r.move(rows, "]");
 	assert.equal(r.text(rows), "Next sentence.");
 	r.page([""], 3); // the transcript changed while reading
@@ -103,7 +104,7 @@ test("wide glyphs survive the cursor and don't shift the next sentence's highlig
 });
 
 test("table separators are skipped and neighboring cells are not tinted", () => {
-	const rows = ["┌───┬───┐", "│ A │ B │", "│   │   │", "│ C │   │", "└───┴───┘"];
+	const rows = ["┌───┬───┐", "│ A │ B │", "│   │   │", "│ C │   │", "└───┴───┘"].map(body);
 	const r = new Reader();
 	r.start(rows, 0, 1);
 	r.move(rows, "gg");

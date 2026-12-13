@@ -1,7 +1,7 @@
 /**
  * Reader - a reading cursor in the transcript, with the sentence under it lit up.
  *
- * The transcript is read as its rendered rows. Each row is text, a table border,
+ * Only rows marked by a user/assistant message body are read. Each is text, a table border,
  * a table row, code, or blank, and is cut into units:
  *   text   sentences, inside paragraphs (blank rows, list items and messages split them)
  *   table  just the current cell; borders are skipped
@@ -50,7 +50,10 @@ interface Model {
 }
 
 const MESSAGE_MARK = "\x1b]133;A";
+/** Zero-width provenance from the message renderer, never inferred from the visible text. */
+export const BODY_MARK = "\x1b_pi:body\x07";
 export const SKIP_MARK = "\x1b_pi:skip\x07";
+export const CODE_MARK = "\x1b_chat:code:";
 const FOCUSED_CURSOR = /\x1b_pi:c\x07(?:\x1b_pi:fc\x07(.*?)(?:\x1b_pi:\/fc\x07|$))?/gs;
 const BULLET = /^([-*•+]|\d+[.)])\s/;
 const ABBREVIATIONS = new Set(["e.g", "i.e", "vs", "etc", "mr", "mrs", "ms", "dr", "st", "no", "approx", "incl", "cf"]);
@@ -59,7 +62,6 @@ const SGR = /\x1b\[[0-9;:]*m/g;
 // Left bars pi and the visual extensions draw: your messages ▌, thinking ▏.
 const BARS = /^[▌▏▎▍]$/;
 const BARS_ALL = /[▌▏▎▍]/g;
-const LEADING_MARKS = /^(?:\x1b\]133;[A-Z][^\x07]*\x07)+/;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const before = (a: Pos, b: Pos) => a.row < b.row || (a.row === b.row && a.col < b.col);
@@ -106,15 +108,20 @@ export function sentenceBreaks(text: string): [number, number][] {
 }
 
 function build(rows: string[]): Model {
-	const plain = rows.map((r) => stripTerminalSequences(r));
+	const plain = rows.map(raw => {
+		if (!raw.includes(BODY_MARK) || raw.includes(SKIP_MARK)) return "";
+		const text = stripTerminalSequences(raw);
+		if (!raw.includes(CODE_MARK)) return text;
+		// Keep the columns of the code for selection, not the decorative sides or a surrounding list indent.
+		const cell = /^(.*?)┆ (.*) ┆\s*$/.exec(text);
+		return cell ? " ".repeat(visibleWidth(cell[1]!) + 2) + cell[2] : "";
+	});
 	const cells = plain.map(chars);
 	const kind = rows.map((raw, r) => {
 		const s = plain[r]!.replace(BARS_ALL, " ").trim();
-		if (raw.includes(SKIP_MARK)) return "skip";
+		if (!raw.includes(BODY_MARK) || raw.includes(SKIP_MARK)) return "skip";
+		if (raw.includes(CODE_MARK)) return "boxedCode";
 		if (!s) return "blank";
-		// Tool output and other boxed messages paint a background from the first column
-		// (your messages too, but those start with their ▌ bar): read them line by line.
-		if (raw.replace(LEADING_MARKS, "").startsWith("\x1b[48;") && !BARS.test(plain[r]!.trimStart()[0] ?? "")) return "box";
 		if (/^[┌├└]/.test(s) && /[─┬┼┴]/.test(s)) return "border";
 		if (s.startsWith("│") && s.endsWith("│")) return "cell";
 		// pi colours its own markdown fences; a ``` in plain text is just text.
@@ -126,22 +133,32 @@ function build(rows: string[]): Model {
 	const messages: Pos[] = [];
 	const isMessageStart = (r: number) => rows[r]!.startsWith(MESSAGE_MARK);
 
-	// Inside a markdown code block. A new message or a boxed row ends it, so one
+	// Inside a markdown code block. A new message or a non-body row ends it, so one
 	// unclosed fence can never swallow the rest of the transcript.
 	let inCode = false, newCode = false, newMessage = false;
 	for (let r = 0; r < rows.length; ) {
 		const firstUnit = units.length;
-		if (kind[r] === "box" || kind[r] === "skip") inCode = false;
+		if (kind[r] === "skip") inCode = false;
 		if (isMessageStart(r)) {
 			inCode = false;
 			newMessage = true;
 		}
 		const k = kind[r];
-		if (k === "fence") {
+		if (k === "boxedCode") {
+			do {
+				const range = extent(cells[r]!);
+				if (range) {
+					const start = { row: r, col: range[0] };
+					if (firstUnit === units.length) paragraphs.push(start);
+					units.push({ start, spans: [{ row: r, start: range[0], end: range[1] }], para: paragraphs.length - 1 });
+				}
+				r++;
+			} while (kind[r] === "boxedCode" && !isMessageStart(r) && !rows[r]!.includes("╭┄"));
+		} else if (k === "fence") {
 			inCode = !inCode;
 			newCode = inCode;
 			r++;
-		} else if (inCode || k === "blank" || k === "box" || k === "skip") {
+		} else if (inCode || k === "blank" || k === "skip") {
 			const span = k === "blank" || k === "skip" ? undefined : extent(cells[r]!);
 			if (span) {
 				const start = { row: r, col: span[0] };
@@ -260,12 +277,26 @@ function paragraphSpans(units: Unit[]): Span[] {
 	return out;
 }
 
+// Snap the cursor itself to text, not the nearest code border, table divider or gutter.
+function textColumn(model: Model, row: number, col: number, step = 0): number {
+	let left: number | undefined, right: number | undefined;
+	for (const unit of model.byRow.get(row) ?? []) for (const span of unit.spans) {
+		if (span.row !== row) continue;
+		if (col >= span.start && col < span.end) return col;
+		if (col < span.start) right = Math.min(right ?? Infinity, span.start);
+		else left = Math.max(left ?? 0, span.end - 1);
+	}
+	if (left === undefined) return right ?? col;
+	if (right === undefined) return left;
+	return step ? (step > 0 ? right : left) : col - left <= right - col ? left : right;
+}
+
 // Prefer the direction of travel; at an edge, stop on the last readable row.
 function land(model: Model, target: number, col: number, direction: number): Pos | undefined {
 	const at = Math.max(0, Math.min(target, model.length - 1));
 	for (const step of [direction, -direction]) {
 		for (let row = at; row >= 0 && row < model.length; row += step) {
-			if (model.byRow.has(row)) return { row, col: Math.min(col, Math.max(0, visibleWidth(model.plain[row]!) - 1)) };
+			if (model.byRow.has(row)) return { row, col: textColumn(model, row, col) };
 		}
 	}
 	return undefined;
@@ -338,7 +369,6 @@ export class Reader {
 	move(rows: string[], key: string, count = 1): boolean {
 		const model = this.load(rows);
 		const starts = model.units.map((u) => u.start);
-		const lastCol = (row: number) => Math.max(0, visibleWidth(model.plain[row] ?? "") - 1);
 		if (!starts.length) { this.stop(); return false; }
 		let pos = this.cursor ?? starts[0]!;
 		if (!model.byRow.has(pos.row)) pos = land(model, pos.row, this.goalCol, 1)!;
@@ -350,8 +380,8 @@ export class Reader {
 					? current
 					: ([...list].reverse().find((p) => before(p, pos)) ?? pos);
 		const motions: Record<string, () => Pos> = {
-			h: () => ({ row: pos.row, col: Math.max(0, pos.col - 1) }),
-			l: () => ({ row: pos.row, col: Math.min(lastCol(pos.row), pos.col + 1) }),
+			h: () => ({ row: pos.row, col: textColumn(model, pos.row, pos.col - 1, -1) }),
+			l: () => ({ row: pos.row, col: textColumn(model, pos.row, pos.col + 1, 1) }),
 			j: () => land(model, pos.row + 1, this.goalCol, 1)!,
 			k: () => land(model, pos.row - 1, this.goalCol, -1)!,
 			"]": () => jump(starts, 1),
@@ -362,8 +392,8 @@ export class Reader {
 			"(": () => jump(model.messages, -1),
 			gg: () => starts[0]!,
 			G: () => starts[starts.length - 1]!,
-			"0": () => ({ row: pos.row, col: 0 }),
-			$: () => ({ row: pos.row, col: lastCol(pos.row) }),
+			"0": () => ({ row: pos.row, col: textColumn(model, pos.row, 0) }),
+			$: () => ({ row: pos.row, col: textColumn(model, pos.row, Infinity) }),
 		};
 		const motion = motions[key];
 		if (!motion) return false;
@@ -390,6 +420,11 @@ export class Reader {
 		const plain = this.load(rows).plain;
 		const spans = this.lit(rows);
 		return spans.length ? { spans, text: spanText((r) => plain[r], spans) } : undefined;
+	}
+
+	matches(rows: string[], spans: Span[], text: string): boolean {
+		const model = this.load(rows);
+		return spans.length > 0 && spans.every(s => model.byRow.has(s.row)) && spanText(r => model.plain[r], spans) === text;
 	}
 
 	locate(rows: string[], text: string, near: number): Span[] | undefined {

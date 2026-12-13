@@ -26,18 +26,45 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AssistantMessageComponent, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, ToolExecutionComponent, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { label as chatLabel } from "./lib/chat-act.ts";
 import { SKIP_MARK } from "./lib/reader.ts";
+import { liveTheme } from "./lib/live.ts";
 import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, withoutThoughts } from "./lib/grouped.ts";
 import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
 const STATE_FILE = join(getAgentDir(), "grouped.json");
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ORIGINAL_RENDER = Symbol.for("pi-config.grouped.render");
+const ORIGINAL_MOUSE = Symbol.for("pi-config.grouped.mouse");
 // The marks pi puts before a row so a terminal knows where a reply starts and ends.
 const MARKS = /^(?:\x1b\]133;[A-Z][^\x07]*\x07)*/;
+
+const GROUP_IMAGES = Symbol.for("pi-config.grouped.images");
+const ORIGINAL_DISPLAY = Symbol.for("pi-config.grouped.tool-display");
+
+class GroupResult extends Container {
+	[GROUP_IMAGES]: Component[] = [];
+}
+
+/** Pi appends images outside even a self-rendered tool. Lend its native image components to the tree. */
+function routeGroupedImages(): void {
+	const host = ToolExecutionComponent.prototype as any;
+	if (host[ORIGINAL_DISPLAY] || typeof host.updateDisplay !== "function") return;
+	const update = host[ORIGINAL_DISPLAY] = host.updateDisplay;
+	host.updateDisplay = function (this: any) {
+		// Give Pi its previous images back for cache reuse, invalidation and removal.
+		const previous = this.resultRendererComponent?.[GROUP_IMAGES];
+		if (previous?.length) this.imageComponents = previous;
+		update.call(this);
+		const slot = this.resultRendererComponent;
+		if (slot?.[GROUP_IMAGES] && Array.isArray(this.imageComponents)) {
+			slot[GROUP_IMAGES] = this.imageComponents;
+			this.imageComponents = [];
+		}
+	};
+}
 
 /** What is known about one tool call's row. */
 interface Entry {
@@ -55,6 +82,7 @@ interface Entry {
 	context?: any;
 	innerCall?: Component;
 	innerResult?: Component;
+	imageSlot?: GroupResult;
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -105,6 +133,7 @@ function fallback(entry: Entry, done: boolean): string {
 }
 
 export default function (pi: ExtensionAPI) {
+	routeGroupedImages();
 	let enabled = true;
 	try {
 		enabled = JSON.parse(readFileSync(STATE_FILE, "utf8")).enabled !== false;
@@ -121,7 +150,6 @@ export default function (pi: ExtensionAPI) {
 	let thoughtsInTree = false;
 	/** Which items share a tree, rebuilt when the items change. */
 	let groups: Groups | undefined;
-	let frame = 0;
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	const changed = () => {
@@ -152,7 +180,6 @@ export default function (pi: ExtensionAPI) {
 		const running = [...entries.values()].some((entry) => entry.startedAt !== undefined && (!entry.result || entry.partial));
 		if ((running || grouping().liveHead) && !timer) {
 			timer = setInterval(() => {
-				frame++;
 				const thinking = grouping().liveHead;
 				if (thinking) entries.get(thinking)?.context?.invalidate?.();
 				let any = thinking !== undefined;
@@ -171,7 +198,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** An open entry's body: the call and its result, drawn by the renderers pi would have used. */
-	const body = (id: string, entry: Entry, expanded: boolean, width: number): string[] => {
+	const body = (entry: Entry, expanded: boolean, width: number): string[] => {
 		const { inner, theme, context } = entry;
 		if (!theme || !context) return [];
 		const lines: string[] = [];
@@ -192,8 +219,10 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			// A renderer that throws leaves the entry with its one line.
 		}
-		void id;
-		return lines.filter((line, at) => line.trim() || (at > 0 && at < lines.length - 1));
+		const rows = lines.filter((line, at) => line.trim() || (at > 0 && at < lines.length - 1));
+		// Blank image rows reserve terminal cells; keep them out of the text trimming above.
+		for (const image of entry.imageSlot?.[GROUP_IMAGES] ?? []) rows.push(...image.render(width));
+		return rows;
 	};
 
 	/** The row of one tool call: the whole tree when it is the first call of its group, nothing otherwise. */
@@ -206,8 +235,9 @@ export default function (pi: ExtensionAPI) {
 
 		render(width: number): string[] {
 			this.rows = [];
-			const group = grouping().byTool.get(this.id) ?? [{ id: this.id, tool: entries.get(this.id)?.name }];
-			if (group.find((item) => item.tool)?.id !== this.id) return [];
+			const { byTool, thoughtHeads } = grouping();
+			const group = byTool.get(this.id) ?? thoughtHeads.get(this.id) ?? [{ id: this.id, tool: entries.get(this.id)?.name }];
+			if ((group.find((item) => item.tool) ?? group[0])?.id !== this.id) return [];
 			const expanded = entries.get(this.id)?.context?.expanded === true;
 			const calls: Call[] = [];
 			for (const item of group) {
@@ -232,14 +262,14 @@ export default function (pi: ExtensionAPI) {
 					done,
 					elapsedMs: entry.startedAt === undefined ? 0 : Date.now() - entry.startedAt,
 					open,
-					body: open ? body(item.id, entry, expanded, Math.max(10, width - 2)) : [],
+					body: open ? body(entry, expanded, Math.max(1, width - 2)) : [],
 					...describe({ name: entry.name, args: entry.args, done, isError: entry.isError, details: entry.result?.details, output }, oneLine(fallback(entry, done))),
 					address: done && !entry.isError && publishes(entry.name, entry.args) ? text((entry.result?.details as any)?.url) || undefined : undefined,
 				});
 			}
 			// Colour only: the theme's italics for dim text stay out of the tree.
 			const paint = { fg: (color: Parameters<Theme["fg"]>[0], text: string) => this.theme.fg(color, text).replace(/\x1b\[2?3m/g, ""), bold: (text: string) => this.theme.bold(text) };
-			this.rows = draw(paint, calls, width, SPINNER[frame % SPINNER.length]!);
+			this.rows = draw(paint, calls, width, SPINNER[Math.floor(Date.now() / 120) % SPINNER.length]!);
 			return this.rows.map((row) => (row.body ? row.text : SKIP_MARK + row.text));
 		}
 
@@ -288,7 +318,8 @@ export default function (pi: ExtensionAPI) {
 			renderResult(result, options, theme, context) {
 				const entry = note(context.toolCallId, context.args, theme, context);
 				Object.assign(entry, { result, partial: options.isPartial, isError: context.isError === true });
-				return new Container();
+				entry.imageSlot = context.lastComponent instanceof GroupResult ? context.lastComponent : new GroupResult();
+				return entry.imageSlot;
 			},
 		};
 	});
@@ -298,8 +329,20 @@ export default function (pi: ExtensionAPI) {
 	const prototype = (AssistantMessageComponent as any)?.prototype;
 	if (typeof prototype?.render === "function") {
 		const render: (width: number) => readonly string[] = (prototype[ORIGINAL_RENDER] ??= prototype.render);
+		type Hit = number | { tree: GroupRow; y: number };
+		const hitRows = new WeakMap<object, { kept: Hit[]; height: number }>();
+		const mouse = prototype[ORIGINAL_MOUSE] ??= prototype.handleMouse;
+		prototype.handleMouse = function (this: any, event: TuiMouseEvent) {
+			const hit = hitRows.get(this);
+			const target = hit?.kept[event.y];
+			if (typeof target === "object") return target.tree.handleMouse({ ...event, y: target.y });
+			return mouse?.call(this, hit ? { ...event, y: target ?? -1, height: hit.height } : event);
+		};
 		prototype.render = function (this: any, width: number): readonly string[] {
+			hitRows.delete(this);
 			let hide: boolean[] = [];
+			let heads: (string | undefined)[] = [];
+			let pendingHead = false;
 			try {
 				const message = this.lastMessage;
 				if (enabled && message && Array.isArray(message.content)) {
@@ -310,38 +353,55 @@ export default function (pi: ExtensionAPI) {
 					const opened = [...(this.thinkingVisibilityOverrides?.values?.() ?? [])].some((hidden) => hidden === false);
 					if (thoughtsInTree && !opened) {
 						if (folds(message)) return [];
-						const { inTree } = grouping();
-						hide = thoughtRows(message).map((ids) => ids.every((id) => inTree.has(id)));
+						const { inTree, thoughtHeads } = grouping(), runs = thoughtRows(message);
+						heads = runs.map(ids => ids.find(id => thoughtHeads.has(id)));
+						hide = runs.map((ids, i) => !heads[i] && ids.every(id => inTree.has(id)));
+						// At thinking_start Pi has not made a native row yet: anchor the tree before the first delta.
+						const tail = message.content.at(-1);
+						if (this.isStreaming && tail?.type === "thinking" && !tail.thinking?.trim()) {
+							const id = `thought:${message.timestamp}:${message.content.length - 1}`;
+							if (thoughtHeads.has(id)) { pendingHead = true; heads.push(id); hide.push(false); }
+						}
 					}
 				}
 			} catch {
 				// pi's internals changed: draw the reply as pi does.
 				hide = [];
 			}
-			if (!enabled || width < 4) return render.call(this, width);
-			// The agent's words sit one column further in, under the text of the tree's lines.
-			const rows = render.call(this, width - 1).map((line: string) => {
+			const native = render.call(this, width);
+			if (!hide.some(Boolean) && !heads.some(Boolean)) return native;
+			const rows = native.map((line: string) => {
 				const marks = MARKS.exec(line)![0];
 				return { marks, rest: line.slice(marks.length) };
 			});
-			const kept = hide.some(Boolean)
-				? withoutThoughts(
-						rows.map((row) => row.rest),
-						(rest) => rest.startsWith(THOUGHT_MARK),
-						(rest) => !rest.trim(),
-						hide,
-					)
-				: null;
-			const shown = kept ? kept.map((index) => ({ ...rows[index]! })) : rows;
-			if (kept?.length) {
+			if (pendingHead) {
+				if (!rows.length) rows.push({ marks: "", rest: "" }); // Match Pi's leading spacer when the first delta arrives.
+				rows.push({ marks: "", rest: THOUGHT_MARK });
+			}
+			const kept = withoutThoughts(rows.map(row => row.rest), rest => rest.startsWith(THOUGHT_MARK), rest => !rest.trim(), hide);
+			if (!kept) return native;
+			const hits: Hit[] = [];
+			const theme = liveTheme();
+			let run = 0;
+			const treeAt = rows.map(row => row.rest.startsWith(THOUGHT_MARK) ? heads[run++] : undefined);
+			const shown = kept.flatMap(index => {
+				const head = treeAt[index];
+				if (!head || !theme) { hits.push(index); return [{ ...rows[index]! }]; }
+				const tree = new GroupRow(head, theme);
+				return tree.render(width).map((rest, y) => {
+					hits.push({ tree, y });
+					return { marks: y === 0 ? rows[index]!.marks : "", rest };
+				});
+			});
+			hitRows.set(this, { kept: hits, height: native.length });
+			if (kept.length) {
 				// The marks of a row that went stay: the reply still starts and ends where it did.
 				const first = kept[0]!;
 				const last = kept.at(-1)!;
 				shown[0]!.marks = rows.slice(0, first).map((row) => row.marks).join("") + shown[0]!.marks;
 				shown.at(-1)!.marks = rows.slice(last + 1).map((row) => row.marks).join("") + shown.at(-1)!.marks;
 			}
-			// A thought line starts at the edge, like the tree's bullets.
-			return shown.map(({ marks, rest }) => (!rest || rest.startsWith(THOUGHT_MARK) ? marks + rest : `${marks} ${rest}`));
+			return shown.map(({ marks, rest }) => marks + rest);
 		};
 	}
 
@@ -358,8 +418,9 @@ export default function (pi: ExtensionAPI) {
 		if (event.message.role !== "assistant") return;
 		const shape = (items: Item[]) => items.map((item) => (item === "break" ? "|" : `${item.id}${item.live ? "*" : ""}`)).join(" ");
 		const before = shape(streaming);
-		streaming = scan(event.message, true);
+		streaming = scan(event.message, event.assistantMessageEvent.type !== "thinking_end");
 		if (shape(streaming) !== before) changed();
+		else if (streaming.some(item => item !== "break" && openThoughts.has(item.id))) groups = undefined;
 		animate();
 	});
 	pi.on("message_end", (event) => {

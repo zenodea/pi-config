@@ -1,9 +1,9 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { liveTheme, startsUserMessage, transcript, userBar } from "./lib/live.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { liveTheme, transcript, USER_HEAD } from "./lib/live.ts";
 
 const BAR = "▌";
-const ESCAPES = /\x1b\[[0-9;:]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
+const END = "\x1b]133;B\x07";
 
 interface Pinned {
 	view: any;
@@ -12,22 +12,22 @@ interface Pinned {
 	rect?: { x: number; y: number; width: number };
 }
 
-function currentMessage(tui: any, theme: Theme): Pinned | undefined {
+function currentMessage(tui: any): Pinned | undefined {
 	const found = transcript(tui);
-	// Every row of a message of mine starts with this bar (user-message.ts).
-	const bar = userBar(theme);
 	if (!found) return undefined;
 	const { view, box, rows } = found;
 
 	const top = view.scrollTop;
 	for (let row = Math.min(top, rows.length - 1); row >= 0; row--) {
 		const first = rows[row] ?? "";
-		if (!startsUserMessage(first, bar)) continue;
+		if (!first.includes(USER_HEAD)) continue;
 		if (row === top) return undefined;
 		const lines: string[] = [];
-		for (let r = row; r < rows.length && (rows[r] ?? "").includes(bar); r++) {
-			if (r > row && /^\x1b\]133;A/.test(rows[r] ?? "")) break;
-			lines.push((rows[r] ?? "").replace(ESCAPES, "").replace("│", ""));
+		for (let r = row + 1; !first.includes(END) && r < rows.length; r++) {
+			const line = rows[r]!;
+			if (line.startsWith("\x1b]133;A")) break;
+			lines.push(stripTerminalSequences(line).trim());
+			if (line.includes(END)) break;
 		}
 		const text = lines.join(" ").replace(/\s+/g, " ").trim();
 		return text ? { view, row, text, rect: box.rect } : undefined;
@@ -70,7 +70,7 @@ export default function (pi: ExtensionAPI) {
 	const visible = (): boolean => {
 		const theme = liveTheme();
 		try {
-			pinned = tui && theme ? currentMessage(tui, theme) : undefined;
+			pinned = tui && theme ? currentMessage(tui) : undefined;
 		} catch {
 			pinned = undefined;
 		}
