@@ -18,25 +18,28 @@ function fixture(kind) {
 }
 
 const {markdown} = document;
-const doc = markdown(fixture("document"), true);
+const doc = markdown(fixture("document"));
 assert.equal(doc.title, "Trail report");
 assert.deepEqual(doc.headings.map(h => [h.level, h.name, h.id]), [
   [1, "Trail report", "section-trail-report"], [2, "Field notes", "section-field-notes"], [2, "Next steps", "section-next-steps"],
 ]);
 for (const html of ["<strong>cedar loop</strong>", "<em>water</em>", '<a href="#section-next-steps">', '<img src="route.svg"',
-  "<ul><li>Start at the lower trailhead.<ul>", "<ol><li>", '<th scope="col" class="align-right">Minutes</th>',
-  '<pre><code class="language-sh">', "<blockquote>", '<aside class="callout"><strong>Note</strong>',
-  'data-anchor="Trail report / Field notes / paragraph 2"', "<code>field-notes.txt</code>"]) assert.ok(doc.html.includes(html), html);
+  "<ul>\n<li>Start at the lower trailhead.\n<ul>", "<ol>\n<li>", '<th style="text-align:right" scope="col">Minutes</th>',
+  '<pre><code class="language-sh">', "<blockquote>", '<blockquote class="callout">\n<p><strong>Note</strong>',
+  "<code>field-notes.txt</code>"]) assert.ok(doc.html.includes(html), html);
 assert.deepEqual(markdown("# Same\n\n# Same").headings.map(h => h.id), ["section-same", "section-same-2"]);
-assert.equal(markdown("A <script> && `f < 3`").html, "<p>A &lt;script&gt; &amp;&amp; <code>f &lt; 3</code></p>");
-assert.equal(markdown("![remote](//example.com/x) [parent](../x) ![runtime](_events)").html,
+assert.equal(markdown("A <script> && `f < 3`").html.trim(), "<p>A &lt;script&gt; &amp;&amp; <code>f &lt; 3</code></p>");
+assert.equal(markdown("![remote](//example.com/x) [parent](../x) ![runtime](_events)").html.trim(),
   "<p>![remote](//example.com/x) [parent](../x) ![runtime](_events)</p>");
 assert.equal(common.relative("./figures/green%20trail.svg"), "figures/green%20trail.svg");
 for (const path of ["javascript:alert(1)", "data:text/html,x", "./%2e%2e/x", "%2fout", "v/1/file", "%5Cevil", "http://example.com/x"]) {
   assert.equal(common.relative(path), null, path);
 }
-assert.throws(() => markdown("Title\n\n```js\nlet x = 1;"), /line 3: unclosed code fence/);
-assert.throws(() => markdown("| a | b |\n| --- | --- |\n| a |"), /line 3: expected 2 table cells/);
+// CommonMark accepts an unclosed fence; GFM fills missing cells instead of rejecting the document.
+assert.match(markdown("Title\n\n```js\nlet x = 1;").html, /language-js/);
+assert.match(markdown("| a | b |\n| --- | --- |\n| a |").html, /<td>a<\/td>\n<td><\/td>/);
+const gfm = markdown('A title\n=======\n\n- [x] ~~old~~ [local][ref]\n\n[ref]: note.md "A note"\n\nA footnote[^1].\n\n[^1]: Explanation\n\n~~~mermaid\nflowchart LR\nA --> B\n~~~').html;
+for (const part of ['id="section-a-title"', '<s>old</s>', 'disabled checked', '<a href="note.md" title="A note">', 'class="footnote-ref"', 'class="doc-mermaid"']) assert.ok(gfm.includes(part), part);
 
 const deck = slides.validate(fixture("slides"));
 assert.deepEqual(deck.slides.map(s => s.layout), ["title", "bullets", "code", "image", "two-column"]);

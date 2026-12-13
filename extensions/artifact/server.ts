@@ -25,12 +25,18 @@
 
 import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse, STATUS_CODES } from "node:http";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { readDisplayName } from "../lib/display-name.ts";
 import { asset, BUILTIN, type KindFile, kindFiles } from "./kinds.ts";
-import { type Anchor, errorName, type Meta, readRegularAbsolute, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
+import { errorName, type Meta, readRegularAbsolute, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
+import { canvasBoardCount, galleryPreview } from "./preview.ts";
+import { configuredLibrary } from "./github-sync.ts";
+import { openChat, trustedChatRequest } from "./open-chat.ts";
+import { parseAnchor } from "./review-anchor.ts";
+import { buildHandoff } from "./handoff.ts";
 import { themeCss } from "./theme.ts";
 import { editedFile } from "./validate.ts";
 
@@ -49,9 +55,9 @@ const NETWORK_FRAME_CSP = "object-src 'none'; worker-src 'none'; base-uri 'self'
 const BOARD_CSP =
 	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-same-origin";
 
-// The mark ◓, the same as the SVG in the gallery and the workspace.
-const FAVICON =
-	'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22currentColor%22%3E%3Cstyle%3Esvg%7Bcolor%3A%23141413%7D%40media%28prefers-color-scheme%3Adark%29%7Bsvg%7Bcolor%3A%23F2EFE8%7D%7D%3C%2Fstyle%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%229%22%20fill%3D%22none%22%20stroke%3D%22currentColor%22%20stroke-width%3D%222%22%2F%3E%3Cpath%20d%3D%22M3%2012a9%209%200%200%201%2018%200Z%22%2F%3E%3C%2Fsvg%3E">';
+// A stack of sheets: one mark for the library, workspace link, and browser tab.
+const MARK = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m12 2 10 5.5L12 13 2 7.5Z"/><path d="m3 12 9 5 9-5M3 16.5l9 5 9-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const FAVICON = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(MARK.replace("</svg>", "<style>svg{color:#242622}@media(prefers-color-scheme:dark){svg{color:#f3f1ea}}</style></svg>"))}">`;
 
 const MIME: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -113,6 +119,10 @@ function statusOf(error: unknown): number {
 		case "ReadOnly":
 			return 403;
 		case "StaleVersion":
+		case "StaleReview":
+		case "MissingOwner":
+		case "ChangedOwner":
+		case "BatchConflict":
 			return 409;
 		default:
 			return 500;
@@ -123,7 +133,7 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;"
 
 /** The value of a one-letter field of the query, as it was written. */
 function parameter(query: string, name: string): string | undefined {
-	for (const field of query.split("&")) if (field.startsWith(`${name}=`)) return field.slice(2);
+	for (const field of query.split("&")) if (field.startsWith(`${name}=`)) return field.slice(name.length + 1);
 	return undefined;
 }
 
@@ -170,8 +180,8 @@ function runtimePosition(html: Buffer): number {
 }
 
 /** What the runtime script reads about the page it runs in. */
-function pageRuntime(meta: Meta, n: number, historical: boolean, path: string, mode: string): string {
-	return `<meta name="pi-artifact" data-id="${meta.id}" data-kind="${meta.kind}" data-version="${n}" data-historical="${historical}" data-mode="${mode}" data-path="${escape(path)}" data-title="${escape(meta.title)}"><script src="/_runtime.js"></script>`;
+function pageRuntime(meta: Meta, n: number, historical: boolean, path: string, mode: string, displayName?: string, cached = false): string {
+	return `<meta name="pi-artifact"${cached ? ' data-cached="true"' : ''}${displayName ? ` data-display-name="${escape(displayName)}"` : ""} data-id="${meta.id}" data-kind="${meta.kind}" data-version="${n}" data-historical="${historical}" data-mode="${mode}" data-path="${escape(path)}" data-owner="${escape(meta.session ?? "")}" data-title="${escape(meta.title)}"><script${mode === "shell" ? " defer" : ""} src="/_runtime.js"></script>`;
 }
 
 function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
@@ -193,8 +203,8 @@ function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
 	});
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
-	const bytes = await readBody(request, BODY_LIMIT);
+async function readJson(request: IncomingMessage, limit = BODY_LIMIT): Promise<unknown> {
+	const bytes = await readBody(request, limit);
 	if (!isUtf8(bytes)) fail("BadRequest");
 	try {
 		return JSON.parse(bytes.toString("utf8"));
@@ -211,20 +221,6 @@ function bodyText(body: unknown, name: string): string {
 	const value = body[name];
 	if (typeof value !== "string" || value.trim().length === 0) return fail("BadRequest");
 	return value;
-}
-
-/** Where a comment points: only these fields, each of its own type. */
-function parseAnchor(value: unknown): Anchor {
-	if (!isObject(value)) return fail("BadRequest");
-	const anchor: Anchor = { board: null, selector: null, quote: null, x: null, y: null };
-	for (const [name, part] of Object.entries(value)) {
-		if (part === null) continue;
-		if ((name === "board" || name === "selector" || name === "quote") && typeof part === "string") anchor[name] = part;
-		else if ((name === "x" || name === "y") && typeof part === "number" && Number.isFinite(part)) anchor[name] = part;
-		else fail("BadRequest");
-	}
-	if (anchor.board !== null) validatePath(anchor.board);
-	return anchor;
 }
 
 interface LiveResult {
@@ -246,9 +242,16 @@ async function main(): Promise<void> {
 	const runtime = asset("runtime.js");
 	const pageErrors = asset("page-errors.js");
 	const baseCss = asset("base.css");
-	const shell = Buffer.from(["html-source.js", "history.js", "toolbar.js", "properties.js", "editor.js", "shell.js"].map((name) => asset("kinds", "shared", name).toString("utf8")).join("\n"));
-	const shellCss = Buffer.from(["shell.css", "editor.css"].map((name) => asset("kinds", "shared", name).toString("utf8")).join("\n"));
-	const gallery = asset("gallery.html").toString("utf8");
+	const deleteDialog = asset("delete-dialog.js").toString("utf8"), deleteDialogCss = asset("delete-dialog.css").toString("utf8");
+	const shell = Buffer.from([`(() => { if (document.currentScript && !document.currentScript.isConnected) return; const ARTIFACT_MARK = ${JSON.stringify(MARK)};`, deleteDialog, ...["html-source.js", "history.js", "toolbar.js", "properties.js", "editor.js", "review-marks.js", "review.js", "shell.js"].map((name) => asset("kinds", "shared", name).toString("utf8")), "})();"].join("\n"));
+	const tiles = '<svg class="opening-tiles" viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="7"/><rect x="17.5" y="7" opacity=".85"/><rect x="17.5" y="17.5" opacity=".7"/><rect x="7" y="17.5" opacity=".55"/></svg>';
+	const spinner = asset("spinner.css").toString("utf8");
+	const shellCss = Buffer.from(deleteDialogCss + spinner + ["shell.css", "editor.css", "review-marks.css", "review.css", "tweaks.css"].map((name) => asset("kinds", "shared", name).toString("utf8")).join("\n"));
+	const gallery = asset("gallery.html").toString("utf8").replace("/*spinner-css*/", spinner).replace("/*delete-dialog-css*/", deleteDialogCss).replace("<!--spinner-->", tiles);
+	const galleryApp = asset("gallery.js").toString("utf8").replace("/*delete-dialog*/", deleteDialog).replace("/*gallery-open*/", () => asset("gallery-open.js").toString("utf8"));
+	const navigationTemplate = asset("workspace-navigation.html").toString("utf8").replace("/*library-return*/", () => asset("library-return.js").toString("utf8"));
+	const navigationHead = () => navigationTemplate.replace("/*pi-palette*/", themeCss(agentDir));
+	const librarySync = configuredLibrary(store);
 	const kinds = new Map<string, KindFile[]>(BUILTIN.map((kind) => [kind.name, kindFiles(kind.name) as KindFile[]]));
 	const kindFile = (kind: string, path: string) => kinds.get(kind)?.find((file) => file.path === path);
 
@@ -346,7 +349,8 @@ async function main(): Promise<void> {
 				navigation = navigation || value.includes("text/html");
 			}
 		}
-		if (!allowed || !hasHost || (!validToken && !hasCookie)) return respond(403, TEXT, "Forbidden");
+		if (!allowed || !hasHost) return respond(403, TEXT, "Forbidden");
+		if (!validToken && !hasCookie) return respond(403, TEXT, "Forbidden");
 		setCookie = validToken && !hasCookie;
 
 		/** The version the page says it shows, when it says so. */
@@ -377,8 +381,15 @@ async function main(): Promise<void> {
 			only("GET");
 			return rawPath === "/_shell.js" ? respond(200, "text/javascript; charset=utf-8", shell) : respond(200, "text/css; charset=utf-8", themed(shellCss));
 		}
+		if (rawPath === "/_gallery.js") { only("GET"); return respond(200, "text/javascript; charset=utf-8", galleryApp); }
+		if (rawPath === "/_library-sync") {
+			only("GET", "POST");
+			return sendJson(librarySync ? (method === "POST" ? await librarySync.sync() : librarySync.status) : { state:"disabled" });
+		}
 		if (rawPath === "/") {
 			only("GET");
+			if (parameter(query, "cached") !== "1") await librarySync?.sync();
+			response.setHeader("x-pi-viewer", "library");
 			return respond(200, "text/html; charset=utf-8", galleryPage());
 		}
 		if (rawPath.startsWith("/_kinds/")) {
@@ -396,6 +407,8 @@ async function main(): Promise<void> {
 		const id = idEnd === -1 ? rest : rest.slice(0, idEnd);
 		validateId(id);
 		if (idEnd === -1) fail("FileNotFound");
+		const route = rest.slice(idEnd + 1);
+		if (method === "GET" && navigation && !frame && !route.startsWith("_") && parameter(query,"p") !== "1" && parameter(query,"b") !== "1") await librarySync?.sync();
 		const meta = store.readMeta(id);
 		if (meta.current === 0) fail("FileNotFound");
 		let path = rest.slice(idEnd + 1);
@@ -426,6 +439,29 @@ async function main(): Promise<void> {
 				store.delete(id);
 			}
 			return noContent();
+		}
+		if (path === "_open-chat") {
+			only("POST");
+			if (!trustedChatRequest(request, host)) return respond(403, TEXT, "Forbidden");
+			csp = "default-src 'none'; frame-ancestors 'self'";
+			return respond(200, TEXT, await openChat(agentDir, meta));
+		}
+		if (path === "_opened") {
+			only("POST");
+			store.markOpened(id);
+			return noContent();
+		}
+		if (path === "_preview") {
+			only("GET");
+			csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'";
+			const image = galleryPreview(store, id, n, meta.kind, meta.title);
+			return respond(200, image.contentType, image.bytes);
+		}
+		if (path === "_build") {
+			only("POST");
+			const version = expectedVersion() ?? fail("BadRequest");
+			const line = buildHandoff(store, id, version, await readJson(request));
+			return sendJson({seq:line.seq});
 		}
 		if (path === "_asset") {
 			only("POST");
@@ -483,6 +519,20 @@ async function main(): Promise<void> {
 			if (anchor === undefined) fail("BadRequest");
 			return sendJson(store.addComment(id, text, parseAnchor(anchor)));
 		}
+		if (path === "_comments/batch") {
+			only("POST");
+			const version = expectedVersion() ?? fail("BadRequest");
+			const body = await readJson(request);
+			if (!isObject(body) || Object.keys(body).length !== 3 || (typeof body.expectedOwner !== "string" && body.expectedOwner !== null)) return fail("BadRequest");
+			if (typeof body.batchId !== "string" || !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(body.batchId)) return fail("BadRequest");
+			if (!Array.isArray(body.notes) || !body.notes.length) return fail("BadRequest");
+			const notes = body.notes.map((note) => {
+				if (!isObject(note) || Object.keys(note).length !== 2) return fail("BadRequest");
+				return { text: bodyText(note, "text"), anchor: parseAnchor(note.anchor) };
+			});
+			store.sendCommentBatch(id, body.expectedOwner, version, body.batchId.toLowerCase(), notes);
+			return noContent();
+		}
 		if (path.startsWith("_comments/")) {
 			only("POST");
 			const cid = path.slice(10);
@@ -496,6 +546,13 @@ async function main(): Promise<void> {
 				store.changeComment(id, cid, { reply: { author: "user", text: bodyText(body, "reply") } });
 			}
 			return noContent();
+		}
+		if (path === "_view") {
+			only("GET");
+			const file = new URLSearchParams(query).get("file") || "index.html";
+			validatePath(file);
+			if (!(file === "index.html" && meta.kind !== "html") && !store.versionFiles(id, n).includes(file)) return fail("FileNotFound");
+			return sendJson({ id, title:meta.title, kind:meta.kind, owner:meta.session, version:n, historical, path:file, mode:"shell" });
 		}
 		if (path === "_versions") {
 			only("GET");
@@ -557,8 +614,7 @@ async function main(): Promise<void> {
 		only("GET");
 		const board = parameter(query, "b") === "1";
 		const inner = frame || parameter(query, "p") === "1";
-		// A graph board is its own bare page: no workspace around it.
-		return serveFile(path, { board, inner, workspace: navigation && !inner && !board && meta.kind !== "graph", navigation: navigation && !inner });
+		return serveFile(path, { board, inner, workspace: navigation && !inner && !board, navigation: navigation && !inner });
 
 		/** A file of the artifact, or the page that shows it. */
 		function serveFile(raw: string, as: { board: boolean; inner: boolean; workspace: boolean; navigation: boolean }): void {
@@ -569,11 +625,12 @@ async function main(): Promise<void> {
 			const canvasBoard = meta.kind === "canvas" && filePath !== "index.html";
 			if (as.board && !canvasBoard) fail("FileNotFound");
 			if (as.workspace) {
-				// Opened in a tab: the workspace, which frames the page itself and adds editing, comments and chat.
+				// Only this trusted shell (never raw artifact HTML) can be staged over the gallery.
+				response.setHeader("x-pi-viewer", "workspace");
 				return respond(
 					200,
 					file.contentType,
-					`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(meta.title)} · Pi artifacts</title><link rel="stylesheet" href="/_shell.css">${FAVICON}${pageRuntime(meta, n, historical, filePath, "shell")}<script defer src="/_shell.js"></script></head><body><noscript>JavaScript is required for the artifact workspace.</noscript></body></html>`,
+					`<!doctype html><html lang="en" class="pi-workspace" data-pi-view-ready="pending"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${navigationHead()}<title>${escape(meta.title)} · Pi artifacts</title><link rel="stylesheet" href="/_shell.css">${FAVICON}${pageRuntime(meta, n, historical, filePath, "shell", readDisplayName(agentDir), librarySync?.status.state === "unavailable")}<script defer src="/_shell.js"></script></head><body><div class="opening" role="status">${tiles}Opening ${escape(meta.title)}…<noscript>JavaScript is required for the artifact workspace.</noscript></div></body></html>`,
 				);
 			}
 			const split = runtimePosition(file.bytes);
@@ -593,16 +650,37 @@ async function main(): Promise<void> {
 		}
 
 		function galleryPage(): string {
-			const icon = gallery.indexOf("<!--favicon-->");
-			const items = gallery.indexOf("<!--items-->");
-			const cards = store
-				.list()
-				.map(
-					(entry) =>
-						`<li data-id="${entry.id}" data-pinned="${entry.pinned}"><a href="/a/${entry.id}/?t=${token}"><span class="kind">${entry.kind}</span><span class="title">${escape(entry.title)}</span><span class="meta">${entry.pinned ? '<span class="pin" aria-label="Pinned">Pinned · </span>' : ""}<time>${entry.updatedAt}</time></span></a><details><summary aria-label="Artifact actions" title="Artifact actions">⋯</summary><div class="menu"></div></details></li>`,
-				)
+			return gallery.replace("<!--sync-enabled-->", () => librarySync ? "" : "hidden").replace("<!--favicon-->", () => FAVICON + navigationHead()).replace("<!--items-->", galleryRows);
+		}
+
+		function galleryRows(): string {
+			const cards = store.list();
+			// Keep full paths local. Only qualify a folder name when two projects would look identical.
+			const folders = [...new Set(cards.map(card => card.cwd))];
+			const projects = new Map(folders.map(cwd => {
+				const key = createHash("sha256").update(cwd).digest("hex").slice(0, 16);
+				const name = basename(cwd) || "Root";
+				const same = folders.filter(other => basename(other) === name);
+				const parent = basename(dirname(cwd));
+				const label = cwd === agentDir ? "No local project" : same.length < 2 ? name :
+					same.some(other => other !== cwd && basename(dirname(other)) === parent) ? `${name} · ${key.slice(0, 5)}` : `${parent} / ${name}`;
+				return [cwd, { key, label: escape(label) }];
+			}));
+			return cards
+				.map(({ id, kind, title, current, pinned, updatedAt, cwd, description, session }) => {
+					const name = escape(title), type = escape(kind), project = projects.get(cwd)!;
+					const boards = kind === "canvas" ? canvasBoardCount(store, id, current) : 0;
+					return `<li data-id="${id}" data-pinned="${pinned}" data-project="${project.key}" data-kind="${type}" data-updated="${updatedAt}" data-opened="${store.lastOpened(id)}"${session ? ' data-chat="true"' : ''}>
+						<a class="title" href="/a/${id}/?t=${token}" aria-labelledby="title-${id}" aria-describedby="project-${id}">
+							<span class="preview"><span class="fallback" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#kind-${type}"/></svg></span><img src="/a/${id}/v/${current}/_preview" alt="" loading="lazy" decoding="async" width="636" height="300"></span>
+							<span class="caption"><span class="identity"><span class="artifact-title" id="title-${id}" title="${name}">${name}</span><span class="description">${escape(description ?? "")}</span></span>
+							<span class="context"><span class="project" id="project-${id}" title="${project.label}">${project.label}</span><span class="boards">${boards > 1 ? ` · ${boards} boards` : ""}</span></span><time></time></span>
+						</a>
+						<span class="kind" tabindex="0" role="img" aria-label="${type}"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#kind-${type}"/></svg><span class="tip" aria-hidden="true">${type}</span></span>
+						${pinned ? '<span class="pin">Pinned</span>' : ""}
+						<details><summary aria-label="Actions for ${name}" title="Artifact actions">⋯</summary><div class="menu"></div></details></li>`;
+				})
 				.join("");
-			return (gallery.slice(0, icon) + FAVICON + gallery.slice(icon + "<!--favicon-->".length, items) + cards + gallery.slice(items + "<!--items-->".length)).replace("</style></head>", `${themeCss(agentDir)}</style></head>`);
 		}
 
 		/** Keep a stream of events open; `tick` runs four times a second until it throws or the page leaves. */
@@ -756,7 +834,13 @@ async function main(): Promise<void> {
 				"content-security-policy": LOCKED_CSP,
 				connection: "close",
 			});
-			response.end(STATUS_CODES[status] ?? "Error");
+			const messages: Record<string, string> = {
+				MissingOwner: "This artifact has no owning session. Publish a version from the session that should receive the review.",
+				ChangedOwner: "The owning session changed. Reload the artifact and check the recipient before sending.",
+				BatchConflict: "This review ID was already used for different annotations. Start a new review.",
+				StaleReview: "A newer version exists. Check your annotations against the newer version before sending.",
+			};
+			response.end(messages[errorName(error)] ?? STATUS_CODES[status] ?? "Error");
 		});
 	});
 	await new Promise<void>((listening, refused) => {
@@ -789,7 +873,8 @@ async function main(): Promise<void> {
 	for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, stop);
 	// Nobody has asked for twelve hours, or the store was removed or given to another server.
 	setInterval(() => {
-		if (Date.now() - lastRequest >= IDLE_MS || !mine()) stop();
+		if ((!librarySync && Date.now() - lastRequest >= IDLE_MS) || !mine()) stop();
+		librarySync?.tick();
 	}, 2000);
 }
 

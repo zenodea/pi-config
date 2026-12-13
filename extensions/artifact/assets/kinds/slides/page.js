@@ -112,10 +112,10 @@
     const notes = K.el('textarea', 'slide-notes'); notes.setAttribute('aria-label', 'Speaker notes'); notes.placeholder = 'Speaker notes'; notes.readOnly = !editable;
     const status = K.el('span', 'muted'); status.setAttribute('role', 'status');
     const ed = E.queue(runtime, status); ed.track('content.json', E.json(model));
-    let mode = '', thumbTimer;
+    let mode = '', thumbTimer, turn = 0, requested = current;
     const preview = K.el('aside', 'presenter-next'), previewNotes = K.el('p', 'presenter-notes');
     const counter = K.el('span', 'muted'); counter.setAttribute('aria-live', 'polite');
-    const mutate = (action, next = current) => { model = change(model, {index: current, ...action}); schedule(); select(next); };
+    const mutate = (action, next = current) => { model = change(model, {index: current, ...action}); schedule(); return select(next, true); };
     const patch = fields => { model = change(model, {type: 'edit', index: current, fields}); schedule(); clearTimeout(thumbTimer); thumbTimer = setTimeout(paintRail, 200); };
     const schedule = () => ed.write('content.json', E.json(model));
     const button = (label, fn) => K.button(label, (...args) => {
@@ -136,14 +136,14 @@
         return b;
       }));
     }
-    const move = n => select(current + n);
+    const move = n => select(requested + n);
     async function present(presenter = false) {
-      mode = presenter ? 'presenter' : 'present'; select(current);
+      mode = presenter ? 'presenter' : 'present'; select(current, true);
       if (deck.requestFullscreen && !document.fullscreenElement) {
         try { await deck.requestFullscreen(); } catch { status.textContent = 'Fullscreen unavailable; presenting inside this tab.'; }
       }
     }
-    function exit() { mode = ''; if (document.fullscreenElement === deck) document.exitFullscreen().catch(() => {}); select(current); }
+    function exit() { mode = ''; if (document.fullscreenElement === deck) document.exitFullscreen().catch(() => {}); select(current, true); }
     const prev = button('← Previous', () => move(-1)), next = button('Next →', () => move(1));
     const operations = K.el('div', 'slide-operations');
     tools.append(prev, next, counter, button('Present', () => present()), button('Presenter view', () => present(true)), button('Exit presentation', exit), button('Print / PDF', () => window.print()), status);
@@ -174,15 +174,24 @@
     }
     notes.addEventListener('input', () => patch({notes: notes.value}));
     function themeCss() { for (const key of [...themeColors, 'font']) if (model.theme?.[key]) deck.style.setProperty(`--deck-${key}`, model.theme[key]); }
-    function select(index) {
-      current = Math.max(0, Math.min(model.slides.length - 1, index));
-      const slide = model.slides[current], following = model.slides[current + 1];
-      deck.dataset.mode = mode; pages.replaceChildren(buildSlide(slide, current, editable && !mode ? patch : undefined));
+    async function select(index, rebuild = false) {
+      const serial = ++turn;
+      requested = Math.max(0, Math.min(model.slides.length - 1, index));
+      if (!rebuild && current === requested) return;
+      const slide = model.slides[requested], node = buildSlide(slide, requested, editable && !mode ? patch : undefined);
+      // The old slide remains the edit target until the incoming image is presentable.
+      const images = node.querySelectorAll('img');
+      if (!rebuild && images.length) await Promise.all([...images].map(img => img.decode().catch(() => {})));
+      if (serial !== turn) return;
+      current = requested;
+      const following = model.slides[current + 1];
+      deck.dataset.mode = mode; pages.replaceChildren(node);
       notes.value = slide.notes ?? ''; previewNotes.textContent = slide.notes || 'No speaker notes.';
       preview.replaceChildren(K.el('h2', '', 'Up next'), following ? buildSlide(following, current + 1) : K.el('p', '', 'End of deck'), K.el('h2', '', 'Speaker notes'), previewNotes);
       if (layout) layout.value = slide.layout;
       counter.textContent = `${current + 1} / ${model.slides.length}`; prev.disabled = !current; next.disabled = !following;
-      paintRail();
+      if (rebuild) paintRail();
+      else Array.from(rail.children).forEach((button, i) => button.setAttribute('aria-current', i === current ? 'page' : 'false'));
     }
     function keys(e) {
       if (e.altKey || e.metaKey || e.ctrlKey || K.inputTarget(e.target)) return;
@@ -199,14 +208,14 @@
     }
     const printable = K.el('div', 'slide-print');
     const print = () => printable.replaceChildren(...model.slides.map((slide, i) => buildSlide(slide, i)));
-    const fullscreen = () => { if (!document.fullscreenElement && mode) { mode = ''; select(current); } };
+    const fullscreen = () => { if (!document.fullscreenElement && mode) { mode = ''; select(current, true); } };
     const api = {present, exit}; window.piSlides = api;
     document.addEventListener('keydown', keys); document.addEventListener('fullscreenchange', fullscreen);
     window.addEventListener('beforeprint', print);
     stage.append(tools, operations, pages, notes, preview); deck.append(rail, stage, printable); host.replaceChildren(deck);
-    themeCss(); select(current);
-    return {get dirty() {return ed.dirty;}, external: ed.external, flush: () => !ed.dirty || ed.retry(), dispose() {
-      ed.stop(); clearTimeout(thumbTimer); document.removeEventListener('keydown', keys); document.removeEventListener('fullscreenchange', fullscreen);
+    themeCss(); const ready = select(current, true);
+    return {ready, get dirty() {return ed.dirty;}, external: ed.external, flush: () => !ed.dirty || ed.retry(), dispose() {
+      ++turn; ed.stop(); clearTimeout(thumbTimer); document.removeEventListener('keydown', keys); document.removeEventListener('fullscreenchange', fullscreen);
       window.removeEventListener('beforeprint', print); if (window.piSlides === api) delete window.piSlides;
     }};
   }

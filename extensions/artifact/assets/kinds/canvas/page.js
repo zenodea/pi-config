@@ -107,6 +107,7 @@
         const min = Number.isFinite(spec.min) ? spec.min : 0, max = Number.isFinite(spec.max) && spec.max > min ? spec.max : Math.max(min + 1, 100);
         result[name] = { type, min, max, step: Number.isFinite(spec.step) && spec.step > 0 ? spec.step : 1, default: clamp(min, Number.isFinite(d) ? d : min, max) };
       }
+      if (result[name] && typeof spec.group === 'string' && spec.group.trim()) result[name].group = spec.group.trim().slice(0,80);
     }
     return result;
   }
@@ -133,7 +134,7 @@
   }, attrs);
   const ui = (tag, cls, text) => { const node = el(tag, cls, text); node.dataset.piUi = ''; return node; };
   const viewport = el('div', 'canvas-viewport'); viewport.tabIndex = 0; viewport.setAttribute('aria-label','Artboards; arrow keys pan, plus and minus zoom');
-  const world = el('div','canvas-world'), guidesLayer = ui('div','canvas-snap'); viewport.append(world, guidesLayer);
+  const grid = el('div','canvas-grid'), world = el('div','canvas-world'), guidesLayer = ui('div','canvas-snap'); viewport.append(grid, world, guidesLayer);
   const navigator = ui('nav','canvas-pages'); navigator.setAttribute('aria-label','Canvas pages and views');
   const pageMenu = ui('details','canvas-menu'); const pageName = ui('summary'); const pageChoices = ui('div','canvas-popup'); pageMenu.append(pageName,pageChoices);
   const allButton = button('Canvas', () => setFocus(null), { 'aria-label':'Canvas view' });
@@ -141,10 +142,15 @@
   const prev = button('←', () => step(-1), { 'aria-label':'Previous artboard' });
   const next = button('→', () => step(1), { 'aria-label':'Next artboard' });
   navigator.append(pageMenu, allButton, oneButton, prev, next);
+  const playerBar=ui('div','canvas-player-bar'), playerTitle=el('strong');
+  const stopButton=button('Stop', stopPlay, {'aria-label':'Stop',title:'Stop playing (Esc)'}); playerBar.append(stopButton,playerTitle); playerBar.hidden=true;
   const standalone = ui('div','canvas-controls'), readout = el('output');
-  standalone.append(button('−', () => zoomBy(1/1.2), {'aria-label':'Zoom out'}),readout,button('+', () => zoomBy(1.2), {'aria-label':'Zoom in'}),button('Fit',fit),button('Tweaks', () => showTweaks(tweaksPanel === localTweaks ? null : localTweaks)),button('▷ Play',() => play()));
+  const localTweaksButton = button('Tweaks', () => showTweaks(tweaksPanel === localFields ? null : localFields), {'aria-controls':'canvas-tweaks','aria-expanded':'false'});
+  standalone.append(button('−', () => zoomBy(1/1.2), {'aria-label':'Zoom out'}),readout,button('+', () => zoomBy(1.2), {'aria-label':'Zoom in'}),button('Fit',fit),localTweaksButton);
   standalone.hidden = window.parent !== window;
-  const localTweaks = ui('aside','canvas-properties canvas-local-tweaks'); localTweaks.hidden = true;
+  const localTweaks = ui('aside','canvas-properties canvas-local-tweaks'); localTweaks.id='canvas-tweaks'; localTweaks.setAttribute('aria-label','Board tweaks'); localTweaks.hidden = true;
+  const localFields=ui('div','tweaks'), closeLocal=()=>{showTweaks(null);localTweaksButton.focus();};
+  localTweaks.append(button('×',closeLocal,{class:'canvas-close-tweaks','aria-label':'Close tweaks'}),localFields);
   const palette = ui('div','canvas-palette'), tools = ui('div','canvas-tools'), options = ui('div','canvas-tool-options');
   tools.setAttribute('role','group'); tools.setAttribute('aria-label','Canvas tools'); palette.append(options,tools);
   const inspector = ui('aside','canvas-properties'); inspector.setAttribute('aria-label','Selection actions');
@@ -152,7 +158,8 @@
   const empty = ui('p','canvas-empty',editable ? 'This page is empty. Use Frame to create an artboard.' : 'This page has no artboards.');
   const printer = ui('div','canvas-print');
   const imagePicker = ui('input'); imagePicker.type = 'file'; imagePicker.accept = 'image/png,image/jpeg,image/gif,image/webp,image/avif'; imagePicker.hidden = true;
-  host.replaceChildren(viewport,empty,navigator,standalone,palette,inspector,localTweaks,message,printer,imagePicker);
+  const topbar=ui('div','canvas-topbar');topbar.append(navigator,standalone);standalone.append(localTweaks);
+  host.replaceChildren(viewport,empty,topbar,playerBar,palette,inspector,message,printer,imagePicker);
 
   const nodes = new Map(), noteNodes = new Map(), cameras = new Map(), sources = new Map(), pendingFiles = new Map();
   let model, activePage, selected, focused, live, tool = 'select', shape = 'rectangle', textMode = 'text', stickyColor = 'Yellow', stickySize = 180;
@@ -163,21 +170,46 @@
   const pageBoards = () => model?.boards.filter(board => board.page === activePage) || [];
   const pageNotes = () => model?.notes.filter(note => pageForNote(model,note) === activePage) || [];
   const boardSelected = () => selected && model?.boards.includes(selected) ? selected : null;
-  const targetBoard = () => boardSelected() || focused || pageBoards().find(b => b.interactive);
+  const targetBoard = () => boardSelected() || focused || pageBoards().find(b => b.interactive) || pageBoards()[0];
   function flash(text) { clearTimeout(messageTimer); message.textContent = text; messageTimer = setTimeout(() => { message.textContent = ''; },6000); }
   function place(node, box) {
     Object.assign(node.style,{ left:px(box.x), top:px(box.y), width:px(box.w), height:px(box.h) });
   }
+  function placeMenu(menu) {
+    const anchor=menu.querySelector('summary').getBoundingClientRect(), popup=menu.querySelector('.canvas-popup');
+    // Board captions and their menus stay at reading size as the board zooms.
+    const left=anchor.left+(anchor.width-popup.offsetWidth)/2;
+    const x=clamp(8,left,viewport.clientWidth-popup.offsetWidth-8), y=clamp(8,anchor.bottom+5,viewport.clientHeight-popup.offsetHeight-8);
+    popup.style.left=`calc(50% + ${x-left}px)`; popup.style.top=`calc(100% + ${y-anchor.bottom}px)`;
+  }
+  function dismissMenus(target) {
+    for(const menu of host.querySelectorAll('.canvas-menu[open]'))if(!menu.contains(target))menu.open=false;
+  }
+  document.addEventListener('pointerdown',e=>dismissMenus(e.target),true);
+  host.addEventListener('toggle',e=>{const menu=e.target.closest('.canvas-menu[open]');if(menu)placeMenu(menu);},true);
+  let painted = {}, cameraFrame = 0;
   function geometry() {
-    world.style.transform = guidesLayer.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.scale})`;
+    if (cameraFrame) { cancelAnimationFrame(cameraFrame); cameraFrame = 0; }
     const gap = Math.max(10,view.scale*24);
-    viewport.style.backgroundPosition = `${view.x%gap}px ${view.y%gap}px`;
-    viewport.style.backgroundSize = `${gap}px ${gap}px`;
-    readout.value = `${Math.round(view.scale*100)}%`;
+    if (view.scale !== painted.scale) {
+      world.style.setProperty('--view-scale',view.scale); world.style.setProperty('--caption-scale',1/view.scale);
+      grid.style.setProperty('--gap',px(gap)); readout.value = `${Math.round(view.scale*100)}%`;
+    }
+    if (view.x !== painted.x || view.y !== painted.y || view.scale !== painted.scale) {
+      world.style.transform = guidesLayer.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.scale})`;
+      grid.style.transform = `translate(${view.x%gap}px,${view.y%gap}px)`;
+      painted = {...view};
+    }
+    for(const menu of host.querySelectorAll('.canvas-menu[open]'))placeMenu(menu);
     emit('geometry',{zoom:view.scale});
   }
-  const canvasState = () => ({ playing: Boolean(live), canPlay: Boolean(live || targetBoard()?.interactive), selected: boardSelected()?.file });
-  function state() { emit('canvas-state',canvasState()); }
+  function queueCamera() { if (!cameraFrame) cameraFrame = requestAnimationFrame(geometry); }
+  const canvasState = () => ({ playing: Boolean(live), canPlay: Boolean(live || targetBoard()), selected: boardSelected()?.file });
+  function state() {
+    const status=canvasState(), frame=nodes.get(live)?.playFrame, presented=Boolean(frame?.isConnected && !frame.hidden);
+    host.toggleAttribute('data-playing',presented);playerBar.hidden=!presented;playerTitle.textContent=live?.title||'';
+    emit('canvas-state',status);
+  }
   function fit() {
     if (!model || !viewport.clientWidth || !viewport.clientHeight) return;
     view = focused ? fitView([{ ...focused,x:focused.x,y:focused.y }],[],viewport.clientWidth,viewport.clientHeight)
@@ -210,7 +242,7 @@
           if(e.status!==409) throw e;
           const latest=await runtime.versions.list();
           const version=latest.at(-1)?.n;
-          if(!version||await runtime.readFile('content.json',{version})!==baselineSource)throw e;
+          if(!version||(buildDialog.open && version>expectedLocal)||await runtime.readFile('content.json',{version})!==baselineSource)throw e;
           result=await write(version);
         }
         modelVersion=result.version;baselineSource=raw;
@@ -225,12 +257,27 @@
   if (editable) window.addEventListener('beforeunload',e => { if (dirty || saving) { e.preventDefault(); e.returnValue = true; } });
   const uuid = () => crypto.randomUUID();
   const promptName = (label, value='') => prompt(label,value)?.trim();
-  function switchPage(id) {
-    if (!model.pages.some(p=>p.id===id) || id===activePage) return;
+  const selections=new Map();
+  let pageRequest=0;
+  function preparePage(id) {
+    const pending=model.boards.filter(b=>b.page===id).map(b=>mount(nodes,b,boardNode).ready);
+    for (const note of model.notes.filter(n=>pageForNote(model,n)===id)) pending.push(mount(noteNodes,note,noteNode).ready);
+    return pending.filter(Boolean);
+  }
+  async function switchPage(id, after) {
+    const ticket=++pageRequest, current=model;
+    if (!model.pages.some(p=>p.id===id)) return;
+    if (id===activePage) {after?.();return;}
+    // Mount cold boards out of sight. Keep the old page painted until its replacement is ready.
+    const pending=preparePage(id);
+    if(pending.length) await Promise.all(pending);
+    if(ticket!==pageRequest || current!==model || !model.pages.some(p=>p.id===id))return;
     if (!focused) cameras.set(activePage,view);
-    stopPlay(); focused=selected=null;emit('clear-element');
-    activePage=id; render();
+    selections.set(activePage,boardSelected()?.file);
+    stopPlay(); focused=null;emit('clear-element');
+    activePage=id;selected=pageBoards().find(b=>b.file===selections.get(id))||null;render();
     if (cameras.has(id)) { view=cameras.get(id); geometry(); } else fit();
+    after?.();
   }
   function pagesUI() {
     const current = model.pages.findIndex(p=>p.id===activePage);
@@ -245,27 +292,33 @@
       button('Delete page', () => {
         pageMenu.open=false;
         if (!confirm(`Delete “${model.pages[current].name}” and its artboards and notes?`)) return;
-        const id=activePage; switchPage(model.pages[current===0?1:current-1].id); mutate({type:'delete-page',id});
+        const id=activePage; switchPage(model.pages[current===0?1:current-1].id,()=>mutate({type:'delete-page',id}));
       }, model.pages.length === 1 ? {disabled:''} : {}));
     pageChoices.append(el('hr'),button('Print or save page as PDF', () => { pageMenu.open=false; return printBoards(pageBoards(),pageNotes()); }));
     allButton.setAttribute('aria-pressed',!focused); oneButton.setAttribute('aria-pressed',Boolean(focused)); oneButton.disabled=!pageBoards().length;
     const index=pageBoards().indexOf(focused); prev.hidden=next.hidden=!focused; prev.disabled=index<=0; next.disabled=index>=pageBoards().length-1;
   }
-  navigator.addEventListener('keydown',e=>{ if(e.key==='Escape'&&pageMenu.open){pageMenu.open=false;pageName.focus();e.stopPropagation();} });
+  host.addEventListener('keydown',e=>{
+    if(e.key!=='Escape')return;
+    const menu=e.target.closest('.canvas-menu[open]');
+    if(menu){menu.open=false;menu.querySelector('summary').focus();e.stopPropagation();}
+    else if(tweaksPanel===localFields && localTweaks.contains(e.target)){closeLocal();e.stopPropagation();}
+  });
   function setFocus(board) {
+    if (live) stopPlay();
     if (board === focused || (board && !pageBoards().includes(board))) return;
     emit('clear-element');
     if (!focused) cameras.set(activePage,view);
-    if (live && board && live!==board) startPlay(board); else if (!board) stopPlay();
     focused=board || null; selected=board || null; setTool('select'); render();
     if (!board && cameras.has(activePage)) { view=cameras.get(activePage); geometry(); } else fit();
   }
   function step(delta) { const list=pageBoards(), board=list[list.indexOf(focused)+delta]; if (board) setFocus(board); }
   function reveal(file) {
     const board=model?.boards.find(b=>b.file===file); if (!board) return false;
-    switchPage(board.page); if (focused) setFocus(board); else {
-      choose(board); view=fitView([board],[],viewport.clientWidth,viewport.clientHeight); geometry();
-    }
+    switchPage(board.page,()=>{
+      if (focused) setFocus(board);
+      else {choose(board); view=fitView([board],[],viewport.clientWidth,viewport.clientHeight); geometry();}
+    });
     return true;
   }
   function choose(item) {
@@ -324,20 +377,16 @@
     frame.addEventListener('load',()=>{
       let doc; try { doc=frame.contentDocument; } catch { return; }
       if (!doc?.documentElement || doc.URL==='about:blank') return;
-      doc.addEventListener('pointerdown',e=>{ if(tool==='select' || editComment){choose(board);if(space||e.button===1)space=false;} },true);
+      doc.addEventListener('pointerdown',e=>{ dismissMenus(frame); if(tool==='select' || editComment){choose(board);if(space||e.button===1)space=false;} },true);
       doc.addEventListener('click',e=>{ if(e.target.closest?.('a,button,input,select,textarea')) e.preventDefault(); });
       doc.addEventListener('submit',e=>e.preventDefault());
       doc.addEventListener('keydown',e=>keys(e, true));
       doc.addEventListener('keyup',releaseSpace);
       doc.addEventListener('paste',paste);
       updateStaticVars({frame},valuesFor(board,readControls(doc)));
-      doc.addEventListener('wheel',e=>{
-        // Over a board the canvas still pans and zooms, unless a playing board can scroll that way itself.
-        const scroller=doc.scrollingElement,dx=e.deltaX,dy=e.deltaY;
-        const canScroll=!!live&&scroller&&(dy<0&&scroller.scrollTop>0||dy>0&&scroller.scrollTop+scroller.clientHeight<scroller.scrollHeight||dx<0&&scroller.scrollLeft>0||dx>0&&scroller.scrollLeft+scroller.clientWidth<scroller.scrollWidth);
-        if(!(e.ctrlKey||e.metaKey)&&canScroll)return;
-        e.preventDefault();const rect=frame.getBoundingClientRect();wheel(e,coords({clientX:rect.left+e.clientX*view.scale,clientY:rect.top+e.clientY*view.scale}));
-      },{passive:false});
+      // Static boards navigate the canvas; the separate Play frame keeps its native gestures.
+      doc.addEventListener('wheel',e=>wheel(e,board),{passive:false});
+      K.pinchGestures(doc,(factor,e)=>pinchAt(factor,e,board));
       emit('board-load',{frame,file:board.file});
     });
     if (pendingFiles.has(board.file)) frame.srcdoc=pendingFiles.get(board.file); else setFrameSource(frame,board);
@@ -348,15 +397,75 @@
     const caption = ui('div','canvas-caption'), title = button(board.title,()=>choose(board)); title.className='canvas-board-name';
     title.addEventListener('pointerdown',e=>beginItem(e,board)); title.addEventListener('dblclick',()=>renameBoard(board));
     title.addEventListener('keydown',e=>nudge(e,board));
-    const badge=ui('span','canvas-interactive','▶'); badge.title='Interactive artboard'; badge.setAttribute('aria-label','Interactive artboard');
-    const focusButton=button('↗',()=>setFocus(board),{'aria-label':`Focus ${board.title}`,title:'Open focused'});
-    const downloadMenu=ui('details','canvas-menu canvas-download'), summary=ui('summary','','↓');
-    summary.setAttribute('aria-label',`Download or print ${board.title}`); summary.title='Download or print';
-    const dropdown=ui('div','canvas-popup'); downloadMenu.append(summary,dropdown);
-    dropdown.append(button('Download board as HTML',()=>{downloadMenu.open=false;return downloadBoard(board);}),button('Print or save as PDF',()=>{downloadMenu.open=false;return printBoards([board]);}));
-    caption.append(title,badge,focusButton,downloadMenu); node.append(overlay,caption);
-    const info={node,overlay,title,badge,focusButton,summary,handles:attachHandles(node,board)};
+    const actions=ui('div','canvas-caption-actions');
+    const playButton=button('▶',()=>play(board),{class:'canvas-board-play',title:'Play artboard'});
+    const focusButton=button('↗',()=>setFocus(board),{title:'Open focused'});
+    const menu=ui('details','canvas-menu canvas-board-menu'), summary=ui('summary','','⋯'); summary.title='Artboard actions';
+    const dropdown=ui('div','canvas-popup'); menu.append(summary,dropdown);
+    menu.addEventListener('toggle',()=>{
+      if(!menu.open)return;
+      choose(board); dropdown.replaceChildren();
+      if(canBuild())dropdown.append(button('Build this version',()=>{menu.open=false;openBuild(board,summary);}));
+      if(editable)boardActions(dropdown,board,menu);
+      dropdown.append(button('Download board as HTML',()=>{menu.open=false;return downloadBoard(board);}),button('Print or save as PDF',()=>{menu.open=false;return printBoards([board]);}));
+      placeMenu(menu);
+    });
+    actions.append(playButton,focusButton,menu);caption.append(title,actions); node.append(overlay,caption);
+    const info={node,overlay,title,playButton,focusButton,summary,handles:attachHandles(node,board)};
     info.frame=makeFrame(board,node); return info;
+  }
+  const buildDialog=document.getElementById('build-dialog');
+  let flushWorkspace=flush;
+  const canBuild=()=>editable && !editComment && runtime.artifact.owner && typeof runtime.buildVersion==='function';
+  function openBuild(board,trigger) {
+    if(!canBuild() || buildDialog.open)return;
+    const form=buildDialog.querySelector('form'), {target,check}=form.elements;
+    const heading=form.querySelector('h2'), label=form.querySelector('.build-board'), status=form.querySelector('.build-status');
+    const values=form.querySelector('.build-values'), submit=form.querySelector('[type=submit]'), cancel=form.querySelector('[type=button]');
+    let pinned, busy=false;
+    const guard=()=>{if(!canBuild() || !model.boards.includes(board))throw Error('The board changed. Cancel and open the current board to build it.');};
+    const shownVersion=()=>Math.max(modelVersion,expectedLocal);
+    form.reset(); values.hidden=true; values.open=false; target.readOnly=check.readOnly=false;
+    target.setCustomValidity('');check.setCustomValidity('');
+    heading.textContent='Build this version';label.textContent=board.title; target.value=model.reference?.targetSource || '';
+    submit.textContent='Review request'; status.textContent='Send a build request to the original Pi chat. No project files are changed here.';
+    const dismiss=()=>{if(!busy)buildDialog.close();};
+    cancel.onclick=dismiss;buildDialog.oncancel=e=>{if(busy)e.preventDefault();};
+    buildDialog.onclose=()=>{(trigger.isConnected?trigger:viewport).focus({preventScroll:true});};
+    target.oninput=check.oninput=e=>e.target.setCustomValidity('');
+    form.onkeydown=e=>{if(e.key==='Enter'&&(e.repeat||e.isComposing))e.preventDefault();};
+    form.onsubmit=async e=>{
+      e.preventDefault();if(busy)return;
+      const path=target.value.trim(), criterion=check.value.trim();
+      if(!pinned) {
+        if(/[\\:\x00-\x1f\x7f]/.test(path)||path.startsWith('~')||path.split('/').some(p=>!p||p==='.'||p==='..'))target.setCustomValidity('Use a file path relative to the project, such as src/screens/Inbox.tsx.');
+        if(!criterion)check.setCustomValidity('Describe one observable result.');
+        if(!form.reportValidity())return;
+      }
+      busy=submit.disabled=cancel.disabled=true;
+      try {
+        guard();status.textContent=pinned?'Sending request…':'Saving your edits…';
+        if(!await flushWorkspace())throw Error('Edits were not saved. Resolve the save conflict before sending.');
+        guard();
+        if(pinned) {
+          if(dirty||saving||pinned.version!==shownVersion())throw Error('The board changed since review. Cancel and review the current board.');
+          await runtime.buildVersion(pinned.decision,pinned.version);
+          buildDialog.close();flash(`Build request sent for ${board.title} · v${pinned.version}.`);
+        } else {
+          const version=shownVersion(), source=await runtime.readFile(board.file,{version});
+          guard();if(dirty||saving||version!==shownVersion())throw Error('The board changed while saving. Review it again.');
+          const tweaks=valuesFor(board,readControls(parseBoard(source)));
+          pinned={version,decision:{board:board.file,target:path,check:criterion,tweaks}};
+          target.value=path;check.value=criterion;target.readOnly=check.readOnly=true;
+          label.textContent=`${board.title} · v${version} · ${board.file}`;
+          values.hidden=!Object.keys(tweaks).length;values.querySelector('pre').textContent=JSON.stringify(tweaks,null,2);
+          heading.textContent='Review build request';heading.focus();
+          status.textContent='Confirm this saved board, target and check before sending to Pi.';submit.textContent='Send build request';
+        }
+      } catch(err) {status.textContent=err.status===409?'The version or owner changed. Cancel and review the current board.':err.message;}
+      finally {busy=submit.disabled=cancel.disabled=false;}
+    };
+    buildDialog.showModal();(matchMedia('(pointer:fine)').matches?target:heading).focus();
   }
   function attachHandles(node,item) {
     if (!editable) return [];
@@ -385,8 +494,8 @@
   }
   function updateBoardNode(info,board,z) {
     place(info.node,board); info.node.style.zIndex=z;
-    info.title.textContent=board.title; info.frame.title=board.title; info.badge.hidden=!board.interactive;
-    info.focusButton.setAttribute('aria-label',`Focus ${board.title}`); info.summary.setAttribute('aria-label',`Download or print ${board.title}`);
+    info.title.textContent=board.title; info.frame.title=board.title;
+    info.playButton.setAttribute('aria-label',`Play ${board.title}`);info.focusButton.setAttribute('aria-label',`Focus ${board.title}`); info.summary.setAttribute('aria-label',`Actions for ${board.title}`);
     info.node.hidden=Boolean(focused && board!==focused); layoutGuides(info,board);
     if (info.frame.hasAttribute('srcdoc') && !pendingFiles.has(board.file) && !saving && !info.playFrame) { setFrameSource(info.frame,board); info.frame.removeAttribute('srcdoc'); }
   }
@@ -446,19 +555,28 @@
       for(const handle of info.handles) handle.hidden=item!==selected||Boolean(live);
     }
   }
+  function mount(map,item,create) {
+    if(map.has(item))return map.get(item);
+    const info=create(item);info.node.hidden=true;map.set(item,info);
+    const decoded=images=>Promise.all(Array.from(images,image=>image.decode().catch(()=>{})));
+    if(info.frame) info.ready=new Promise(resolve=>info.frame.addEventListener('load',()=>{
+      const doc=info.frame.contentDocument;
+      resolve(doc && !info.node.hidden ? K.decodeVisible(doc) : decoded(doc?.images || []));
+    },{once:true}));
+    else if(item.kind==='image') info.ready=decoded(info.content.querySelectorAll('img'));
+    info.ready?.then(()=>{info.ready=null;});
+    world.append(info.node);return info;
+  }
   function render() {
     if (!model) return;
-    const boards=pageBoards(), notes=pageNotes(), items=new Set([...boards,...notes]);
-    for (const map of [nodes,noteNodes]) for (const [item,info] of map) if (!items.has(item)) { info.node.remove(); map.delete(item); }
-    boards.forEach((board,z)=>{
-      if(!nodes.has(board)){const info=boardNode(board);nodes.set(board,info);world.append(info.node);}
-      updateBoardNode(nodes.get(board),board,z+1);
-    });
-    notes.forEach((note,z)=>{
-      if(!noteNodes.has(note)){const info=noteNode(note);noteNodes.set(note,info);world.append(info.node);}
-      updateNoteNode(noteNodes.get(note),note,boards.length+z+1);
-    });
-    empty.hidden=items.size!==0; viewport.classList.toggle('focused',Boolean(focused));
+    const boards=pageBoards(), notes=pageNotes(), items=new Set([...model.boards,...model.notes]);
+    for (const map of [nodes,noteNodes]) for (const [item,info] of map) {
+      if (!items.has(item)) {info.node.remove();map.delete(item);}
+      else if(pageForNote(model,item)!==activePage)info.node.hidden=true;
+    }
+    boards.forEach((b,z)=>updateBoardNode(mount(nodes,b,boardNode),b,z+1));
+    notes.forEach((n,z)=>updateNoteNode(mount(noteNodes,n,noteNode),n,boards.length+z+1));
+    empty.hidden=boards.length+notes.length!==0; viewport.classList.toggle('focused',Boolean(focused));
     pagesUI(); decorateSelection(); renderInspector(); updateTweaks(); state(); geometry();
   }
   function selectField(name,values,current,change) {
@@ -466,32 +584,27 @@
     for(const value of values) field.append(new Option(value,value)); field.value=current;
     field.addEventListener('change',()=>change(field.value));label.append(field);return label;
   }
-  function field(parent,name,type,value,change,options={}) {
+  function field(parent,name,type,value,change,options={},event=type==='range'?'input':'change') {
     const label=(parent.ownerDocument || document).createElement('label'), input=label.ownerDocument.createElement('input');
-    label.className='canvas-field'; label.append(name,input); input.type=type; input.value=value ?? '';
+    label.className='canvas-field'; label.append(name,input); input.type=type;
     for(const [name,value] of Object.entries(options)) input[name]=value;
-    if(type==='checkbox') input.checked=Boolean(value);
-    input.addEventListener(type==='range'?'input':'change',()=>change(type==='checkbox'?input.checked:type==='number'||type==='range'?input.valueAsNumber:input.value));
+    if(type==='checkbox') input.checked=Boolean(value); else input.value=value ?? '';
+    input.addEventListener(event,()=>change(type==='checkbox'?input.checked:type==='number'||type==='range'?input.valueAsNumber:input.value));
     parent.append(label); return input;
   }
   function renameBoard(board) {
     if (!editable) return;
     const name=promptName('Artboard name',board.title); if(name) editBoard(board,{title:name});
   }
-  function renderInspector() {
-    inspector.hidden=!selected || !editable || Boolean(live) || Boolean(focused);
-    inspector.replaceChildren(); if(inspector.hidden) return;
-    const board=boardSelected(), item=selected;
-    inspector.append(el('h2','',board?'Artboard':item.kind[0].toUpperCase()+item.kind.slice(1)));
-    const toolbar=ui('div','canvas-item-actions'); inspector.append(toolbar);
-    if(board) {
-      toolbar.append(button('Rename',()=>renameBoard(board)),button('Duplicate',()=>duplicateBoard(board)),button('Bring front',()=>mutate({type:'order-board',file:board.file,value:'front'})),button('Send back',()=>mutate({type:'order-board',file:board.file,value:'back'})));
+  function boardActions(panel,board,menu) {
+      const action=(name,fn,attrs)=>button(name,()=>{menu.open=false;return fn();},attrs);
+      panel.append(action('Rename',()=>renameBoard(board)),action('Duplicate',()=>duplicateBoard(board)),action('Bring front',()=>mutate({type:'order-board',file:board.file,value:'front'})),action('Send back',()=>mutate({type:'order-board',file:board.file,value:'back'})),action('Delete',()=>{choose(board);deleteSelected();},{class:'canvas-danger'}),el('hr'));
       const names=model.pages.map((p,i)=>`${i+1} · ${p.name}`);
-      inspector.append(selectField('Page',names,names[model.pages.findIndex(p=>p.id===board.page)],value=>{
-        const id=model.pages[names.indexOf(value)].id; editBoard(board,{page:id}); switchPage(id); choose(board);
+      panel.append(selectField('Page',names,names[model.pages.findIndex(p=>p.id===board.page)],value=>{
+        const id=model.pages[names.indexOf(value)].id; editBoard(board,{page:id}); switchPage(id,()=>choose(board));
       }));
-      field(inspector,'Interactive','checkbox',board.interactive,v=>{editBoard(board,{interactive:v});if(!v&&live===board)stopPlay();});
-      const details=ui('details','canvas-guide-editor'), title=ui('summary','','Layout guides');details.append(title); inspector.append(details);
+      field(panel,'Interactive','checkbox',board.interactive,v=>editBoard(board,{interactive:v}));
+      const details=ui('details','canvas-guide-editor'), title=ui('summary','','Layout guides');details.append(title); panel.append(details,el('hr'));
       const g=board.guides||{};
       for (const [key,label] of [['columns','Columns'],['rows','Rows']]) {
         const group=g[key]||{}, set=(prop,value)=>{
@@ -506,7 +619,12 @@
       field(details,'Grid size (0 hides)','number',g.grid||0,v=>{
         if(Number.isFinite(v)){editBoard(board,{guides:{...board.guides,grid:Math.max(0,v)}},{repaint:false});layoutGuides(nodes.get(board),board);geometry();}
       },{min:0});
-    } else {
+  }
+  function renderInspector() {
+      inspector.hidden=!selected || !!boardSelected() || !editable || Boolean(live) || Boolean(focused);
+      inspector.replaceChildren(); if(inspector.hidden) return;
+      const item=selected; inspector.append(el('h2','',item.kind[0].toUpperCase()+item.kind.slice(1)));
+      const toolbar=ui('div','canvas-item-actions'); inspector.append(toolbar);
       const refresh=value=>{editNote(item,value,{repaint:false});updateNoteNode(noteNodes.get(item),item,noteNodes.get(item).node.style.zIndex);geometry();};
       if(textKinds.includes(item.kind)) {
         const text=ui('textarea');text.value=item.text;text.setAttribute('aria-label','Note text');
@@ -517,8 +635,7 @@
       if(!['sticky','image'].includes(item.kind)) field(inspector,'Colour','color',item.color || '#a24935',color=>refresh({color}));
       if([...shapeKinds,'pen'].includes(item.kind)) field(inspector,'Stroke','number',item.stroke||3,stroke=>{if(Number.isFinite(stroke))refresh({stroke:clamp(1,stroke,25)});},{min:1,max:25});
       if(item.kind==='image') field(inspector,'Alt text','text',item.text||'',text=>refresh({text}));
-    }
-    toolbar.append(button('Delete',deleteSelected,{class:'canvas-danger'}));
+      toolbar.append(button('Delete',deleteSelected,{class:'canvas-danger'}));
   }
 
   const touches = new Map();
@@ -589,11 +706,11 @@
     const point=coords(e); lastCursor=point;
     if(touches.has(e.pointerId)) touches.set(e.pointerId,point);
     if(pinch&&touches.size>=2) {
-      const p=span(); view=zoomAt(pinch.view,pinch.x,pinch.y,p.d/pinch.d);view.x+=p.x-pinch.x;view.y+=p.y-pinch.y;geometry();return;
+      const p=span(); view=zoomAt(pinch.view,pinch.x,pinch.y,p.d/pinch.d);view.x+=p.x-pinch.x;view.y+=p.y-pinch.y;queueCamera();return;
     }
     const g=gesture; if(!g||e.pointerId!==g.id) return;
     const pos=pointAt(view,...point);
-    if(g.type==='pan') {view.x=g.view.x+point[0]-g.point[0];view.y=g.view.y+point[1]-g.point[1];geometry();}
+    if(g.type==='pan') {view.x=g.view.x+point[0]-g.point[0];view.y=g.view.y+point[1]-g.point[1];queueCamera();}
     else if(g.type==='item') {
       const {frame,guides}=currentBox(g,pos), info=(g.board?nodes:noteNodes).get(g.item);
       g.box=frame;place(info.node,frame);showSnaps(guides);geometry();
@@ -627,15 +744,23 @@
     touches.delete(e.pointerId);if(touches.size<2)pinch=null;
     if(gesture?.id===e.pointerId)finishGesture(type!=='pointerup',coords(e));
   });
-  function wheel(e,anchor=coords(e)) {
-    if(gesture) return;
+  function pinchAt(factor,e,board) {
+    if (gesture || pinch || live) return;
+    // Iframe events use the displayed transform, not a wheel update still waiting for paint.
+    const anchor = board ? [painted.x+(board.x+e.clientX)*painted.scale, painted.y+(board.y+e.clientY)*painted.scale] : coords(e);
+    view=zoomAt(view,...anchor,factor); queueCamera();
+  }
+  function wheel(e,board) {
+    if (live || e.defaultPrevented || (!board && e.target.closest('.canvas-popup'))) return;
+    if (!(e.ctrlKey || e.metaKey) && e.target.closest?.('textarea,select,[contenteditable=true]')) return;
     e.preventDefault();
-    const intent=K.wheelIntent(e,viewport.clientHeight);
-    if(intent.zoom)zoomBy(intent.zoom,...anchor);
-    else {view.x-=intent.pan[0];view.y-=intent.pan[1];geometry();}
+    if (gesture || pinch) return;
+    const intent=K.wheelIntent(e,e.deltaMode===2 ? viewport.clientHeight : undefined);
+    if (intent.zoom) pinchAt(intent.zoom,e,board);
+    else {view.x-=intent.pan[0];view.y-=intent.pan[1];queueCamera();}
   }
   viewport.addEventListener('wheel',e=>wheel(e),{passive:false});
-  K.pinchGestures(viewport,(factor,e)=>zoomBy(factor,...coords(e)));
+  K.pinchGestures(viewport,(factor,e)=>pinchAt(factor,e));
   function addNote(note) {
     if(!editable) return;
     note={...note,page:activePage};selected=note;setTool('select');mutate({type:'add-note',value:note});
@@ -656,12 +781,12 @@
   function paste(e) {if(K.inputTarget(e.target))return;const file=[...e.clipboardData.files].find(f=>f.type.startsWith('image/'));if(file){e.preventDefault();addImage(file).catch(err=>flash(err.message));}}
   window.addEventListener('paste',paste);
   function keys(e,inBoard=false) {
-    if(e.defaultPrevented||e.isComposing||!model)return;
+    if(e.defaultPrevented||e.isComposing||!model||buildDialog.open)return;
     if(e.key==='Escape') {
       if(live){stopPlay();e.preventDefault();}else if(gesture){finishGesture(true);e.preventDefault();}else if(!K.inputTarget(e.target)){setTool('select');choose(focused||null);}
       return;
     }
-    if(K.inputTarget(e.target)||e.metaKey||e.ctrlKey||e.altKey)return;
+    if(K.inputTarget(e.target)||e.target.closest?.('summary')||e.metaKey||e.ctrlKey||e.altKey)return;
     if(e.code==='Space') {e.preventDefault();space=true;viewport.dataset.space='true';return;}
     if(e.key==='+'||e.key==='=') {e.preventDefault();zoomBy(1.2);}
     else if(e.key==='-') {e.preventDefault();zoomBy(1/1.2);}
@@ -759,26 +884,36 @@
   function updateStaticVars(info,values) {
     try { const root=info.frame.contentDocument.documentElement;for(const [key,value] of Object.entries(values))root.style.setProperty('--tweak-'+key,String(value)); } catch {/* navigating */}
   }
-  let previewBoard, shownTweaks;
-  async function liveFrame(board,asPlay) {
+  let previewBoard, previewSource, shownTweaks;
+  function showPreview(board,show) {
+    const info=nodes.get(board),frame=info?.tweakFrame;
+    if(!frame)return;
+    frame.hidden=!show || !frame.hasAttribute('data-ready');info.node.classList.toggle('previewing',!frame.hidden);
+  }
+  async function liveFrame(board,asPlay,spec,whenReady) {
     const info=nodes.get(board);if(!info)return;
     const previous=asPlay?info.playFrame:info.tweakFrame;
     if(previous)return previous;
     const frame=el('iframe',asPlay?'canvas-play-frame':'canvas-tweak-frame');frame.title=board.title+(asPlay?' — live':' — tweak preview');frame.sandbox='allow-scripts';
     if(!asPlay){frame.tabIndex=-1;frame.setAttribute('aria-hidden','true');}
-    info[asPlay?'playFrame':'tweakFrame']=frame;info.node.classList.toggle('playing',asPlay||!!info.playFrame);info.node.classList.toggle('previewing',!!info.tweakFrame);
-    info.frame.after(frame);
+    const key=asPlay?'playFrame':'tweakFrame';info[key]=frame;frame.hidden=true;
     try {
       const html=await standaloneBoard(board,{liveFrame:true});
-      if(!frame.isConnected)return;
+      if(info[key]!==frame || !info.node.isConnected)return;
+      frame.addEventListener('load',()=>{
+        if(info[key]!==frame)return;
+        if(whenReady){whenReady(frame);return;}
+        if(asPlay){frame.hidden=false;state();frame.focus();}
+        else {frame.dataset.ready='';showPreview(board,Boolean(tweaksPanel) && shownTweaks===board);sendTweaks(board,spec);}
+      },{once:true});
       frame.srcdoc=html;
-      if(asPlay)frame.addEventListener('load',()=>frame.focus(),{once:true});
-    } catch(e) { removeLive(board,asPlay);flash(e.message); }
+      if(asPlay)host.append(frame);else info.frame.after(frame);
+    } catch(e) { if(info[key]!==frame)return;if(asPlay && board===live)stopPlay();else removeLive(board,asPlay);flash(e.message); }
     return frame;
   }
   function removeLive(board,asPlay) {
     const info=nodes.get(board);if(!info)return;
-    const key=asPlay?'playFrame':'tweakFrame';info[key]?.remove();delete info[key];info.node.classList.toggle('playing',!!info.playFrame);info.node.classList.toggle('previewing',!!info.tweakFrame);
+    const key=asPlay?'playFrame':'tweakFrame';info[key]?.remove();delete info[key];if(!asPlay)info.node.classList.remove('previewing');
   }
   function sendTweaks(board,spec) {
     const info=nodes.get(board);if(!info)return;
@@ -786,52 +921,90 @@
     for(const frame of [info.playFrame,info.tweakFrame])frame?.contentWindow?.postMessage({kind:'pi-tweaks',values},'*');
   }
   function showTweaks(panel) {
-    if(tweaksPanel!==panel){ if(tweaksPanel)tweaksPanel.replaceChildren(); shownTweaks=null; }
-    tweaksPanel=panel; localTweaks.hidden=panel!==localTweaks; updateTweaks();
+    if(tweaksPanel!==panel){ tweaksTicket++; tweaksPanel?.replaceChildren(); shownTweaks=undefined; }
+    tweaksPanel=panel; localTweaks.hidden=panel!==localFields; localTweaksButton.setAttribute('aria-expanded',!localTweaks.hidden); updateTweaks();
   }
   async function updateTweaks() {
-    const panel=tweaksPanel, board=boardSelected()||focused, ticket=++tweaksTicket;
-    if(previewBoard&&(!panel||board!==previewBoard)) {removeLive(previewBoard,false);previewBoard=null;}
-    if(!panel||board===shownTweaks)return;
-    shownTweaks=board;
+    const panel=tweaksPanel, boards=pageBoards(), board=boardSelected()||focused||(boards.length===1?boards[0]:null);
+    if(previewBoard && board!==previewBoard){removeLive(previewBoard,false);previewBoard=previewSource=null;}
+    if(!panel){showPreview(board,false);return;}
+    if(board===shownTweaks){if(board)panel.querySelector('.tweak-title').textContent=board.title;return;}
     panel.replaceChildren();
-    if(!board){panel.append('Select an artboard to see its tweaks.');return;}
+    shownTweaks=board; const ticket=++tweaksTicket;
+    const title=el('h3','tweak-title',board?.title || 'No artboard selected');
+    const hint=el('p','tweak-hint',board?'Loading controls…':'Select an artboard on the canvas to see its controls.');
+    panel.append(title,hint);
+    if(!board)return;
     try {
-      const spec=readControls(parseBoard(await readBoard(board)));
-      if(ticket!==tweaksTicket&&(panel!==tweaksPanel||board!==(boardSelected()||focused)))return;
-      if(Object.keys(spec).length===0){panel.append('This artboard doesn’t declare any tweaks.');return;}
-      const header=panel.ownerDocument.createElement('p');header.className='muted';header.textContent=board.title;panel.append(header);
-      const current=valuesFor(board,spec);
+      const source=await readBoard(board);
+      if(ticket!==tweaksTicket)return;
+      if(previewBoard && source!==previewSource){removeLive(board,false);previewBoard=previewSource=null;}
+      const doc=parseBoard(source),spec=readControls(doc);
+      const scripted=doc.querySelector('script:not([type]),script[type="module"],script[type*="javascript" i],script[type*="ecmascript" i]');
+      if(!Object.keys(spec).length){hint.textContent='This artboard has no tweak controls.';return;}
+      hint.hidden=editable;hint.textContent='Read-only · Saved values for this artboard.';
+      const current=valuesFor(board,spec), groups=new Map();
+      const groupFor={range:'Parameters',number:'Parameters',boolean:'Options',enum:'Options',text:'Copy',color:'Color'};
+      const preview=()=>{
+        if(!scripted)return;
+        previewBoard=board;previewSource=source;liveFrame(board,false,spec);showPreview(board,true);
+      };
+      if(previewBoard===board || Object.entries(current).some(([key,v])=>v!==spec[key].default))preview();
       const change=(name,value)=>{
         if(!editable||typeof value==='number'&&!Number.isFinite(value))return;
         editBoard(board,{tweaks:{...board.tweaks,[name]:value}},{repaint:false});sendTweaks(board,spec);
+        preview();
       };
       for(const [name,c] of Object.entries(spec)) {
-        if(c.type==='enum') {
-          const label=panel.ownerDocument.createElement('label'),select=panel.ownerDocument.createElement('select');label.append(name,select);
-          for(const option of c.options){const opt=panel.ownerDocument.createElement('option');opt.value=opt.textContent=option;select.append(opt);}
-          select.value=current[name];select.disabled=!editable;select.addEventListener('change',()=>change(name,select.value));panel.append(label);
-        } else {
-          const input=field(panel,name,c.type==='boolean'?'checkbox':c.type,current[name],v=>change(name,v),{disabled:!editable,...(c.min!=null?{min:c.min,max:c.max,step:c.step}:{})});
-          if(c.type==='text'||c.type==='color')input.addEventListener('input',()=>change(name,input.value));
-          if(c.type==='range'){const output=panel.ownerDocument.createElement('output');output.value=input.value;input.after(output);input.addEventListener('input',()=>{output.value=input.value;});}
+        const words=name.replace(/[_-]+/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2');
+        const caption=words.charAt(0).toUpperCase()+words.slice(1);
+        const groupName=c.group || groupFor[c.type];
+        if(!groups.has(groupName)) {
+          const section=el('details','tweak-section');section.open=true;section.append(el('summary','',groupName));panel.append(section);groups.set(groupName,section);
         }
+        const row=el(c.type==='boolean'?'div':'label',`tweak-row tweak-${c.type}`);row.append(el('span','tweak-label',caption));groups.get(groupName).append(row);
+        if(c.type==='boolean') {
+          row.setAttribute('role','radiogroup');row.setAttribute('aria-label',caption);
+          for(const on of [false,true]) {
+            const option=el('label','tweak-choice'),radio=el('input');radio.type='radio';radio.name=`tweak-${name}`;radio.disabled=!editable;radio.checked=current[name]===on;
+            radio.addEventListener('change',()=>{if(radio.checked)change(name,on);});option.append(radio,el('span','',on?'On':'Off'));row.append(option);
+          }
+          continue;
+        }
+        const input=el(c.type==='enum'?'select':'input');input.disabled=!editable;input.setAttribute('aria-label',caption);
+        if(c.type==='enum')for(const value of c.options)input.append(new Option(value,value));
+        else input.type=c.type;
+        if(c.min!=null)Object.assign(input,{min:c.min,max:c.max,step:c.step});
+        input.value=current[name];row.append(input);
+        const readout=el('span','tweak-value');readout.setAttribute('aria-hidden','true');
+        if(c.type==='color'||c.type==='range')input.before(readout);
+        const paint=()=>{
+          if(c.type==='range')row.style.setProperty('--fill',`${100*(input.valueAsNumber-c.min)/(c.max-c.min)}%`);
+          readout.textContent=c.type==='color'?input.value.toUpperCase():input.value;
+        };
+        paint();input.addEventListener(c.type==='enum'||c.type==='number'?'change':'input',()=>{paint();change(name,c.min!=null?input.valueAsNumber:input.value);});
       }
-      previewBoard=board;if(live!==board){const frame=await liveFrame(board,false);frame?.addEventListener('load',()=>sendTweaks(board,spec),{once:true});}sendTweaks(board,spec);
-    } catch(e) { if(panel===tweaksPanel)panel.textContent=e.message; }
+    } catch(e) { if(ticket===tweaksTicket)hint.textContent=e.message; }
+  }
+  let incomingPlay;
+  function cancelIncomingPlay() {
+    if(incomingPlay){removeLive(incomingPlay,true);incomingPlay=null;}
   }
   function stopPlay() {
+    cancelIncomingPlay();
     if(!live)return;
-    removeLive(live,true);live=null;decorateSelection();renderInspector();state();viewport.focus({preventScroll:true});
+    const trigger=nodes.get(live)?.playButton;
+    removeLive(live,true);live=null;decorateSelection();renderInspector();state();trigger?.focus({preventScroll:true});
   }
   function startPlay(board) {
-    if(!board?.interactive){stopPlay();return;}
+    if(!board){stopPlay();return;}
     if(live!==board) {if(live)removeLive(live,true);live=board;}
     setTool('select');liveFrame(board,true);decorateSelection();renderInspector();state();
   }
   function play(board=targetBoard()) {
     if(live){stopPlay();return;}
-    if(!board?.interactive){flash('Select an interactive artboard to play.');return;}
+    if(!board){flash('This page has no artboard to play.');return;}
+    dismissMenus(null);if(tweaksPanel===localFields)showTweaks(null);
     choose(board);startPlay(board);
   }
   window.addEventListener('message',e=>{
@@ -841,16 +1014,30 @@
     try {
       const dest=new URL(e.data.href,new URL(boardURL(live.file),location.href)), target=model.boards.find(board=>new URL(boardURL(board.file),location.href).pathname===dest.pathname);
       if(dest.origin!==location.origin||!target||!target.interactive)return;
-      const wasFocused=Boolean(focused);
-      if(target.page!==activePage)switchPage(target.page);
-      if(wasFocused)setFocus(target);else reveal(target.file);
-      startPlay(target);
+      if(target===live){cancelIncomingPlay();return;}
+      cancelIncomingPlay();incomingPlay=target;
+      const wasFocused=Boolean(focused), pending=preparePage(target.page);
+      // Keep the current working page on screen while its linked page and editable boards load.
+      liveFrame(target,true,null,async frame=>{
+        await Promise.all(pending);
+        if(incomingPlay!==target || nodes.get(target)?.playFrame!==frame)return;
+        incomingPlay=null;
+        switchPage(target.page,()=>{
+          if(wasFocused)setFocus(target);else reveal(target.file);
+          frame.hidden=false;startPlay(target);frame.focus();
+        });
+      });
     } catch { /* not an artboard link */ }
   });
 
   function localVersion(next) {
     expectedLocal=Math.max(expectedLocal,next);sources.clear();if(!dirty&&!saving)render();
   }
+  function snapshotView() {
+    return model && {page:activePage, camera:{...view}, focused:focused?.file, selected:boardSelected()?.file,
+      overview:focused ? cameras.get(activePage) : undefined};
+  }
+  const validCamera = c => c && [c.x,c.y,c.scale].every(Number.isFinite) && c.scale>=minScale && c.scale<=maxScale;
   async function loadModel(next) {
     if(next&&next<=expectedLocal)return;
     const ticket=++loadTicket, version=next||runtime?.artifact.version;
@@ -859,18 +1046,28 @@
       if(ticket!==loadTicket||next&&next<=expectedLocal)return;
       if(next&&(dirty||saving)){flash('A newer version exists. Your unsaved edits are still here.');return;}
       const newModel=validate(source), oldModel=model;
-      const focusFile=focused?.file, selectedFile=boardSelected()?.file;
-      stopPlay();sources.clear();shownTweaks=null;
-      model=newModel;baselineSource=source;modelVersion=version;activePage=model.pages.some(p=>p.id===activePage)?activePage:model.pages[0].id;
+      const initial=!oldModel && window.frameElement?.piInitialCanvasView;
+      const saved=initial && newModel.pages.some(p=>p.id===initial.page) && validCamera(initial.camera) ? initial : null;
+      const focusFile=saved?.focused ?? focused?.file, selectedFile=saved?.selected ?? boardSelected()?.file;
+      delete document.documentElement.dataset.piViewReady;
+      stopPlay();sources.clear();shownTweaks=undefined;
+      model=newModel;baselineSource=source;modelVersion=version;activePage=saved?.page ?? (model.pages.some(p=>p.id===activePage)?activePage:model.pages[0].id);
       focused=model.boards.find(b=>b.file===focusFile&&b.page===activePage)||null;
       selected=model.boards.find(b=>b.file===selectedFile&&b.page===activePage)||focused;
-      runtime?.adoptVersion(next); render(); if(!oldModel)fit();
+      const keepCamera=saved && (!focusFile || focused) && (!selectedFile || selected?.file===selectedFile);
+      if(keepCamera){view={...saved.camera};if(validCamera(saved.overview))cameras.set(activePage,{...saved.overview});}
+      runtime?.adoptVersion(next); render(); if(!oldModel && !keepCamera)fit();
       document.title=`${runtime?.artifact.title||model.title} · Pi artifacts`;
       document.getElementById('error').hidden=true;
-    } catch(e) {const error=document.getElementById('error');error.textContent=`content.json — ${e.message}`;error.hidden=false;}
-    finally {host.setAttribute('aria-busy','false');}
+      // The canvas chrome is ready before its nested board HTML (and embedded raster).
+      // Hold staging only for boards and image notes in this camera's viewport.
+      await Promise.all([...nodes.values(),...noteNodes.values()].filter(i=>i.ready && K.inView(i.node)).map(i=>i.ready));
+      if(ticket===loadTicket)document.documentElement.dataset.piViewReady='true';
+    } catch(e) {if(ticket!==loadTicket)return;const error=document.getElementById('error');error.textContent=`content.json — ${e.message}`;error.hidden=false;document.documentElement.dataset.piViewReady='error';}
+    finally {if(ticket===loadTicket)host.setAttribute('aria-busy','false');}
   }
-  window.piCanvas=Object.freeze({zoomBy,fit,reveal,setTool,play,showTweaks,flush,workspaceSaved:localVersion,
+  window.piCanvas=Object.freeze({zoomBy,fit,reveal,setTool,play,showTweaks,flush,snapshotView,workspaceSaved:localVersion,
+    prepareBuild: fn=>{flushWorkspace=fn;},
     setCommenting: value=>{editComment=value;if(value){stopPlay();setTool('select');}},
     isBoardEditable: frame=>editable&&!editComment&&!live&&tool==='select'&&frame.isConnected&&!frame.closest('[hidden]'),
     capturePoint: (x,y)=>{const [wx,wy]=pointAt(view,x,y);return {selector:`[data-canvas-page=${JSON.stringify(activePage)}]`,x:wx,y:wy};},

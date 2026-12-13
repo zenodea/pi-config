@@ -1,0 +1,12 @@
+.opening-tiles { display:block; width:36px; height:36px; fill:var(--ink,CanvasText); pointer-events:none; }
+.opening-tiles rect { width:7.5px; height:7.5px; rx:1.6px; }
+@media(prefers-reduced-motion:no-preference) {
+  .opening-tiles rect { transform-box:fill-box; transform-origin:center; animation:opening-tile 1.45s ease-in-out infinite; }
+  .opening-tiles rect:nth-child(2) { animation-delay:-1.0875s; }
+  .opening-tiles rect:nth-child(3) { animation-delay:-.725s; }
+  .opening-tiles rect:nth-child(4) { animation-delay:-.3625s; }
+}
+@keyframes opening-tile {
+  0%,70%,100% { transform:scale(.68); opacity:var(--tile-low,.28); }
+  35% { transform:scale(1); opacity:1; }
+}

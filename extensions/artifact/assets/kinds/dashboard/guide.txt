@@ -1,4 +1,6 @@
 Write content.json as {title: string, updated: string, tiles: tile[]}; updated is a human-readable date/time.
+Lead with the metric or comparison that would change a decision. Give a trend room to breathe;
+use one table for comparable records rather than a number tile for each. Put units in labels.
 Each tile requires title: string, type: "number", "table", "bar", "line", or "text":
 - number: value: finite number, optional unit: string, delta: string or finite number.
 - table: columns: non-empty string[], rows: array of row arrays; one cell per column.

@@ -1,0 +1,33 @@
+.pi-review-marks { --review-highlight:color-mix(in srgb,var(--accent) 10%,var(--panel)); position:fixed; inset:auto; z-index:5; overflow:clip; pointer-events:none; }
+.pi-review-marks > svg,.pi-review-marks .review-labels { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.pi-review-marks > svg { fill:none; stroke:var(--accent); stroke-width:1.25; }
+.pi-review-marks g > rect { opacity:.76; }
+.pi-review-marks g > path { stroke-linecap:round; }
+.pi-review-marks g.focused > rect { opacity:1; stroke-width:2; }
+.pi-review-marks g.phrase > rect { stroke:none; fill:var(--accent); fill-opacity:.21; }
+.pi-review-marks .review-pick { stroke-width:2; stroke-dasharray:5 3; fill:var(--accent); fill-opacity:.08; }
+/* Keep the focused note's outline, but pause previews until the writer leaves its field. */
+.pi-review-marks:has(textarea:focus) .review-pick { visibility:hidden; }
+.review-labels { overflow:clip; }
+.review-labels.review-rail { overflow:hidden auto; scrollbar-width:none; overscroll-behavior:contain; }
+.review-labels .review-tag {
+  position:absolute; inset:0 auto auto 0; pointer-events:auto; display:flex; align-items:center; gap:6px;
+  box-sizing:border-box; min-width:0; min-height:0; overflow:hidden; padding:3px 8px 3px 4px;
+  border:1px solid color-mix(in srgb,var(--accent) 48%,var(--panel)); border-radius:7px; background:var(--panel); color:var(--ink);
+  box-shadow:var(--shadow); cursor:pointer; touch-action:manipulation; user-select:none; font:500 13px/1.3 var(--font-ui,system-ui),sans-serif; text-align:start;
+}
+.review-tag > :first-child { flex:none; display:grid; place-items:center; min-width:21px; height:21px; padding-inline:3px; border-radius:3px; background:var(--accent); color:var(--accent-ink,var(--panel)); font-weight:700; font-variant-numeric:tabular-nums; }
+button.review-tag > :last-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.review-labels label.review-tag { align-items:flex-start; padding:3px; gap:3px; cursor:text; }
+label.review-tag > span { font-size:11px; margin:3px 0 0 2px; }
+.review-tag textarea { display:block; flex:1; min-width:0; min-height:0; height:100%; margin:0; padding:3px 3px 0; resize:none; border:0; outline:0; background:transparent; color:var(--ink); font:400 14px/1.35 var(--font-ui,system-ui),sans-serif; }
+.review-tag textarea::placeholder { color:var(--muted); opacity:1; }
+.review-labels .review-tag:focus-within { border-color:var(--accent); background:var(--review-highlight); }
+@media (forced-colors:active) { .review-labels .review-tag:focus-within { outline:1px solid Highlight; } }
+@media (pointer:coarse) { .review-tag textarea { font-size:16px; } }
+@media (hover:hover) and (pointer:fine) {
+  .review-labels button.review-tag:hover { background:var(--review-highlight); }
+  .pi-review-marks:not(:has(textarea:focus)) g.over > rect { opacity:1; stroke-width:2; }
+}
+.review-labels button.review-tag:active { background:var(--review-highlight); box-shadow:inset 0 0 0 1px var(--accent); }
+@media (forced-colors:active) { .pi-review-marks > svg { stroke:Highlight; } }

@@ -66,6 +66,8 @@ export function kindFiles(name: string): KindFile[] | undefined {
 	// Only these fixed assets are served, even if a template accidentally references another file.
 	// Graph doesn't use the shared style or common script, but their old URLs still work.
 	const sources = ["../shared/style.css", "../shared/common.js", "./page.js"];
+	if (name === "canvas") sources.push("../shared/tweaks.css");
+	if (name === "document") sources.push("./markdown-it.min.js", "./footnote.min.js", "./mermaid.tiny.js");
 	if (name !== "graph") sources.push("../shared/schema.js");
 	if (name !== "diagram") sources.push("./page.css");
 	if (name === "graph") sources.push("./geometry.js");

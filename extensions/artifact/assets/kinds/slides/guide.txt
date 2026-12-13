@@ -7,7 +7,8 @@ Each slide requires title: string and layout: "title", "bullets", "code", "image
 - image: image: string (relative asset path); the slide title is its alt text.
 - two-column: left and right, each a string or string[] (bullets).
 Any slide can have notes: string. Use \n for line breaks inside JSON strings.
-Keep slides short enough to print. Include images in publish files. Do not supply
+Give each slide one claim. Use a comparison layout for two things the audience must weigh;
+put supporting detail in notes rather than shrinking the type. Keep slides short enough to print. Include images in publish files. Do not supply
 external URLs, absolute or parent paths, scripts, or secrets.
 
 Complete example:

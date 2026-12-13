@@ -7,45 +7,21 @@ import dashboard from '../extensions/artifact/assets/kinds/dashboard/page.js';
 import edit from '../extensions/artifact/assets/kinds/shared/kind-edit.js';
 
 const content = (kind, ext = 'json') => readFileSync(new URL(`../test/fixtures/artifacts/${kind}/content.${ext}`, import.meta.url), 'utf8');
-// The markdown renderer emits a closed subset of HTML. This creates the DOM
-// shape consumed by serialize() without making Node depend on a browser package.
-function dom(html) {
-  const decode = text => text.replace(/&(amp|lt|gt|quot|#39);/g, (_, x) => ({amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'"})[x]);
-  const element = (name, attrs = {}) => ({localName: name, childNodes: [], getAttribute: k => attrs[k] ?? null,
-    get textContent() { return this.childNodes.map(child => child.textContent).join(''); },
-    get rows() { return this.childNodes.flatMap(c => c.localName === 'tr' ? [c] : c.rows ?? []); },
-    get cells() { return this.childNodes.filter(c => ['td', 'th'].includes(c.localName)); },
-  });
-  const root = element('article'), stack = [root];
-  for (const part of html.matchAll(/<\/?[\w-]+(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?\s*\/?>|[^<]+/gs)) {
-    if (part[0].startsWith('</')) { stack.pop(); continue; }
-    if (!part[0].startsWith('<')) { stack.at(-1).childNodes.push({nodeType: 3, textContent: decode(part[0])}); continue; }
-    const name = part[0].match(/^<([\w-]+)/)[1];
-    const attrs = Object.fromEntries([...part[0].matchAll(/([\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, decode(value)]));
-    const node = element(name, attrs); stack.at(-1).childNodes.push(node);
-    if (!['img', 'br', 'hr'].includes(name) && !part[0].endsWith('/>')) stack.push(node);
-  }
-  return root;
+// The source editor splices changes directly into the author's Markdown; no DOM round-trip.
+const md = content('document', 'md') + '\n<!-- pi-page-overrides:W10= -->';
+assert.doesNotMatch(doc.markdown(md).html, /pi-page-overrides/);
+const advanced = 'Title\r\n=====\r\n\n- [x] ~~done~~  \r\n\r[reference]: label.md "title"\n\n~~~~mermaid\r\nflowchart LR\r\nA --> B\r\n~~~~';
+for (const [before, after] of [['Title', 'Edited title'], ['\n~~~~', '\n\n~~~~'], ['label.md', 'label 2.md'], ['A --> B', 'A --> C'], ['~~~~mermaid', '~~~~mermaid']]) {
+  const edited = advanced.replace(/\r\n?/g, '\n').replace(before, after);
+  assert.equal(doc.sourceEdit(advanced, edited).replace(/\r\n?/g, '\n'), edited);
+  if (before !== '\n~~~~') assert.equal(doc.sourceEdit(advanced, edited), advanced.replace(before, after));
 }
-const md = content('document', 'md');
-const initial = doc.markdown(md);
-const clean = doc.serialize(dom(initial.html));
-const legacy = doc.markdown(md + '\n<!-- pi-page-overrides:W10= -->');
-assert.equal(doc.serialize(dom(legacy.html)), clean); // old documents still open and save as ordinary Markdown
-assert.doesNotMatch(clean, /<\/?(?:p|thead|strong|div|aside)\b|pi-page-overrides/);
-assert.equal(doc.markdown(clean).html, initial.html);
-assert.deepEqual(doc.markdown(clean).headings, initial.headings);
-for (const [inner, expected] of [
-  ['<h2>Edited title</h2><div>Plain <b>bold</b> <i>italic</i></div>', '<h2 id="section-edited-title">Edited title</h2><p>Plain <strong>bold</strong> <em>italic</em></p>'],
-  ['<p>1. Not a list</p><p># Not a heading</p><p>--- not a rule</p><p>&gt; Not a quote</p>', '<p>1. Not a list</p><p># Not a heading</p><p>--- not a rule</p><p>&gt; Not a quote</p>'],
-  ['<p><a href="notes.md">Notes</a><img src="assets/route.png" alt="Route"></p><pre><code>a;\n```\nb;</code></pre>', '<p><a href="notes.md">Notes</a><img src="assets/route.png" alt="Route"></p><pre><code>a;\n```\nb;</code></pre>'],
-]) assert.equal(doc.markdown(doc.serialize(dom(inner))).html, expected);
 for (const type of ['bar', 'line', 'pie']) {
   const source = `\`\`\`chart\n${JSON.stringify({type, series: [{label: '<b>unsafe</b>', value: 3}, {label: 'B', value: 1}]})}\n\`\`\`\n`;
   const out = doc.markdown(source).html;
   assert.match(out, new RegExp(`${type} chart`)); assert.match(out, /<table>/);
   assert.doesNotMatch(out, /<b>unsafe/);
-  assert.equal(doc.markdown(doc.serialize(dom(out))).html, out);
+  assert.equal(doc.sourceEdit(source, source), source);
 }
 assert.throws(() => doc.tabs('{"tabs":[{"title":"Duplicate","file":"main.md"},{"title":"Duplicate","file":"main.md"}]}'), /tabs\[1\]\.file/);
 assert.deepEqual(doc.tabs('{"tabs":[{"title":"Main","file":"content.md"},{"title":"Supplement","file":"tabs/extra.md"}]}').map(t => t.file), ['content.md', 'tabs/extra.md']);
@@ -91,4 +67,4 @@ await new Promise(resolve => setTimeout(resolve, 25));
 assert.deepEqual(writes, [{'content.md': '# final', 'content.json': '{}'}]);
 assert.equal(queue.dirty, false);
 queue.stop();
-console.log('Markdown round trips, deck and whiteboard edits, dashboard layout, and coalesced saves passed.');
+console.log('Markdown source fidelity, deck and whiteboard edits, dashboard layout, and coalesced saves passed.');

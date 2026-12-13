@@ -1,12 +1,18 @@
-Write content.md as UTF-8 Markdown. Use # headings (1–6), **bold**, *emphasis*,
+Write content.md as UTF-8 Markdown. CommonMark and GFM features include reference links,
+strikethrough (~~removed~~), task lists (- [x] Done), and tables. Footnotes use [^name]
+and a separate [^name]: definition. Raw HTML is shown as text. Use # headings (1–6), **bold**, *emphasis*,
 `inline code`, blank lines between paragraphs, and - or 1. lists (indent nested items).
 Tables use | columns | with a --- separator row; add a colon for alignment.
 Fence code with triple backticks and an optional language. Start quotes with >;
 put > [!NOTE] on the first line for a callout (TIP, IMPORTANT, WARNING, CAUTION also work).
 Use [label](relative-file) for links and ![alt](relative-image) for images. Heading links
 look like #section-next-steps: lowercase words joined by hyphens; duplicates get -2, -3.
-Include relative assets in publish files. Do not use raw HTML, external URLs,
-absolute or parent paths, scripts, or secrets. The page adds navigation and comments.
+Include relative assets in publish files. HTTPS links open in a new tab only if followed;
+external images aren’t loaded. Do not use raw HTML, absolute or parent file paths,
+scripts, or secrets. The page adds navigation and comments.
+
+Put the finding or decision in the opening paragraph. Use headings that a reader can navigate
+by, a table for like-for-like comparisons, and a callout only for something easy to miss.
 
 Complete example:
 ````md
@@ -42,8 +48,18 @@ printf '%s\n' 'cedar-loop'
 2. Record any closures in `field-notes.txt`.
 ````
 
-The user can type and format in place, reorder blocks, manage tabs, print,
-and start or resolve comments on selected text. Read the current versions of
+Use a fenced mermaid block for diagrams, e.g.:
+```mermaid
+flowchart LR
+  Plan --> Build --> Review
+```
+The page renders diagrams locally. Use flowchart, sequenceDiagram, stateDiagram-v2,
+classDiagram, or another Mermaid Tiny diagram type. Architecture, mindmap, and KaTeX
+aren’t included. Invalid/unsupported diagrams show their source rather than a blank box.
+
+Select Edit Markdown to edit the exact source, including fences and reference definitions;
+Preview document returns to the rendered page. The user can paste images in the source
+editor, manage tabs, print, and start or resolve comments on selected preview text. Read the current versions of
 content.md and the relevant tabs and the open comments before republishing.
 For multiple tabs, map content.json in files with {"tabs":[{"title":"Main",
 "file":"content.md"},{"title":"Appendix","file":"appendix.md"}]}; map each extra

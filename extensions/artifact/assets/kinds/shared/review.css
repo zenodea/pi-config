@@ -1,0 +1,6 @@
+/* The only review chrome outside the annotations themselves. */
+.review-send { position:absolute; z-index:8; right:max(14px,env(safe-area-inset-right)); bottom:max(14px,env(safe-area-inset-bottom)); padding:7px 14px; min-height:36px; border:0; border-radius:8px; background:var(--accent); color:var(--accent-ink,var(--panel)); font-weight:650; box-shadow:var(--shadow); touch-action:manipulation; }
+@media (hover:hover) and (pointer:fine) { .review-send:not(:disabled):hover { background:color-mix(in srgb,var(--accent) 90%,var(--ink)); } }
+.review-send:not(:disabled):active { background:var(--accent); scale:.98; }
+@media (pointer:coarse) { .review-send { min-height:44px; } }
+@media print { .review-send { display:none; } }

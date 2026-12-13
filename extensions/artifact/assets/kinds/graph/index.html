@@ -9,13 +9,12 @@
   <script defer src="./page.js"></script>
 </head>
 <body class="kind-graph">
-  <svg id="board" tabindex="0" role="application" aria-label="Graph board"></svg>
-  <header id="bar" aria-label="Artifact controls">
-    <a class="brand" href="/" aria-label="All artifacts" title="All artifacts"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12a9 9 0 0 1 18 0Z"/></svg></a>
-    <span id="title"></span>
-  </header>
-  <p id="hint" hidden>Double-click to add a box. Drag from a dot on a box to connect it. Press Enter twice to ask pi to check.</p>
-  <div id="talk">
+  <div class="graph-tools palette" id="tools" role="group" aria-label="Drawing tools" data-pi-ui hidden></div>
+  <svg id="board" tabindex="0" role="application" aria-label="Graph board" aria-description="Use brackets to select an item, arrow keys to move it, and Enter to edit. Double-click empty space to add a box."></svg>
+  <p id="tool-hint" role="status" data-pi-ui></p>
+  <p id="hint" hidden><strong>Start with a shape</strong>Pick a tool above, or double-click here to add a box.</p>
+  <div class="graph-tools history" id="history" role="group" aria-label="Drawing actions" data-pi-ui hidden><select id="reshape" aria-label="Change selected shape" title="Change selected shape" hidden></select></div>
+  <div id="talk" data-pi-ui>
     <p id="reply" hidden></p>
     <input id="ask" type="text" autocomplete="off" spellcheck="false" placeholder="Ask pi, or press Enter to check" aria-label="Ask pi">
   </div>

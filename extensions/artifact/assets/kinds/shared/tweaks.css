@@ -1,0 +1,34 @@
+/* The shell and standalone canvas use the same controls. Keep authored values legible over the fill. */
+.tweaks { --tweak-row:color-mix(in srgb,currentColor 6%,transparent); --tweak-fill:color-mix(in srgb,currentColor 15%,transparent); --tweak-line:color-mix(in srgb,currentColor 12%,transparent); font-size:13px; }
+.tweaks .tweak-title { margin:0; padding:0 2.5rem 0 1px; min-height:26px; font-size:15px; line-height:1.4; font-weight:650; letter-spacing:-.015em; overflow-wrap:anywhere; }
+.tweaks .tweak-hint { margin:5px 0 0; color:var(--muted,var(--quiet)); font-size:13px; }
+.tweak-section { border-top:1px solid var(--tweak-line); margin-top:9px; padding-top:3px; }
+.tweaks .tweak-section > summary { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:30px; padding:2px; border:0; background:transparent; list-style:none; font-size:12px; font-weight:650; color:var(--muted,var(--quiet)); cursor:pointer; overflow-wrap:anywhere; }
+.tweak-section > summary::-webkit-details-marker { display:none; }
+.tweak-section > summary::after { content:''; width:6px; height:6px; margin-inline:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; rotate:-45deg; flex:none; }
+.tweak-section[open] > summary::after { rotate:45deg; }
+.tweaks .tweak-row { display:flex; position:relative; align-items:center; gap:5px; width:100%; min-height:34px; margin:3px 0 0; padding:4px 8px; border:0; border-radius:7px; background:var(--tweak-row); }
+.tweak-label { min-width:0; flex:1; overflow-wrap:anywhere; }
+.tweak-value { flex:none; font-variant-numeric:tabular-nums; font-family:var(--font-mono,ui-monospace,monospace); font-size:.94em; }
+.tweaks .tweak-row.tweak-range { background:linear-gradient(to right,var(--tweak-fill) var(--fill),transparent var(--fill)),var(--tweak-row); }
+.tweaks .tweak-range input,.tweaks .tweak-choice input { position:absolute; inset:0; width:100%; height:100%; max-width:none; min-height:0; margin:0; opacity:0; cursor:pointer; }
+.tweaks .tweak-range input { touch-action:pan-y; cursor:ew-resize; }
+.tweaks .tweak-boolean { gap:0; padding-right:3px; }
+.tweaks .tweak-choice { display:grid; place-items:center; position:relative; padding:3px 6px; min-width:30px; min-height:26px; margin:0; border:0; border-radius:4px; }
+.tweaks .tweak-choice:has(:checked) { background:var(--tweak-fill); font-weight:650; }
+.tweaks .tweak-color input { width:22px; height:22px; padding:0; border:0; border-radius:4px; background:transparent; cursor:pointer; }
+.tweak-color input::-webkit-color-swatch-wrapper { padding:0; }
+.tweak-color input::-webkit-color-swatch { border:1px solid var(--tweak-line); border-radius:4px; }
+.tweaks .tweak-row :is(input[type=text],input[type=number],select) { width:52%; min-width:0; padding:3px 5px; color:inherit; background:transparent; border:0; border-radius:3px; font:inherit; text-align:end; }
+.tweaks .tweak-row:has(input:focus-visible) .tweak-label,.tweaks :is(summary,select):focus-visible,.tweaks .tweak-choice:has(:focus-visible) > span { text-decoration:underline; text-underline-offset:3px; }
+.tweaks .tweak-row:has(:disabled) { color:var(--muted,var(--quiet)); }
+.tweaks input:disabled { cursor:default; }
+@media (pointer:coarse) {
+  .tweaks :is(.tweak-section > summary,.tweak-row,.tweak-choice) { min-height:44px; }
+  .tweaks .tweak-choice { min-width:44px; }
+  .tweaks .tweak-row :is(input,select) { font-size:16px; }
+}
+@media (forced-colors:active) {
+  .tweaks .tweak-row { border:1px solid ButtonText; }
+  .tweaks .tweak-choice:has(:checked) { color:HighlightText; background:Highlight; forced-color-adjust:none; }
+}

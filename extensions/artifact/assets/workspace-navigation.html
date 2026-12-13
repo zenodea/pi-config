@@ -1,0 +1,79 @@
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="strict-origin">
+<style>
+/* The same canvas color as the destination, even before its stylesheet and app arrive. */
+html { color-scheme:light dark; --pi-fallback:#f5f4ef; background-color:var(--bg,var(--pi-fallback)); }
+@media(prefers-color-scheme:dark) { html { --pi-fallback:#171c19; } }
+html.pi-workspace { background-color:var(--paper,var(--pi-fallback)); }
+#pi-library-error { position:fixed; z-index:10; bottom:1rem; left:1rem; padding:.6rem 1rem; border-radius:.5rem; color:var(--ink,CanvasText); background:var(--paper,Canvas); font:14px system-ui; }
+/*pi-palette*/
+@view-transition { navigation:auto; }
+/* Keep the old snapshot opaque: two translucent pages would expose the browser canvas. */
+::view-transition-group(root),::view-transition-old(root) { animation:none; }
+::view-transition-new(root) { mix-blend-mode:normal; animation:pi-page-in 160ms cubic-bezier(.22,.68,.24,1) both; }
+html[data-pi-hold]::view-transition-new(root) { animation-play-state:paused; }
+@keyframes pi-page-in { from { opacity:0; } to { opacity:1; } }
+@media(prefers-reduced-motion:reduce) { ::view-transition-new(root) { animation-duration:1ms; } }
+</style>
+<script>
+(() => {
+  const root=document.documentElement, key='pi:library-click';
+  function returning() {
+    if (location.pathname!=='/') return;
+    const entry=window.navigation?.activation, previous=entry?.from?.url || document.referrer;
+    const url=previous && new URL(previous,location.href);
+    let clicked=false;
+    try { const age=Date.now()-Number(sessionStorage.getItem(key)); sessionStorage.removeItem(key); clicked=age>=0 && age<5000; } catch {}
+    if (clicked || history.state?.library || (entry?.navigationType!=='reload' && url?.origin===location.origin && /^\/a\//.test(url.pathname)) || entry?.navigationType==='traverse' || performance.getEntriesByType('navigation')[0]?.type==='back_forward') root.dataset.piReturn='';
+  }
+  returning();
+  // A native navigation carries browser proof of a user gesture. A runtime fetch cannot launch a terminal.
+  window.piOpenChat = id => new Promise((resolve,reject) => {
+    const frame = document.createElement('iframe'), form = document.createElement('form');
+    frame.hidden = form.hidden = true;
+    form.target = frame.name = 'pi-chat-' + crypto.randomUUID();
+    form.method = 'post'; form.action = `/a/${id}/_open-chat`;
+    function finish(message) {
+      clearTimeout(timer); frame.remove(); form.remove();
+      if (message) reject(Error(message)); else resolve();
+    }
+    const timer = setTimeout(() => finish('Could not reach Pi. Check your local session.'),10000);
+    document.body.append(frame,form);
+    frame.onload = () => {
+      const doc = frame.contentDocument;
+      if (doc?.URL === 'about:blank') return;
+      const result = doc?.body?.textContent?.trim();
+      if (result === 'focused' || result === 'resumed') finish();
+      else finish(result === 'unavailable' ? 'This chat is not available on this machine.' : 'Could not open Pi chat. Try again from the local gallery.');
+    };
+    form.submit();
+  });
+  /*library-return*/
+  // When navigation.activation.from is empty, remember only an explicit
+  // same-tab library click, not a URL, content, or credential. Direct and new-tab arrivals still stagger.
+  const remember=()=>{ try { sessionStorage.setItem(key,String(Date.now())); } catch {} };
+  if (window.navigation) navigation.addEventListener('navigate',e=>{
+    const to=new URL(e.destination.url);
+    if (location.pathname!=='/' && !e.destination.sameDocument && to.origin===location.origin && to.pathname==='/') remember();
+  });
+  else addEventListener('click',e=>{
+    if (location.pathname==='/' || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const link=e.composedPath().find(el=>el.localName==='a');
+    if (link?.origin===location.origin && link.pathname==='/' && !link.target) remember();
+  },true);
+  addEventListener('pageshow',e=>{ if(e.persisted && location.pathname==='/') root.dataset.piReturn=''; });
+  addEventListener('pagereveal',event=>{
+    if (!event.viewTransition) return;
+    if (location.pathname==='/') { returning(); return; }
+    const ready=()=>root.hasAttribute('data-pi-view-ready') && root.dataset.piViewReady!=='pending';
+    if (ready()) return;
+    root.dataset.piHold='';
+    const reveal=()=>{ clearTimeout(limit); observer.disconnect(); delete root.dataset.piHold; };
+    const observer=new MutationObserver(()=>{ if (ready()) reveal(); });
+    observer.observe(root,{attributes:true,attributeFilter:['data-pi-view-ready']});
+    // On a stalled native navigation, release the old snapshot to the named loading UI.
+    const limit=setTimeout(reveal,4000);
+    event.viewTransition.finished.then(reveal,reveal);
+  });
+})();
+</script>

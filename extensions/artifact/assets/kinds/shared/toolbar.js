@@ -5,6 +5,14 @@
     const m = value.match(/rgba?\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)/);
     return m ? '#' + m.slice(1, 4).map(x => Number(x).toString(16).padStart(2, '0')).join('') : '#000000';
   };
+  // Center on the actual trigger (not the toolbar); keep the origin there even at a viewport edge.
+  function alignMenu(menu) {
+    const trigger = menu.querySelector('summary').getBoundingClientRect();
+    const width = menu.lastElementChild.offsetWidth, center = trigger.left + trigger.width/2;
+    const left = Math.max(6, Math.min(center - width/2, innerWidth - width - 6));
+    menu.style.setProperty('--popup-offset', `${left - menu.getBoundingClientRect().left}px`);
+    menu.style.setProperty('--popup-origin', `${center - left}px`);
+  }
   function create(root, editor) {
     const node = document.createElement('div'); node.className = 'pi-editor-toolbar'; node.hidden = true;
     node.setAttribute('role', 'group'); node.setAttribute('aria-label', 'Element tools'); root.append(node);
@@ -50,6 +58,7 @@
     items.className = 'pi-editor-menu'; menu.append(summary, items); tools.append(menu);
     const properties = button('Properties…', 'Properties… (Shift+P)', () => { menu.open = false; editor.toggleProperties(); }, items);
     properties.setAttribute('aria-keyshortcuts', 'Shift+P'); properties.setAttribute('aria-controls', 'pi-element-properties');
+    menu.addEventListener('toggle', () => { if (menu.open) alignMenu(menu); });
     menu.addEventListener('keydown', e => { if (e.key === 'Escape' && menu.open) { e.stopPropagation(); menu.open = false; summary.focus(); } });
     for (const [name, fn] of [['Duplicate', editor.duplicate], ['Delete', editor.remove], ['Wrap in stack', () => editor.wrap('stack')], ['Wrap in grid', () => editor.wrap('grid')], ['Copy', editor.copy], ['Paste', editor.paste], ['Bring forward', editor.forward], ['Send backward', editor.backward]]) {
       button(name, name, () => { menu.open = false; fn(); }, items);
@@ -82,7 +91,8 @@
       node.classList.toggle('pi-editor-menu-up', top + height + 230 > stage.bottom);
       node.style.left = `${Math.max(stage.left + 6, Math.min(rect.left, stage.right - width - 6))}px`;
       node.style.top = `${top}px`;
+      if (menu.open) alignMenu(menu);
     }};
   }
-  window.ArtifactEditToolbar = Object.freeze({create});
+  window.ArtifactEditToolbar = Object.freeze({create, alignMenu});
 })();

@@ -8,18 +8,19 @@ button.pi-editor-grip { position: absolute; width: 12px; height: 12px; min-width
 .pi-editor-grip-x { right: -6px; top: calc(50% - 6px); cursor: ew-resize; }
 .pi-editor-grip-y { bottom: -6px; left: calc(50% - 6px); cursor: ns-resize; }
 .pi-editor-grip-xy { right: -6px; bottom: -6px; cursor: nwse-resize; }
-.pi-editor-toolbar, .pi-editor-inspector { color: var(--ink, CanvasText); background: var(--surface, var(--panel, Canvas)); font: 12px/1.4 system-ui, sans-serif; }
+.pi-editor-toolbar, .pi-editor-inspector { color: var(--ink, CanvasText); background: var(--surface, var(--panel, Canvas)); font: 13px/1.4 var(--font-ui, system-ui), sans-serif; font-kerning:normal; }
 .pi-editor-toolbar { position: fixed; border: 1px solid var(--line, #82828a); border-radius: 9px; box-shadow: 0 6px 22px #0004; padding: 4px; pointer-events: auto; }
 .pi-editor-toolbar input[type=color] { width: 28px; height: 28px; padding: 3px; cursor: pointer; }
 .pi-editor-toolbar nav, .pi-editor-actions { display: flex; gap: 3px; flex-wrap: wrap; align-items: center; }
 .pi-editor-toolbar nav { gap: 1px; max-height: 48px; overflow: auto; margin: 0 0 3px; }
-.pi-editor-toolbar nav button { font-family: ui-monospace, monospace; padding: 1px 3px; }
+.pi-editor-toolbar nav button { font-family:"MonoLisaCode", "MonoLisa Code", ui-monospace, monospace; padding: 1px 3px; }
 .pi-editor-toolbar nav button + button::before { content: '› '; }
 .pi-editor-toolbar button, .pi-editor-toolbar select, .pi-editor-toolbar summary { font-size: 11px; padding: 3px 6px; min-height: 24px; }
 .pi-editor-toolbar summary { display: block; cursor: pointer; }
 .pi-editor-toolbar details { position: relative; }
-.pi-editor-menu { position: absolute; right: 0; top: calc(100% + 5px); min-width: 136px; max-height: min(65vh, 300px); overflow: auto; background: var(--surface, var(--panel, Canvas)); border: 1px solid var(--line, #82828a); box-shadow: 0 6px 22px #0004; border-radius: 9px; padding: 4px; }
-.pi-editor-menu-up .pi-editor-menu { top: auto; bottom: calc(100% + 5px); }
+.pi-editor-menu { position: absolute; left:var(--popup-offset,0px); top:calc(100% + 5px); min-width:136px; width:max-content; max-height: min(65vh, 300px); overflow: auto; background: var(--surface, var(--panel, Canvas)); border: 1px solid var(--line, #82828a); box-shadow: 0 6px 22px #0004; border-radius: 9px; padding: 4px; }
+.pi-editor-menu { transform-origin:var(--popup-origin,50%) top; }
+.pi-editor-menu-up .pi-editor-menu { top:auto; bottom:calc(100% + 5px); transform-origin:var(--popup-origin,50%) bottom; }
 .pi-editor-menu > button { display: block; text-align: left; width: 100%; }
 .pi-editor-history { display: flex; gap: 4px; padding-top: 3px; }
 .pi-editor-inspector { box-sizing: border-box; width: min(246px, 84vw); flex: none; overflow: auto; min-height: 0; border-left: 1px solid var(--line, #82828a); }
@@ -27,7 +28,11 @@ button.pi-editor-grip { position: absolute; width: 12px; height: 12px; min-width
 .pi-editor-inspector h2 { margin:0; font-size:13px; }
 .pi-editor-inspector details { border-top:1px solid var(--line, #82828a); }
 .pi-editor-inspector summary { padding:8px 11px; font-weight:600; cursor:pointer; }
-.pi-editor-inspector summary:hover { background:var(--select); }
+@media (hover:hover) and (pointer:fine) { .pi-editor-inspector summary:hover { background:var(--select); } }
+@media (pointer:coarse) {
+  .pi-editor-toolbar :is(summary,button,select), .pi-editor-inspector :is(summary,button,select) { min-height:44px; min-width:44px; }
+  .pi-editor-inspector .pi-property :is(input,select) { font-size:16px; }
+}
 .pi-property-fields { padding:0 11px 8px; }
 .pi-property { display:grid; grid-template-columns:minmax(60px, 42%) minmax(0, 1fr); gap:6px; align-items:center; margin:4px 0; }
 .pi-property-value { display:flex; align-items:center; min-width:0; gap:4px; }

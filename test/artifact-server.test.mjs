@@ -7,6 +7,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { Store, validateId } from "../extensions/artifact/store.ts";
 import { palette, savePalette } from "../extensions/artifact/theme.ts";
 
@@ -211,7 +212,7 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 		const tokenized = `${path}?t=${daemon.token}`;
 		const first = await c.ask(200, "GET", tokenized);
 		assert.match(first.text, /Second version/);
-		assert.match(first.text, /<head><link rel="icon"[^>]*><meta name="pi-artifact" data-id="[A-Za-z0-9]{22}" data-kind="html" data-version="2" data-historical="false" data-mode="page" data-path="index.html" data-title="A &lt;Pinned&gt; page"><script src="\/_runtime.js"><\/script><script src="\/_errors.js"><\/script><title>/);
+		assert.match(first.text, /<head><link rel="icon"[^>]*><meta name="pi-artifact" data-id="[A-Za-z0-9]{22}" data-kind="html" data-version="2" data-historical="false" data-mode="page" data-path="index.html" data-owner="session-A" data-title="A &lt;Pinned&gt; page"><script src="\/_runtime.js"><\/script><script src="\/_errors.js"><\/script><title>/);
 		assert.match(first.headers["content-security-policy"], /^default-src 'self'.*frame-ancestors 'none'/);
 		assert.equal(first.headers["cache-control"], "no-store");
 		assert.equal(first.headers["x-content-type-options"], "nosniff");
@@ -243,9 +244,21 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 		savePalette(f.dir, { bg: "#252623", surface: "#2f312c", alt: "#383b35", border: "#5b5e5a", muted: "#918d80", text: "#f1e9d2", accent: "#8fb573", danger: "#e75a7c" });
 		assert.match((await c.ask(200, "GET", "/_shell.css")).text, /:root,:host,\.kind-canvas\{.*--paper:#2f312c;.*--accent:#8fb573;.*\}\n$/);
 		assert.match((await c.ask(200, "GET", "/_kinds/document/style.css")).text, /--bg:#252623;/);
-		assert.match((await c.ask(200, "GET", "/")).text, /--card:#2f312c;[^<]*<\/style><\/head>/);
+		assert.match((await c.ask(200, "GET", "/_base.css")).text, /--paper:#2f312c;/);
 		const gallery = (await c.ask(200, "GET", "/")).text;
+		assert.match(gallery, /<link rel="stylesheet" href="\/_base\.css">/);
 		assert.ok(gallery.includes(tokenized));
+		assert.ok(gallery.includes(`src="${path}v/2/_preview"`));
+		const cover = await c.ask(200, "GET", `${path}v/2/_preview`);
+		assert.match(cover.headers["content-type"], /^image\//);
+		assert.match(cover.headers["content-security-policy"], /default-src 'none'.*img-src data:; sandbox; frame-ancestors 'none'/);
+		await c.ask(405, "GET", `${path}_opened`);
+		await c.ask(405, "GET", `${path}_open-chat`);
+		await c.ask(403, "POST", `${path}_open-chat`);
+		await c.ask(404, "GET", "/_rex");
+		await c.ask(404, "GET", `/_shared/${id}/view`);
+		await c.ask(404, "GET", `${path}v/3/_preview`);
+		await c.ask(405, "POST", `${path}_preview`);
 		assert.ok(gallery.indexOf("A &lt;Pinned&gt; page") < gallery.indexOf("Other page"));
 		assert.ok(gallery.indexOf("A &lt;Pinned&gt; page") !== -1 && !gallery.includes("<!--items-->"));
 		const network = await c.ask(200, "GET", `/a/${other}/`);
@@ -415,6 +428,87 @@ test("artifact server: chat and comments stream, an edit in the page is a versio
 		assert.equal(inbox[1].anchor, "Before");
 		assert.deepEqual(inbox[2].data, { path: "boards/a.html", version: 2 });
 		assert.equal(inbox[2].text, "Edited boards/a.html in the page");
+	} finally {
+		await f.done();
+	}
+});
+
+test("artifact review: validate the whole batch, retry once, and deliver only to the original owner", async () => {
+	const f = fixture();
+	try {
+		const { store } = f;
+		const files = [{ path: "index.html", bytes: page("Review me") }];
+		const make = (session) => {
+			const id = store.create({ cwd: f.dir, title: "Same title" });
+			store.addVersion(id, files, { session });
+			return id;
+		};
+		const id = make("Alice"), other = make("Bob"), orphan = make(null);
+		const daemon = await store.ensureServer();
+		const base = `http://127.0.0.1:${daemon.port}`;
+		const headers = { cookie: `pi_artifact=${daemon.token}` };
+		const script = await (await fetch(`${base}/_runtime.js`, { headers })).text();
+		const runtime = async (id, suffix = "") => {
+			const url = `${base}/a/${id}/${suffix}`;
+			const html = await (await fetch(url, { headers: { ...headers, accept: "text/html" } })).text();
+			const dataset = Object.fromEntries(Array.from(html.match(/<meta name="pi-artifact"[^>]+>/)[0].matchAll(/data-(\w+)="([^"]*)"/g), ([, key, value]) => [key, value]));
+			const window = {};
+			runInNewContext(script, { window, URL, location: { href: url }, document: { currentScript: { previousElementSibling: { name: "pi-artifact", dataset } } },
+				EventSource: class { addEventListener() {} }, fetch: (path, options) => fetch(base + path, { ...options, headers: { ...options.headers, ...headers } }) });
+			return window.pi;
+		};
+		const client = await runtime(id), noOwner = await runtime(orphan);
+		assert.equal(client.artifact.owner, "Alice");
+		assert.equal(noOwner.artifact.owner, null);
+		const bid = crypto.randomUUID();
+		const notes = [{ text: "More contrast", anchor: { selector: "h2", quote: "Welcome", end: 9, start: 2 } }, { text: "Move left", anchor: { board: "boards/a.html", x: 0, y: 19 } }];
+		const send = (overrides) => fetch(`${base}/a/${id}/_comments/batch`, { method: "POST", headers: { ...headers, "content-type": "application/json", "x-pi-version": "1" }, body: JSON.stringify({ batchId: bid, expectedOwner: "Alice", notes, ...overrides }) });
+		for (const bad of [{ batchId: "not a UUID" }, { notes: [] }, { notes: [notes[0], { text: " ", anchor: {} }] }, { notes: [notes[0], { text: "bad", anchor: { board: "../foo" } }] }, { recipient: "Bob" }]) assert.equal((await send(bad)).status, 400);
+		for (const offsets of [{start: 1}, {start: 4, end: 4}, {start: -1, end: 4}, {start: .5, end: 4}]) assert.equal((await send({ notes: [{text:"Bad range", anchor:{ selector:"p",quote:"hey",...offsets }}] })).status, 400);
+		assert.equal((await send({ expectedOwner: "Bob" })).status, 409);
+		assert.deepEqual(store.readComments(id).comments, []);
+		assert.deepEqual(store.readInbox(id), []);
+		await assert.rejects(noOwner.comments.sendBatch(bid, notes), /no owning session/);
+		await assert.rejects((await runtime(id, "v/1/")).comments.sendBatch(bid, notes), /read-only/);
+		assert.equal((await fetch(`${base}/a/${id}/v/1/_comments/batch`, { method: "POST", headers })).status, 403);
+
+		// Duplicate clicks or a lost response produce one inbox line and the same persisted threads.
+		await Promise.all([client.comments.sendBatch(bid, notes), client.comments.sendBatch(bid, notes)]);
+		await client.comments.reply("c1", "See heading");
+		await client.comments.resolve("c2", true);
+		await assert.rejects(client.comments.sendBatch(bid, notes.slice(0, 1)), /different annotations/);
+		const [a, b] = (await client.comments.list()).comments;
+		assert.deepEqual([a.batchId, b.batchId, a.id, b.id, a.replies[0].text, b.resolved], [bid, bid, "c1", "c2", "See heading", true]);
+		const [line] = store.readInbox(id);
+		assert.equal(store.readInbox(id).length, 1);
+		assert.deepEqual([a.anchor.start, a.anchor.end, b.anchor.start], [2, 9, undefined]);
+		assert.equal(line.recipient, "Alice");
+		assert.match(line.text, /c1.*h2.*Welcome.*More contrast/);
+		assert.match(line.text, /c2.*boards\/a.html.*\(0, 19\).*Move left/);
+		assert.deepEqual(store.readInbox(other), []);
+		assert.deepEqual(store.takeInbox(id, "Bob"), []);
+		store.addVersion(id, files, { session: "Alice" });
+		await client.comments.sendBatch(bid, notes); // receipt remains valid after a later publish
+		await assert.rejects(client.comments.sendBatch(crypto.randomUUID(), notes), /newer version/);
+		await assert.rejects((await runtime(id)).comments.sendBatch(crypto.randomUUID(), notes, 1), /Check your annotations/);
+		store.addVersion(id, files, { session: "Bob" });
+		await assert.rejects(client.comments.sendBatch(crypto.randomUUID(), notes), /owning session changed/);
+		await (await runtime(id)).comments.sendBatch(crypto.randomUUID(), [notes[1]]);
+		await (await runtime(id)).comments.add("Immediate", {});
+		assert.deepEqual(store.takeInbox(id, "Bob").map((entry) => entry.seq), [2, 3]);
+		assert.deepEqual(store.takeInbox(id, "Bob"), []);
+		// Alice was offline across the takeover; Bob did not consume her review.
+		assert.deepEqual(new Store(f.dir).takeInbox(id, "Alice"), [line]);
+		assert.deepEqual(store.takeInbox(id, "Alice"), []);
+		assert.equal(store.readComments(id).comments.at(-1).batchId, undefined);
+		const bob = await runtime(other);
+		const many = Array.from({ length: 137 }, (_, i) => ({ text: `Note ${i}`, anchor: {} }));
+		await bob.comments.sendBatch(bid, many);
+		// Simulate a crash after comments.json was committed but the inbox append was torn.
+		writeFileSync(join(f.dir, "artifacts", other, "inbox.jsonl"), '{"seq":1,');
+		await bob.comments.sendBatch(bid, many);
+		assert.equal((await bob.comments.list()).comments.length, many.length);
+		assert.equal(store.takeInbox(other, "Bob").length, 1);
 	} finally {
 		await f.done();
 	}

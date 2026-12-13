@@ -8,10 +8,22 @@
   <script defer src="../shared/schema.js"></script>
   <script defer src="../shared/common.js"></script>
   <link rel="stylesheet" href="./page.css">
+  <link rel="stylesheet" href="../shared/tweaks.css">
   <script defer src="./page.js"></script>
 </head>
 <body class="kind-canvas">
   <main id="content" aria-busy="true" aria-label="Design canvas"></main>
+  <dialog id="build-dialog" class="canvas-build" aria-labelledby="build-heading" data-pi-ui>
+    <form>
+      <h2 id="build-heading" tabindex="-1">Build this version</h2>
+      <p class="build-board"></p>
+      <label>Target file<input name="target" placeholder="src/screens/Inbox.tsx" required maxlength="1024" spellcheck="false" autocomplete="off"></label>
+      <label>Acceptance check<input name="check" placeholder="At 390 px, all three actions fit on one row." required maxlength="1000" autocomplete="off"></label>
+      <details class="build-values" hidden><summary>Final tweaks</summary><pre></pre></details>
+      <p class="build-status" role="status">Send a build request to the original Pi chat. No project files are changed here.</p>
+      <div class="build-actions"><button type="button">Cancel</button><button type="submit">Review request</button></div>
+    </form>
+  </dialog>
   <h1 id="artifact-title" hidden>Design canvas</h1>
   <p id="error" class="error" role="alert" hidden></p>
   <noscript>JavaScript is required to view the design canvas.</noscript>

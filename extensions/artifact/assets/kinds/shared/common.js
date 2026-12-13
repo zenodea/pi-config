@@ -144,7 +144,14 @@ const ArtifactPage = (() => {
     });
   }
 
-  function mount({file, parse, render}) {
+  // Version staging contract: absent while loading, 'true' for presentable content,
+  // 'error' when the kind reports a load failure. Live data and animations never gate it.
+  const inView = node => {
+    const {left,top,right,bottom,width,height} = node.getBoundingClientRect(), win = node.ownerDocument.defaultView;
+    return width > 0 && height > 0 && right > 0 && bottom > 0 && left < win.innerWidth && top < win.innerHeight;
+  };
+  const decodeVisible = root => Promise.all([...root.querySelectorAll('img')].filter(inView).map(img => img.decode().catch(() => {})));
+  function mount({file, parse, render, decode = source => source.text()}) {
     const runtime = window.pi;
     const host = get("content");
     const error = get("error");
@@ -158,6 +165,7 @@ const ArtifactPage = (() => {
     async function load(read, version) {
       if (typeof version?.title === "string") versionTitle = version.title;
       const ticket = ++latest;
+      delete document.documentElement.dataset.piViewReady;
       try {
         const source = await read();
         if (ticket !== latest) return;
@@ -174,10 +182,15 @@ const ArtifactPage = (() => {
         if (painted) window.scrollTo(x, y);
         else if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
         painted = true;
+        await cleanup?.ready;
+        if (ticket !== latest) return;
+        await decodeVisible(host);
+        if (ticket === latest) document.documentElement.dataset.piViewReady = 'true';
       } catch (e) {
         if (ticket !== latest) return;
         error.textContent = `${file} — ${e.message || e}`;
         error.hidden = false;
+        document.documentElement.dataset.piViewReady = 'error';
       } finally {
         if (ticket === latest) host.setAttribute("aria-busy", "false");
       }
@@ -185,7 +198,7 @@ const ArtifactPage = (() => {
     const fetchContent = () => fetch(file, {cache: "no-store"}).then(response => {
       if (response.status === 404) throw new Error("missing content file");
       if (!response.ok) throw new Error(`could not read content (HTTP ${response.status})`);
-      return response.text();
+      return decode(response);
     });
     if (location.protocol === "file:") {
       const label = el("label", "file-picker", `Open local ${file} `);
@@ -194,7 +207,7 @@ const ArtifactPage = (() => {
       picker.accept = file.endsWith(".json") ? ".json,application/json" : ".md,.markdown,text/plain";
       picker.addEventListener("change", () => {
         const selected = picker.files[0];
-        if (selected) load(() => selected.text());
+        if (selected) load(() => decode(selected));
       });
       label.append(picker);
       host.before(label);
@@ -233,7 +246,7 @@ const ArtifactPage = (() => {
     target.addEventListener("gestureend", e => e.preventDefault());
   };
 
-  return {...schema, el, svg, button, toolStrip, inputTarget, table, mount, wheelIntent, pinchGestures};
+  return {...schema, el, svg, button, toolStrip, inputTarget, table, inView, decodeVisible, mount, wheelIntent, pinchGestures};
 })();
 
 if (typeof module === "object") module.exports = ArtifactPage;

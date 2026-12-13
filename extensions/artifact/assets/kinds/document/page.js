@@ -1,149 +1,62 @@
 "use strict";
 
 (() => {
-  const K = typeof module === "object" ? require("../shared/common.js") : ArtifactPage;
-  const E = typeof module === "object" ? require("../shared/kind-edit.js") : KindEdit;
-  const escape = text => text.replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
-  // Only emit markup for tokens we recognize; source HTML is always text.
-  const tokens = /\\([\\`*_[\]()|!#.+>~\-])|(`+)(.+?)\2(?!`)|(!?)\[([^\]\n]*)\]\(([^()\n]+)\)|(\*\*|__)(?=\S)(.+?\S|\S)\7|([*_])(?=\S)([^\n]+?\S|\S)\9/g;
-  function inline(source, depth = 0) {
-    if (depth > 8) return escape(source);
-    let out = "", end = 0;
-    for (const match of source.matchAll(tokens)) {
-      out += escape(source.slice(end, match.index));
-      const [raw, escaped, , code, image, label, url, , strong, , emphasis] = match;
-      if (escaped) out += escape(escaped);
-      else if (code !== undefined) out += `<code>${escape(code)}</code>`;
-      else if (url !== undefined) {
-        const safe = K.relative(url.trim(), !image);
-        if (!safe) out += escape(raw);
-        else if (image) out += `<img src="${escape(safe)}" alt="${escape(label)}">`;
-        else out += `<a href="${escape(safe)}">${inline(label, depth + 1)}</a>`;
-      } else if (strong !== undefined) out += `<strong>${inline(strong, depth + 1)}</strong>`;
-      else out += `<em>${inline(emphasis, depth + 1)}</em>`;
-      end = match.index + raw.length;
-    }
-    return out + escape(source.slice(end));
-  }
-  const plain = text => text.replace(/!?\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").trim();
-  const heading = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
-  const fence = /^ {0,3}(`{3,}|~{3,})\s*([\w+.-]*)\s*$/;
-  const item = /^(\s*)([-+*]|\d+\.)\s+(.+)$/;
-  const quote = /^ {0,3}> ?(.*)$/;
-  const divider = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
-  const cells = line => line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map(cell => cell.trim());
-  const tableStart = (lines, i) => lines[i].text.includes("|") && lines[i + 1]?.text.includes("|") &&
-    cells(lines[i + 1].text).every(cell => /^:?-{3,}:?$/.test(cell));
-  const startsBlock = (lines, i) => [heading, fence, item, quote, divider].some(re => re.test(lines[i].text)) || tableStart(lines, i);
-
-  function markdown(source, comments = false) {
-    source = source.replace(/\n<!-- pi-page-overrides:[\w+/=]+ -->\s*$/, "");
-    const lines = source.replace(/^\uFEFF/, "").split(/\r\n?|\n/).map((text, i) => ({text, line: i + 1}));
-    const headings = [], counts = new Map(), ids = new Set(), path = [];
-    let title;
-    function paragraph(text) {
-      const content = `<p>${inline(text)}</p>`;
-      if (!comments) return content;
-      const section = path.filter(Boolean).join(" / ") || "Introduction";
-      const n = (counts.get(section) ?? 0) + 1;
-      counts.set(section, n);
-      const anchor = `${section} / paragraph ${n}`;
-      return `<div class="paragraph">${content}<button type="button" data-anchor="${escape(anchor)}" aria-label="Comment on ${escape(anchor)}">Comment</button></div>`;
-    }
-    function list(lines, start) {
-      let html = "", i = start;
-      const first = lines[i].text.match(item);
-      const indent = first[1].length;
-      const ordered = /\d/.test(first[2]);
-      const tag = ordered ? "ol" : "ul";
-      const n = ordered ? Number(first[2].slice(0, -1)) : 1;
-      html += `<${tag}${n !== 1 ? ` start="${n}"` : ""}>`;
-      while (i < lines.length) {
-        const next = lines[i].text.match(item);
-        if (!next || next[1].length < indent) break;
-        if (next[1].length !== indent || ordered !== /\d/.test(next[2])) break;
-        html += `<li>${inline(next[3])}`;
-        i++;
-        while (i < lines.length) {
-          const child = lines[i].text.match(item);
-          if (!child || child[1].length <= indent) break;
-          const nested = list(lines, i);
-          html += nested.html;
-          i = nested.end;
+  const node = typeof module === 'object';
+  const K = node ? require('../shared/common.js') : ArtifactPage;
+  const E = node ? require('../shared/kind-edit.js') : KindEdit;
+  const md = (node ? require('./markdown-it.min.js') : markdownit)({html: false, linkify: true})
+    .use(node ? require('./footnote.min.js') : markdownitFootnote);
+  const escape = md.utils.escapeHtml;
+  // Validate both links and images before the parser emits attributes. A fragment is only a link.
+  const httpsLink = url => {
+    try { const u = new URL(url); return /^https:\/\//i.test(url) && u.protocol === 'https:' && !u.username && !u.password; }
+    catch { return false; }
+  };
+  md.validateLink = url => K.relative(url, true) !== null || httpsLink(url);
+  md.renderer.rules.link_open = (tokens, i, options, env, self) => {
+    if (httpsLink(tokens[i].attrGet('href'))) { tokens[i].attrSet('target', '_blank'); tokens[i].attrSet('rel', 'noopener noreferrer'); }
+    return self.renderToken(tokens, i, options);
+  };
+  const image = md.renderer.rules.image, fence = md.renderer.rules.fence;
+  md.renderer.rules.image = (tokens, i, ...rest) => K.relative(tokens[i].attrGet('src'))
+    ? image(tokens, i, ...rest) : escape(tokens[i].content);
+  md.renderer.rules.table_open = () => '<div class="table-scroll"><table>\n';
+  md.renderer.rules.table_close = () => '</table></div>\n';
+  md.renderer.rules.fence = (tokens, i, ...rest) => {
+    const token = tokens[i], language = token.info.trim().split(/\s/)[0].toLowerCase();
+    if (language === 'chart') return chart(token.content);
+    const code = fence(tokens, i, ...rest);
+    return language === 'mermaid' ? `<figure class="doc-mermaid"><figcaption>Mermaid diagram</figcaption>${code}</figure>\n` : code;
+  };
+  const label = tokens => tokens.map(t => t.children ? label(t.children) : t.type === 'softbreak' ? ' ' : t.content).join('');
+  function markdown(source) {
+    const env = {}, tokens = md.parse(source.replace(/^\uFEFF/, '').replace(/\n<!-- pi-page-overrides:[\w+/=]+ -->\s*$/, ''), env);
+    const headings = [], ids = new Set();
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i], next = tokens[i + 1];
+      if (t.type === 'heading_open' && t.level === 0) {
+        const name = label(next.children), base = 'section-' + (name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'heading');
+        let id = base, n = 1; while (ids.has(id)) id = `${base}-${++n}`;
+        ids.add(id); t.attrSet('id', id); headings.push({id, name, level: Number(t.tag[1])});
+      } else if (t.type === 'th_open') t.attrSet('scope', 'col');
+      else if (t.type === 'inline' && tokens[i - 1]?.type === 'paragraph_open') {
+        const first = t.children[0], parent = tokens[i - 2];
+        if (first?.type !== 'text') continue;
+        const task = parent?.type === 'list_item_open' && /^\[([ xX])\]\s+/.exec(t.content);
+        if (task && first.content.startsWith(task[0])) {
+          first.content = first.content.slice(task[0].length);
+          const checkbox = new t.constructor('html_inline', '', 0);
+          checkbox.content = `<input type="checkbox" aria-label="Task" disabled${task[1] === ' ' ? '' : ' checked'}> `;
+          t.children.unshift(checkbox);
         }
-        html += "</li>";
-      }
-      return {html: html + `</${tag}>`, end: i};
-    }
-    function blocks(lines, nested = false) {
-      let html = "";
-      for (let i = 0; i < lines.length;) {
-        const {text, line} = lines[i];
-        if (!text.trim()) { i++; continue; }
-        let match;
-        if ((match = text.match(fence))) {
-          const body = [];
-          const close = new RegExp(`^ {0,3}${match[1][0]}{${match[1].length},}\\s*$`);
-          while (++i < lines.length && !close.test(lines[i].text)) body.push(lines[i].text);
-          if (i === lines.length) K.bad(`line ${line}`, "unclosed code fence");
-          const code = body.join("\n");
-          html += match[2] === "chart" ? chart(code) : `<pre><code${match[2] ? ` class="language-${escape(match[2])}"` : ""}>${escape(code)}</code></pre>`;
-          i++;
-        } else if ((match = text.match(heading))) {
-          const level = match[1].length;
-          let attr = "";
-          if (!nested) {
-            const name = plain(match[2]) || match[2];
-            const base = "section-" + (name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "heading");
-            let id = base, suffix = 1;
-            while (ids.has(id)) id = `${base}-${++suffix}`;
-            ids.add(id);
-            headings.push({id, name, level});
-            path.length = level;
-            path[level - 1] = name;
-            title ??= name;
-            attr = ` id="${escape(id)}"`;
-          }
-          html += `<h${level}${attr}>${inline(match[2])}</h${level}>`;
-          i++;
-        } else if (tableStart(lines, i)) {
-          const header = cells(text);
-          const align = cells(lines[i + 1].text);
-          if (header.length !== align.length) K.bad(`line ${line + 1}`, "table separator must match the number of headings");
-          const klass = col => align[col].endsWith(":") ? (align[col].startsWith(":") ? ' class="align-center"' : ' class="align-right"') : "";
-          html += `<div class="table-scroll"><table><thead><tr>${header.map((cell, j) => `<th scope="col"${klass(j)}>${inline(cell)}</th>`).join("")}</tr></thead><tbody>`;
-          i += 2;
-          while (i < lines.length && lines[i].text.includes("|") && !startsBlock(lines, i)) {
-            const row = cells(lines[i].text);
-            if (row.length !== header.length) K.bad(`line ${lines[i].line}`, `expected ${header.length} table cells`);
-            html += `<tr>${row.map((cell, j) => `<td${klass(j)}>${inline(cell)}</td>`).join("")}</tr>`;
-            i++;
-          }
-          html += "</tbody></table></div>";
-        } else if (quote.test(text)) {
-          const body = [];
-          while (i < lines.length && (match = lines[i].text.match(quote))) body.push({...lines[i++], text: match[1]});
-          const callout = body[0].text.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i);
-          if (callout) {
-            const label = callout[1][0].toUpperCase() + callout[1].slice(1).toLowerCase();
-            html += `<aside class="callout"><strong>${label}</strong>${blocks(body.slice(1), true)}</aside>`;
-          } else html += `<blockquote>${blocks(body, true)}</blockquote>`;
-        } else if (divider.test(text)) {
-          html += "<hr>";
-          i++;
-        } else if (item.test(text)) {
-          const result = list(lines, i);
-          html += result.html;
-          i = result.end;
-        } else {
-          const body = [text.trim()];
-          while (++i < lines.length && lines[i].text.trim() && !startsBlock(lines, i)) body.push(lines[i].text.trim());
-          html += paragraph(body.join(" "));
+        const alert = parent?.type === 'blockquote_open' && /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i.exec(first.content);
+        if (alert && (!t.children[1] || t.children[1].type === 'softbreak')) {
+          parent.attrSet('class', 'callout'); first.type = 'html_inline';
+          first.content = `<strong>${alert[1][0].toUpperCase() + alert[1].slice(1).toLowerCase()}</strong>`;
         }
       }
-      return html;
     }
-    return {html: blocks(lines), headings, get title() { return title; }};
+    return {html: md.renderer.render(tokens, md.options, env), headings, title: headings[0]?.name};
   }
 
   function chart(source) {
@@ -156,7 +69,7 @@
         K.object(p, path); K.string(p.label, `${path}.label`); K.number(p.value, `${path}.value`);
         if (config.type === 'pie' && p.value < 0) K.bad(`${path}.value`, 'pie values cannot be negative');
       });
-    } catch (error) { return `<figure class="doc-chart callout" contenteditable="false" data-chart="${escape(source)}">${escape(error.message)}</figure>`; }
+    } catch (error) { return `<figure class="doc-chart callout">${escape(error.message)}</figure>`; }
     const colors = ['#5185e2', '#0c9980', '#b57816', '#b04279', '#7e67d0', '#ca6242'];
     const magnitude = Math.max(...config.series.map(p => Math.abs(p.value))) || 1;
     const values = config.series.map(p => p.value / magnitude);
@@ -179,188 +92,174 @@
       mark += values.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${colors[0]}"/>`).join('');
     } else mark = values.map((v, i) => `<rect x="${x(i) - w * .36}" y="${Math.min(y(v), y(0))}" width="${w * .72}" height="${Math.abs(y(v) - y(0))}" fill="${colors[0]}"/>`).join('');
     const rows = config.series.map((p, i) => `<tr><td>${config.type === 'pie' ? `<span style="color:${colors[i % colors.length]}">● </span>` : ''}${escape(p.label)}</td><td>${p.value}</td></tr>`).join('');
-    return `<figure class="doc-chart" contenteditable="false" data-chart="${escape(source)}"><svg role="img" aria-label="${config.type} chart; data below" viewBox="0 0 480 180">${mark}</svg><details><summary>Chart data</summary><table><thead><tr><th>Label</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table></details></figure>`;
+    return `<figure class="doc-chart"><svg role="img" aria-label="${config.type} chart; data below" viewBox="0 0 480 180">${mark}</svg><details><summary>Chart data</summary><table><thead><tr><th>Label</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table></details></figure>`;
   }
 
-  // Serialize the rendered, editable DOM, not its innerHTML. Unrecognized
-  // formatting from the clipboard or the browser is discarded, never saved.
-  const children = node => Array.from(node.childNodes || []);
-  const tag = node => (node.localName || '').toLowerCase();
-  const attr = (node, key) => node.getAttribute?.(key) ?? '';
-  const mdText = text => text.replace(/[\\`*_\[\]()|!]/g, '\\$&');
-  function fenced(text, language = '') {
-    const length = Math.max(2, ...Array.from(text.matchAll(/`+/g), m => m[0].length)) + 1;
-    const ticks = '`'.repeat(length);
-    return `${ticks}${language}\n${text}\n${ticks}`;
-  }
-  function inlineMd(node) {
-    if (node.nodeType === 3) return mdText(node.textContent.replaceAll('\u00a0', ' '));
-    const body = () => children(node).map(inlineMd).join('');
-    const stylize = marker => body().replace(/^(\s*)(.*?)(\s*)$/s, (_, a, b, c) => b ? `${a}${marker}${b}${marker}${c}` : a + c);
-    switch (tag(node)) {
-      case 'strong': case 'b': return stylize('**');
-      case 'i': case 'em': return stylize('_');
-      case 'code': {
-        const text = node.textContent;
-        const ticks = '`'.repeat(Math.max(0, ...Array.from(text.matchAll(/`+/g), m => m[0].length)) + 1);
-        return text ? `${ticks}${text}${ticks}` : '';
-      }
-      case 'br': return ' ';
-      case 'a': {
-        const url = K.relative(attr(node, 'href'), true);
-        return url ? `[${body()}](${url})` : body();
-      }
-      case 'img': {
-        const src = K.relative(attr(node, 'src'));
-        return src ? `![${mdText(attr(node, 'alt'))}](${src})` : '';
-      }
-      case 'button': return '';
-      default: return body();
-    }
-  }
-  const inlines = node => children(node).map(inlineMd).join('').trim();
-  const blockText = text => text.replace(/^(\d+)\.(?=\s)/, '$1\\.').replace(/^(?=(?:#{1,6}\s|[-+>]\s|---(?:\s|$)|~~~))/, '\\');
-  function listMd(node, indent = '') {
-    let index = Number(attr(node, 'start')) || 1;
-    return children(node).filter(n => tag(n) === 'li').map(li => {
-      const body = children(li).filter(n => !['ol', 'ul'].includes(tag(n))).map(inlineMd).join('').trim();
-      const nested = children(li).filter(n => ['ol', 'ul'].includes(tag(n))).map(list => listMd(list, indent + '    '));
-      return [`${indent}${tag(node) === 'ol' ? `${index++}.` : '-'} ${body || '\\ '}`, ...nested].join('\n');
-    }).join('\n');
-  }
-  const blocks = /^(article|aside|blockquote|div|figure|h[1-6]|hr|ol|p|pre|section|table|ul)$/;
-  function blockMd(node) {
-    const type = tag(node);
-    if (/^h[1-6]$/.test(type)) return inlines(node) ? `${'#'.repeat(+type[1])} ${inlines(node).replace(/#+$/, suffix => suffix.split('').map(c => '\\' + c).join(''))}` : '';
-    switch (type) {
-      case 'hr': return '---';
-      case 'ul': case 'ol': return listMd(node);
-      case 'pre': {
-        const code = children(node).find(n => tag(n) === 'code');
-        const language = attr(code ?? node, 'class').match(/(?:^|\s)language-([\w+.-]+)/)?.[1] || '';
-        return fenced((code ?? node).innerText ?? (code ?? node).textContent, language);
-      }
-      case 'table': {
-        const rows = Array.from(node.rows ?? []), header = rows[0];
-        if (!header?.cells.length) return '';
-        const width = header.cells.length;
-        const row = values => `| ${values.join(' | ')} |`;
-        return [row(Array.from(header.cells, inlines)), row(Array.from(header.cells, cell => ({'align-center': ':---:', 'align-right': '---:'})[attr(cell, 'class')] ?? '---')),
-          ...rows.slice(1).map(tr => row(Array.from({length: width}, (_, i) => tr.cells[i] ? inlines(tr.cells[i]) : '')))].join('\n');
-      }
-      case 'blockquote': return serialize(node).trimEnd().split('\n').map(line => `> ${line}`.trimEnd()).join('\n');
-      case 'aside': {
-        const [name, ...body] = children(node);
-        return [`> [!${name?.textContent.toUpperCase() || 'NOTE'}]`, ...serialize({childNodes: body}).trimEnd().split('\n').filter((line, i, a) => line || a.length > 1).map(line => `> ${line}`.trimEnd())].join('\n');
-      }
-      case 'figure': return fenced(attr(node, 'data-chart'), 'chart');
-      case 'p': return blockText(inlines(node));
-      default: return serialize(node).trimEnd();
-    }
-  }
-  function serialize(root) {
-    const output = [];
-    let line = '';
-    const push = value => { if (value.trim()) output.push(value); };
-    for (const node of children(root)) {
-      if (blocks.test(tag(node))) {
-        push(blockText(line.trim())); line = '';
-        push(blockMd(node));
-      } else line += inlineMd(node);
-    }
-    push(blockText(line.trim()));
-    return output.length ? output.join('\n\n') + '\n' : '';
+  // A textarea normalizes CRLF/CR to LF. Splice just the user's edit into the original source.
+  function sourceEdit(source, value) {
+    if (!source.includes('\r')) return value;
+    const old = source.replace(/\r\n?/g, '\n');
+    let a = 0, b = 0;
+    while (a < old.length && old[a] === value[a]) a++;
+    while (b < old.length - a && b < value.length - a && old[old.length - 1 - b] === value[value.length - 1 - b]) b++;
+    const offset = n => { let at = 0; for (let i = 0; i < n; i++, at++) if (source.startsWith('\r\n', at)) at++; return at; };
+    return source.slice(0, offset(a)) + value.slice(a, value.length - b).replace(/\n/g, source.match(/\r\n?|\n/)[0]) + source.slice(offset(old.length - b));
   }
 
+  // Mermaid measures SVG in a live document. Give that document an opaque origin and no network;
+  // return only an image, never live SVG or callbacks, to the privileged artifact page.
+  const mermaidURL = node ? null : new URL('mermaid.tiny.js', document.currentScript.src);
+  let renderer;
+  async function diagramRenderer() {
+    const response = await fetch(mermaidURL);
+    if (!response.ok) throw Error('Renderer unavailable');
+    const library = await response.text();
+    const frame = document.createElement('iframe'), nonce = crypto.randomUUID().replaceAll('-', '');
+    frame.title = 'Diagram renderer'; frame.tabIndex = -1; frame.setAttribute('aria-hidden', 'true');
+    frame.className = 'doc-render-frame'; frame.sandbox = 'allow-scripts';
+    const policy = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
+    const ready = new Promise(resolve => frame.addEventListener('load', resolve, {once: true}));
+    frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${policy}"><body><script nonce="${nonce}">${library.replace(/<\/script/gi, '<\\/script')}\nmermaid.initialize({startOnLoad:false,securityLevel:'strict',suppressErrorRendering:true,maxEdges:500,maxTextSize:50000,htmlLabels:false});
+      onmessage=async event=>{if(event.source!==parent || !event.ports[0])return;const port=event.ports[0];try{const {svg}=await mermaid.render('diagram-'+crypto.randomUUID(),event.data);port.postMessage(svg)}catch{port.postMessage(null)}finally{port.close()}};</script>`;
+    document.body.append(frame); await ready; return frame;
+  }
+  async function renderDiagram(figure) {
+    const pre = figure.querySelector('pre'), source = pre.textContent;
+    let port, timeout;
+    try {
+      if (source.length > 50000) throw Error('Diagram is too large.');
+      const frame = await (renderer ??= diagramRenderer().catch(error => { renderer = undefined; throw error; }));
+      if (!figure.isConnected) return;
+      const channel = new MessageChannel(); port = channel.port1;
+      const svg = await new Promise((resolve, reject) => {
+        timeout = setTimeout(() => reject(Error('Diagram renderer timed out.')), 12000);
+        port.onmessage = e => resolve(e.data); frame.contentWindow.postMessage(source, '*', [channel.port2]);
+      });
+      if (!figure.isConnected) return;
+      if (typeof svg !== 'string') throw Error('Invalid or unsupported diagram.');
+      const img = document.createElement('img'); img.alt = 'Mermaid diagram. Text description in diagram source.';
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      await img.decode();
+      const details = document.createElement('details'); details.append(K.el('summary', '', 'Diagram source'), pre);
+      figure.replaceChildren(img, details);
+    } catch (e) { figure.querySelector('figcaption').textContent = `${e.message || 'Diagram unavailable.'} Showing Mermaid source.`; }
+    finally { clearTimeout(timeout); port?.close(); }
+  }
+
+  const decode = async file => new TextDecoder('utf-8', {ignoreBOM:true}).decode(await file.arrayBuffer());
   const mainTab = {file: 'content.md', title: 'Document'};
   const tabs = source => K.parse('document', source).tabs;
-
   function render(mainSource, {host, runtime, title}) {
-    const grid = K.el('div', 'document-grid');
-    const article = K.el('article', 'prose');
+    const grid = K.el('div', 'document-grid'), article = K.el('article', 'prose');
     article.setAttribute('aria-label', 'Document body');
-    const toc = K.el('nav', 'toc'); toc.setAttribute('aria-label', 'On this page');
+    const input = K.el('textarea', 'doc-source'); input.setAttribute('aria-label', 'Markdown source'); input.dataset.piUi = ''; input.hidden = true;
+    const toc = K.el('details', 'toc'), links = document.createElement('nav'); links.setAttribute('aria-label', 'On this page');
+    toc.append(K.el('summary', '', 'On this page'), links);
     const margin = K.el('aside', 'doc-margin'); margin.setAttribute('aria-label', 'Document comments');
     const nav = K.el('nav', 'toolbar doc-tabs'); nav.setAttribute('aria-label', 'Document tabs');
-    const tools = K.el('div', 'toolbar doc-tools');
+    const tools = K.el('div', 'toolbar doc-tools'), tabTools = K.el('div', 'doc-tab-tools');
     const status = K.el('span', 'muted'); status.setAttribute('role', 'status');
     const editable = Boolean(runtime?.saveFile && !runtime.page?.readOnly);
-    const edits = E.queue(runtime, status);
-    const texts = new Map();
-    texts.set(mainTab.file, mainSource); edits.track(mainTab.file, mainSource);
-    let list = [{...mainTab, title: title ?? mainTab.title}], index = 0, stopped = false, turn = 0, tocTimer, drag, selected;
-    grid.append(toc, article, margin); host.replaceChildren(nav, tools, grid);
+    const edits = E.queue(runtime, status), texts = new Map([[mainTab.file, mainSource]]);
+    edits.track(mainTab.file, mainSource);
+    let list = [{...mainTab, title: title ?? mainTab.title}], index = 0, stopped = false, turn = 0, selected;
+    const options = K.el('details', 'doc-options'); options.append(K.el('summary', '', 'Document tools'), tools, tabTools);
+    const rail = K.el('div', 'doc-rail'); rail.append(nav, editable ? options : tools, toc);
+    grid.append(rail, article, input, margin); host.replaceChildren(status, grid);
+    host.toggleAttribute('data-embedded', Boolean(runtime?.page?.embedded));
     const controller = new AbortController();
-    const listen = (node, type, fn, options) => node.addEventListener(type, fn, {...options, signal: controller.signal});
-    const error = message => { status.textContent = message; };
+    const listen = (el, event, fn) => el.addEventListener(event, fn, {signal: controller.signal});
+    const wide = matchMedia('(min-width: 901px)'); toc.open = wide.matches;
+    listen(wide, 'change', () => { toc.open = wide.matches; });
+    const error = text => { status.textContent = text; };
     const button = (label, fn) => K.button(label, (...args) => {
       try { Promise.resolve(fn(...args)).catch(e => error(e.message)); } catch (e) { error(e.message); }
     });
-    const read = async file => {
-      const response = await fetch(K.relative(file), {cache: 'no-store'});
-      if (!response.ok) throw new Error(`${file}: not found (${response.status})`);
-      return response.text();
-    };
-    const remember = () => {
-      if (!editable || !article.isContentEditable) return;
-      const file = list[index].file, source = serialize(article);
-      texts.set(file, source); edits.write(file, source);
-      clearTimeout(tocTimer); tocTimer = setTimeout(outline, 300);
-    };
-    function outline() {
-      const titles = markdown(serialize(article)).headings;
-      [...article.querySelectorAll(':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6')].forEach((el, i) => { if (titles[i]) el.id = titles[i].id; });
-      toc.replaceChildren(K.el('p', 'eyebrow', 'On this page'));
-      for (const {id, name, level} of titles) { const link = K.el('a', level > 2 ? 'deep' : '', name); link.href = `#${id}`; toc.append(link); }
+    const active = () => list[index].file;
+    const reviewing = () => document.body.hasAttribute('data-pi-reviewing');
+    let paintedSource, paintedFile;
+    function prepare(file) {
+      const source = texts.get(file) ?? '';
+      if (paintedFile === file && paintedSource === source) return null;
+      const doc = markdown(source), body = document.createElement('div'); body.innerHTML = doc.html;
+      return {file, source, body, headings: doc.headings};
     }
-    async function choose(next) {
-      index = next;
-      const serial = ++turn, file = list[index].file;
-      selected = undefined; article.contentEditable = 'false'; article.replaceChildren();
-      paintTabs();
+    function preview(next) {
+      if (next) {
+        article.replaceChildren(...next.body.childNodes);
+        for (const figure of article.querySelectorAll('.doc-mermaid')) renderDiagram(figure);
+        links.replaceChildren(...next.headings.map(({id, name, level}) => { const a = K.el('a', level > 2 ? 'deep' : '', name); a.href = `#${id}`; return a; }));
+        paintedFile = next.file; paintedSource = next.source;
+      }
+      toc.hidden = links.childElementCount < 2;
+    }
+    function setEditing(on) {
+      if (on && (!editable || reviewing() || !texts.has(active()))) return;
+      if (!on) return choose(index);
+      ++turn; article.hidden = true; input.hidden = false; toggle.textContent = 'Preview document';
+      input.value = texts.get(active()); input.focus(); toc.hidden = true;
+    }
+    const toggle = button('Edit Markdown', () => setEditing(input.hidden)); toggle.className = 'doc-edit'; toggle.dataset.piUi = '';
+    if (editable) rail.insertBefore(toggle, options);
+    const reviewMode = new MutationObserver(() => { if (reviewing() && !input.hidden) setEditing(false); });
+    reviewMode.observe(document.body, {attributes:true, attributeFilter:['data-pi-reviewing']});
+    async function choose(next, initial = false) {
+      const serial = ++turn, file = list[next].file;
       try {
-        let text = texts.get(file);
-        if (text === undefined) { text = await read(file); edits.track(file, text); texts.set(file, text); }
+        if (!texts.has(file)) {
+          const response = await fetch(K.relative(file), {cache: 'no-store'});
+          if (!response.ok) throw Error(`${file}: not found (${response.status})`);
+          const text = await decode(response); if (!texts.has(file)) { texts.set(file, text); edits.track(file, text); }
+        }
         if (stopped || serial !== turn) return;
-        article.innerHTML = markdown(text).html || '<p><br></p>';
-        article.contentEditable = String(editable); outline(); refreshComments();
-      } catch (e) { if (!stopped && serial === turn) error(e.message); }
+        const page = prepare(file), images = page?.body.querySelectorAll('img');
+        if (images?.length) await Promise.all([...images].map(img => img.decode().catch(() => {})));
+        const target = list.findIndex(tab => tab.file === file);
+        if (stopped || serial !== turn || target < 0 || (page && page.source !== texts.get(file))) return;
+        // Commit the body, active edit target and tab together; the outgoing source stays editable until now.
+        const changedTab = article.dataset.reviewFile !== file;
+        index = target; selected = undefined; article.dataset.reviewFile = file;
+        preview(page); article.hidden = false; input.hidden = true; toggle.textContent = 'Edit Markdown';
+        if (nav.childElementCount !== list.length) paintTabs();
+        else Array.from(nav.children).forEach((b, i) => b.setAttribute('aria-current', i === index ? 'page' : 'false'));
+        if (changedTab) { margin.replaceChildren(); refreshComments(); }
+        return true;
+      } catch (e) { if (!stopped && serial === turn) { if (initial) throw e; error(e.message); } }
     }
     const saveTabs = () => edits.write('content.json', E.json({tabs: list}));
     function paintTabs() {
+      nav.hidden = list.length === 1 && list[0].title === title;
       nav.replaceChildren(...list.map((tab, i) => {
-        const b = button(tab.title, () => choose(i)); b.setAttribute('aria-current', i === index ? 'page' : 'false');
-        b.draggable = editable;
-        b.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-pi-tab', String(i)); });
+        const b = button(tab.title, () => choose(i)); b.setAttribute('aria-current', i === index ? 'page' : 'false'); b.draggable = editable;
+        b.addEventListener('dragstart', e => e.dataTransfer.setData('application/x-pi-tab', String(i)));
         b.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('application/x-pi-tab')) e.preventDefault(); });
-        b.addEventListener('drop', e => { const from = e.dataTransfer.getData('application/x-pi-tab'); if (from !== '') { e.preventDefault(); reorder(+from, i); } });
+        b.addEventListener('drop', e => { const from = e.dataTransfer.getData('application/x-pi-tab'); if (from !== '' && editable && !reviewing()) { e.preventDefault(); reorder(+from, i); } });
         return b;
       }));
-      if (editable) nav.append(button('+ Tab', async () => {
+      if (editable) tabTools.replaceChildren(button('+ Tab', async () => {
         const title = prompt('New tab name')?.trim(); if (!title) return;
-        const file = `tab-${crypto.randomUUID()}.md`;
-        const source = '# ' + blockText(mdText(title)) + '\n';
+        const file = `tab-${crypto.randomUUID()}.md`, source = '# ' + title.replace(/[^\p{L}\p{N}\s]/gu, '\\$&') + '\n';
         texts.set(file, source); edits.write(file, source); list.push({file, title}); saveTabs(); await choose(list.length - 1);
       }), button('Rename tab', () => {
         const title = prompt('Tab name', list[index].title)?.trim(); if (!title) return;
         list[index].title = title; saveTabs(); paintTabs();
-      }), button('← Tab', () => reorder(index, index - 1)), button('Tab →', () => reorder(index, index + 1)), button('Delete tab', () => {
+      }), button('← Tab', () => reorder(index, index - 1)), button('Tab →', () => reorder(index, index + 1)), button('Delete tab', async () => {
         if (list.length < 2 || !confirm(`Remove “${list[index].title}” from the document? Its Markdown remains in history.`)) return;
-        list.splice(index, 1); saveTabs(); return choose(Math.min(index, list.length - 1));
+        const removed = list[index];
+        if (!await choose(index + 1 < list.length ? index + 1 : index - 1)) return;
+        const shown = list[index]; list = list.filter(tab => tab !== removed); index = list.indexOf(shown); saveTabs(); paintTabs();
       }));
     }
     function reorder(from, to) {
-      const active = list[index]; list = E.move(list, from, to); index = list.indexOf(active); saveTabs(); paintTabs();
+      const tab = list[index]; list = E.move(list, from, to); index = list.indexOf(tab); saveTabs(); paintTabs();
     }
     function refreshComments() {
       if (!runtime?.comments) return;
-      const file = list[index].file;
+      const file = active();
       return runtime.comments.list().then(({comments}) => {
-        if (stopped || file !== list[index].file) return;
-        const threads = comments.filter(c => c.anchor?.board === file && !c.resolved);
-        margin.replaceChildren(...threads.map(c => {
-          const thread = K.el('section', 'thread');
-          thread.append(K.el('blockquote', '', c.anchor.quote), K.el('p', '', c.text));
+        if (stopped || file !== active()) return;
+        margin.replaceChildren(...comments.filter(c => c.anchor?.board === file && !c.resolved).map(c => {
+          const thread = K.el('section', 'thread'); thread.append(K.el('blockquote', '', c.anchor.quote), K.el('p', '', c.text));
           for (const reply of c.replies || []) thread.append(K.el('p', 'reply', `${reply.author}: ${reply.text}`));
           if (editable) thread.append(button('Reply', async () => {
             const reply = prompt('Reply')?.trim(); if (reply) { await runtime.comments.reply(c.id, reply); await refreshComments(); }
@@ -370,110 +269,76 @@
       }).catch(e => error(e.message));
     }
     const unsubscribe = runtime?.comments?.onChange(refreshComments);
-    const format = (name, value) => { article.focus(); document.execCommand(name, false, value); remember(); };
-    const range = () => {
-      const s = getSelection(); return s.rangeCount && article.contains(s.anchorNode) && article.contains(s.focusNode) ? s.getRangeAt(0) : null;
-    };
-    function topBlock(node) { while (node && node !== article && node.parentNode !== article) node = node.parentNode; return node === article ? null : node; }
-    function insert(html, at = range()) {
-      article.focus(); if (at && article.contains(at.startContainer)) { const s = getSelection(); s.removeAllRanges(); s.addRange(at); }
-      else if (!range()) { const s = getSelection(); s.selectAllChildren(article); s.collapseToEnd(); }
-      format('insertHTML', html);
-    }
-    const blockOptions = [
-      ['Text', () => format('formatBlock', 'p')], ['Heading', () => format('formatBlock', 'h2')],
-      ['Bulleted list', () => format('insertUnorderedList')], ['Numbered list', () => format('insertOrderedList')],
-      ['Table', () => insert('<table><thead><tr><th>Heading</th><th>Heading</th></tr></thead><tbody><tr><td>Text</td><td>Text</td></tr></tbody></table><p><br></p>')],
-      ['Code block', () => format('formatBlock', 'pre')],
-      ['Callout', () => insert('<aside class="callout"><strong>Note</strong><p>Write a note…</p></aside><p><br></p>')],
-      ['Chart', () => { const source = prompt('Chart JSON', '{"type":"bar","series":[{"label":"A","value":3},{"label":"B","value":4}]}'); if (source) insert(chart(source) + '<p><br></p>'); }],
-    ];
-    function showMenu() {
-      const menu = document.createElement('details'); menu.className = 'doc-insert';
-      menu.append(K.el('summary', '', '+ Block /'));
-      for (const [name, fn] of blockOptions) menu.append(button(name, () => { menu.open = false; fn(); }));
-      tools.prepend(menu); return menu;
-    }
     if (editable) {
-      const menu = showMenu();
-      tools.append(button('Bold', () => format('bold')), button('Italic', () => format('italic')), button('Link', () => {
-        const url = prompt('Link to a file or #heading'); const href = url && K.relative(url, true); if (href) format('createLink', href); else if (url) error('Use a local file or #heading.');
-      }), button('Comment on selection', async () => {
-        const at = selected;
-        const quote = at?.toString().trim().slice(0, 500); if (!quote) return error('Select text first.');
-        const block = topBlock(at.startContainer), i = [...article.children].indexOf(block);
-        const file = list[index].file;
-        const text = prompt(`Comment on “${quote}”`)?.trim(); if (!text) return;
-        await runtime.comments.add(text, {board: file, selector: i < 0 ? null : `article.prose > :nth-child(${i + 1})`, quote});
-        await refreshComments();
-      }), button('Save now', edits.retry));
-      listen(tools, 'mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
-      listen(document, 'selectionchange', () => { selected = range()?.cloneRange() ?? selected; });
-      listen(article, 'input', remember);
-      listen(article, 'keydown', e => {
-        if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing) {
-          const block = topBlock(range()?.startContainer);
-          if (!block?.textContent.trim()) { e.preventDefault(); menu.open = true; menu.querySelector('button').focus(); }
+      const remember = () => {
+        if (input.hidden || reviewing()) return;
+        const file = active(), source = sourceEdit(texts.get(file), input.value); texts.set(file, source); edits.write(file, source);
+      };
+      listen(input, 'input', remember);
+      const formatTools = K.el('div', 'toolbar doc-format');
+      const insert = (before, after = '', placeholder = '', replace = false) => {
+        if (reviewing() || !texts.has(active())) return;
+        if (input.hidden) {
+          const quote = selected?.toString(); setEditing(true);
+          const start = quote ? input.value.indexOf(quote) : -1;
+          if (start >= 0 && input.value.lastIndexOf(quote) === start) input.setSelectionRange(start, start + quote.length);
         }
-        if (e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
-          const a = topBlock(range()?.startContainer), b = e.key === 'ArrowUp' ? a?.previousElementSibling : a?.nextElementSibling;
-          if (b) { e.preventDefault(); e.key === 'ArrowUp' ? b.before(a) : b.after(a); remember(); }
-        }
-      });
-      // Keep native selection drag inside blocks; only the explicit grip reorders.
-      const grip = button('⠿', () => error('Drag this handle or use Option+↑ / Option+↓ inside a block.'));
-      grip.className = 'block-grip'; grip.draggable = true; grip.setAttribute('aria-label', 'Move current block'); grip.hidden = true; grid.append(grip);
-      listen(article, 'pointerover', e => {
-        const block = topBlock(e.target); if (!(block instanceof Element)) return;
-        drag = block; grip.hidden = false; grip.style.top = `${block.getBoundingClientRect().top - grid.getBoundingClientRect().top}px`;
-      });
-      listen(grip, 'dragstart', e => { if (drag) e.dataTransfer.setData('application/x-pi-block', '1'); });
-      listen(article, 'dragover', e => { if (e.dataTransfer.types.some(type => ['Files', 'application/x-pi-block'].includes(type))) e.preventDefault(); });
-      async function upload(file, at) {
-        const tab = list[index];
-        try {
-          if (edits.dirty && !await edits.retry()) return;
-          const path = await E.image(runtime, file);
-          if (list[index] === tab) insert(`<img src="${escape(K.asset(path, 'image'))}" alt="${escape(file.name)}">`, at);
-        } catch (e) { error(e.message); }
+        const {selectionStart:a, selectionEnd:b} = input, text = replace ? placeholder : input.value.slice(a, b) || placeholder;
+        input.setRangeText(before + text + after, a, b, 'end'); input.focus();
+        input.setSelectionRange(a + before.length, a + before.length + text.length); remember();
+      };
+      formatTools.append(button('Bold', () => insert('**', '**', 'text')), button('Italic', () => insert('*', '*', 'text')), button('Link', () => {
+        const url = prompt('Link to a file, #heading, or HTTPS address'); if (!url) return;
+        const href = K.relative(url, true) || (httpsLink(url) && new URL(url).href); if (href) insert('[', `](<${href.replaceAll('>', '%3E')}>)`, 'label'); else error('Use a local file, #heading, or HTTPS address.');
+      }));
+      const blocks = K.el('details', 'doc-insert'); blocks.append(K.el('summary', '', 'Insert block'));
+      for (const [name, snippet] of Object.entries({Heading:'## Heading', 'Bulleted list':'- Item', 'Numbered list':'1. Item', Table:'| Heading | Heading |\n| --- | --- |\n| A | B |', Code:'```\ncode\n```', Callout:'> [!NOTE]\n> Note', Mermaid:'```mermaid\nflowchart LR\n  A --> B\n```', Chart:'```chart\n{"type":"bar","series":[{"label":"A","value":3}]}\n```'})) {
+        blocks.append(button(name, () => { blocks.open = false; insert('\n\n', '\n\n', snippet, true); }));
       }
-      listen(article, 'drop', e => {
-        if (e.dataTransfer.getData('application/x-pi-block') && drag) {
-          e.preventDefault(); const block = topBlock(e.target);
-          if (block && block !== drag) { e.clientY < block.getBoundingClientRect().top + block.offsetHeight / 2 ? block.before(drag) : block.after(drag); remember(); }
-        } else if (e.dataTransfer.files.length) {
-          e.preventDefault(); const point = document.caretRangeFromPoint?.(e.clientX, e.clientY);
-          upload(e.dataTransfer.files[0], point?.cloneRange());
-        }
+      formatTools.append(blocks); tools.append(formatTools);
+      listen(input, 'keydown', e => {
+        if ((!e.ctrlKey && !e.metaKey) || e.altKey || e.isComposing) return;
+        if (e.key === 's') { e.preventDefault(); edits.retry(); }
+        if (e.key === 'b' || e.key === 'i') { e.preventDefault(); const marker = e.key === 'b' ? '**' : '*'; insert(marker, marker, 'text'); }
       });
-      listen(article, 'paste', e => {
-        e.preventDefault();
-        const file = [...e.clipboardData.files].find(f => f.type.startsWith('image/'));
-        if (file) upload(file, range()?.cloneRange());
-        else format('insertText', e.clipboardData.getData('text/plain'));
+      const upload = async file => {
+        const tab = active(), at = input.selectionStart, before = input.value;
+        if (edits.dirty && !await edits.retry()) return;
+        const path = K.asset(await E.image(runtime, file), 'image');
+        if (input.hidden || reviewing() || tab !== active() || input.value !== before) return error(`Image saved to ${path}. Insert it in your Markdown.`);
+        input.setRangeText(`![${file.name.replace(/[\\\[\]]/g, '\\$&')}](${path})`, at, at, 'end'); remember();
+      };
+      for (const event of ['paste', 'drop']) listen(input, event, e => {
+        const file = [...(e.clipboardData || e.dataTransfer).files].find(f => f.type.startsWith('image/'));
+        if (file && !reviewing()) { e.preventDefault(); upload(file).catch(e => error(e.message)); }
       });
-      listen(article, 'dblclick', e => {
-        const figure = e.target.closest('[data-chart]'); if (!figure) return;
-        const source = prompt('Edit chart JSON', figure.dataset.chart);
-        if (source !== null) { figure.outerHTML = chart(source); remember(); }
+      listen(document, 'selectionchange', () => {
+        const s = getSelection(); if (!s.isCollapsed && s.rangeCount && article.contains(s.anchorNode) && article.contains(s.focusNode)) selected = s.getRangeAt(0).cloneRange();
       });
+      tools.append(button('Comment on selection', async () => {
+        const quote = selected?.toString().trim().slice(0, 500);
+        if (!quote || article.hidden) return error('Select text in the preview first.');
+        let block = selected.startContainer; while (block && block.parentNode !== article) block = block.parentNode;
+        if (!block) return error('Select text in the preview first.');
+        if (runtime.page?.embedded) return window.dispatchEvent(new CustomEvent('pi:annotate', {detail:{node:block, quote, range:selected.cloneRange()}}));
+        const i = [...article.children].indexOf(block), text = prompt(`Comment on “${quote}”`)?.trim(); if (!text) return;
+        await runtime.comments.add(text, {board:active(), selector:`article.prose > :nth-child(${i + 1})`, quote}); await refreshComments();
+      }), button('Save now', edits.retry));
     }
-    tools.append(button('Print', () => window.print()), status);
-    (async () => {
-      try {
-        if (location.protocol !== 'file:') {
-          const response = await fetch('content.json', {cache: 'no-store'});
-          if (response.ok) { const text = await response.text(); list = tabs(text); edits.track('content.json', text); }
-          else if (response.status !== 404) throw new Error(`Could not load document tabs (${response.status}).`);
-        }
-        if (!stopped) await choose(0);
-      } catch (e) { if (!stopped) error(e.message); }
+    listen(window, 'beforeprint', () => { if (!input.hidden) preview(prepare(active())); });
+    tools.append(button('Print', () => { if (!input.hidden) setEditing(false); window.print(); }));
+    const ready = (async () => {
+      if (location.protocol !== 'file:') {
+        const response = await fetch('content.json', {cache: 'no-store'});
+        if (response.ok) { const text = await response.text(); list = tabs(text); edits.track('content.json', text); }
+        else if (response.status !== 404) throw Error(`Could not load document tabs (${response.status}).`);
+      }
+      if (!stopped) await choose(0, true);
     })();
-    return {get dirty() { return edits.dirty; }, external: edits.external, flush: () => !edits.dirty || edits.retry(), dispose() {
-      stopped = true; clearTimeout(tocTimer); unsubscribe?.(); controller.abort(); edits.stop();
+    return {ready, get dirty() { return edits.dirty; }, external: edits.external, flush: () => !edits.dirty || edits.retry(), dispose() {
+      stopped = true; reviewMode.disconnect(); unsubscribe?.(); controller.abort(); edits.stop();
     }};
   }
-
-  if (typeof module === 'object') module.exports = {markdown, serialize, tabs};
-  else K.mount({file: 'content.md', parse: source => source, render});
+  if (node) module.exports = {markdown, sourceEdit, tabs};
+  else K.mount({file:'content.md', parse:source => source, render, decode});
 })();

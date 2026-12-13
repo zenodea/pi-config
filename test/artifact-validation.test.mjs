@@ -90,6 +90,8 @@ test('served kind assets keep the preview HTML, script order, and old public URL
     const files = kindFiles(kind);
     const expected = ['index.html', 'common.js', 'style.css', 'page.js'];
     if (kind !== 'diagram') expected.push('page.css');
+    if (kind === 'document') expected.push('markdown-it.min.js', 'footnote.min.js', 'mermaid.tiny.js');
+    if (kind === 'canvas') expected.push('tweaks.css');
     if (kind === 'graph') expected.push('geometry.js');
     else expected.push('schema.js');
     if (['document', 'slides', 'dashboard', 'whiteboard'].includes(kind)) expected.push('kind-edit.js');

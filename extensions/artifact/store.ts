@@ -90,6 +90,10 @@ export interface CreateOptions {
 	live?: LiveSource[];
 }
 
+// Only this allowlist travels between devices. Capability grants and session state never do.
+export type LibraryCard = Pick<Meta, "title" | "description" | "icon" | "kind" | "pinned" | "createdAt" | "updatedAt">;
+export interface LibrarySnapshot { card: LibraryCard; data: Record<string, unknown>; files: VersionFile[] }
+
 export interface VersionFile {
 	path: string;
 	bytes: Buffer;
@@ -128,6 +132,9 @@ export interface ChatLine {
 }
 
 export interface Anchor {
+	/** Optional UTF-16 offsets in the selected element's textContent. */
+	start?: number;
+	end?: number;
 	board: string | null;
 	selector: string | null;
 	quote: string | null;
@@ -139,12 +146,15 @@ export type InboxType = "message" | "comment" | "action" | "chat" | "edit" | "fo
 /** How many reports of page errors one version may send to its session. */
 const ERROR_REPORTS = 3;
 export interface InboxEntry {
+	/** A batch stays with the owner it was sent to, even if another session republishes. */
+	recipient?: string;
 	type: InboxType;
 	text?: string;
 	anchor?: string | null;
 	data?: unknown;
 }
 export interface InboxLine {
+	recipient?: string;
 	seq: number;
 	at: number;
 	type: InboxType;
@@ -222,7 +232,7 @@ function randomId(): string {
 
 /** Read one regular file; a symbolic link, a folder or a device is refused. */
 function readBytes(path: string, limit: number): Buffer {
-	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
 		const stat = fstatSync(fd);
 		if (stat.isDirectory()) throw new StoreError("IsDir");
@@ -326,7 +336,7 @@ function parseMeta(value: unknown): Meta {
 function parseInboxLine(text: string): InboxLine {
 	const line = JSON.parse(text) as InboxLine;
 	if (typeof line?.seq !== "number" || typeof line.type !== "string") throw new StoreError("InvalidInbox");
-	return { seq: line.seq, at: line.at, type: line.type, text: line.text ?? "", anchor: line.anchor ?? null, version: line.version, data: line.data ?? null };
+	return { seq: line.seq, at: line.at, type: line.type, text: line.text ?? "", anchor: line.anchor ?? null, version: line.version, data: line.data ?? null, ...(line.recipient ? { recipient: line.recipient } : {}) };
 }
 
 function parseChatLine(text: string): ChatLine {
@@ -411,24 +421,37 @@ export class Store {
 	}
 
 	private versionDir(dir: string, n: number): string {
-		const path = join(dir, "versions", String(n));
+		const versions = join(dir, "versions");
+		if (!lstatSync(versions).isDirectory()) throw new StoreError("NotDir");
+		const path = join(versions, String(n));
 		if (!lstatSync(path).isDirectory()) throw new StoreError("NotDir");
 		return path;
 	}
 
+	/** Local reading history is not an edit, a new version, or part of the GitHub snapshot. */
+	markOpened(id: string): void {
+		writeAtomic(join(this.artifact(id), "opened"), "");
+	}
+
+	lastOpened(id: string): number {
+		return lstatSync(join(this.artifact(id), "opened"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+	}
+
 	/** Create an artifact with no version yet; publish its files with addVersion. */
-	create(options: CreateOptions): string {
+	create(options: CreateOptions): string { return this.createAt(options); }
+
+	private createAt(options: CreateOptions, knownId?: string): string {
 		if (!isAbsolute(options.cwd)) throw new StoreError("InvalidCwd");
 		const live = liveObject(options.live ?? []);
 		const base = this.root(true);
 		let id: string;
 		for (;;) {
-			id = randomId();
+			id = knownId ?? randomId();
 			try {
 				mkdirSync(join(base, id), { mode: PRIVATE_DIR });
 				break;
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				if (knownId || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			}
 		}
 		const dir = join(base, id);
@@ -626,6 +649,74 @@ export class Store {
 		});
 	}
 
+	/** Unlike the gallery, sync must not interpret a damaged/unreadable card as a deletion. */
+	libraryStamps(): Map<string, string> {
+		const result = new Map<string, string>();
+		for (const id of readdirSync(this.root(true)).filter(s => /^[A-Za-z0-9]{22}$/.test(s))) {
+			const stamp = this.libraryStamp(id);
+			if (stamp) result.set(id, stamp);
+		}
+		return result;
+	}
+
+	private libraryStamp(id: string): string | null {
+		if (!existsSync(join(this.root(), id))) return null;
+		const meta = this.readMeta(id);
+		if (meta.id !== id) throw new StoreError("InvalidMeta");
+		if (!meta.current) return null;
+		const assets = join(this.versionDir(this.artifact(id), meta.current), "assets");
+		return [this.stamp(id, "meta.json"), this.stamp(id, "data.json"), existsSync(assets) ? lstatSync(assets, { bigint:true }).mtimeNs : ""].join("/");
+	}
+
+	/** Only an explicit delete may erase remote content. Losing a cache is not a deletion. */
+	libraryDeleted(id: string): boolean {
+		validateId(id);
+		return existsSync(join(this.root(), ".github-deletes", id));
+	}
+
+	forgetLibraryDelete(id: string): void {
+		validateId(id);
+		rmSync(join(this.root(), ".github-deletes", id), { force:true });
+	}
+
+	librarySnapshot(id: string, expected: string): LibrarySnapshot {
+		return this.lockedArtifact(id, () => {
+			if (expected !== this.libraryStamp(id)) throw new StoreError("LibraryChanged");
+			const { title, description, icon, kind, pinned, createdAt, updatedAt } = this.readMeta(id);
+			return { card: { title, description, icon, kind, pinned, createdAt, updatedAt }, data: this.dataAll(id),
+				files: this.versionFiles(id, this.readMeta(id).current).map(path => ({ path, bytes: this.readFile(id, undefined, path) })) };
+		});
+	}
+
+	/** Compare under the writer lock, not before the network round trip. A newer edit must survive. */
+	applyLibrarySnapshot(id: string, expected: string | null, snapshot: LibrarySnapshot | null): string | null {
+		validateId(id);
+		return this.locked(() => {
+			if (expected !== this.libraryStamp(id)) throw new StoreError("LibraryChanged");
+			const dir = join(this.root(), id);
+			if (!snapshot) {
+				if (expected) rmSync(dir, { recursive:true });
+				return null;
+			}
+			const { card, data, files } = snapshot;
+			for (const file of files) validateVersionPath(file.path);
+			if (!expected) this.createAt({ ...card, cwd: this.agentDir }, id);
+			try {
+				const meta = this.meta(dir);
+				const names = expected ? this.versionFiles(id, meta.current) : [];
+				const sameContent = expected && meta.kind === card.kind && files.length === names.length &&
+					files.every((file, i) => file.path === names[i] && file.bytes.equals(this.readFile(id, meta.current, file.path))) &&
+					JSON.stringify(data) === JSON.stringify(this.dataIn(dir));
+				// A rename or pin isn't a new version. Downloaded content cannot inherit local command/file/network grants.
+				if (!sameContent) this.publish(dir, meta, { label:"Synced from GitHub", network:false, live:[], session:meta.session ?? undefined }, files);
+				Object.assign(meta, card);
+				this.writeJson(join(dir, "data.json"), data);
+				this.writeJson(join(dir, "meta.json"), meta);
+				return this.libraryStamp(id);
+			} catch (error) { if (!expected) rmSync(dir, { recursive:true, force:true }); throw error; }
+		});
+	}
+
 	/** A version's folder; undefined selects the current one. */
 	private openVersion(id: string, version: number | undefined): string {
 		const dir = this.artifact(id);
@@ -650,7 +741,7 @@ export class Store {
 	}
 
 	/** One file of a version (undefined: the current one). A symbolic link anywhere on the way is refused. */
-	readFile(id: string, version: number | undefined, path: string): Buffer {
+	readFile(id: string, version: number | undefined, path: string, limit = ASSET_LIMIT): Buffer {
 		validatePath(path);
 		let at = this.openVersion(id, version);
 		const parts = path.split("/");
@@ -658,12 +749,19 @@ export class Store {
 			at = join(at, part);
 			if (!lstatSync(at).isDirectory()) throw new StoreError("NotDir");
 		}
-		return readBytes(join(at, parts[parts.length - 1]), ASSET_LIMIT);
+		return readBytes(join(at, parts[parts.length - 1]), Math.min(limit, ASSET_LIMIT));
 	}
 
 	delete(id: string): void {
 		validateId(id);
-		this.locked(() => rmSync(join(this.root(), id), { recursive: true, force: true }));
+		this.locked(() => {
+			if (existsSync(join(this.agentDir, "artifact-github.json")) || existsSync(join(this.agentDir, "artifact-github-cache"))) {
+				const markers = join(this.root(), ".github-deletes");
+				mkdirSync(markers, {recursive:true, mode:PRIVATE_DIR});
+				writeAtomic(join(markers, id), "");
+			}
+			rmSync(join(this.root(), id), { recursive: true, force: true });
+		});
 	}
 
 	setPinned(id: string, pinned: boolean): void {
@@ -823,15 +921,29 @@ export class Store {
 		return lstatSync(join(this.artifact(id), "inbox.jsonl")).size;
 	}
 
-	/** The lines nobody has taken yet; they count as taken from here on. With `session`, only for the artifact's owner. */
+	/** Unaddressed lines follow the current owner. Addressed lines wait for their original recipient. */
 	takeInbox(id: string, session?: string): InboxLine[] {
 		return this.lockedArtifact(id, (dir) => {
-			if (session !== undefined && this.meta(dir).session !== session) return [];
+			const owner = this.meta(dir).session;
 			const cursor = JSON.parse(readBytes(join(dir, "inbox.cursor"), JSON_LIMIT).toString("utf8"));
 			if (typeof cursor !== "number") throw new StoreError("InvalidInbox");
-			const lines = this.inboxIn(dir, cursor);
-			if (lines.length > 0) this.writeJson(join(dir, "inbox.cursor"), cursor + lines.length);
-			return lines;
+			// A takeover can leave holes before the cursor: events the other session has not taken.
+			const holes = join(dir, "inbox.pending.json");
+			const pending = new Set<number>(existsSync(holes) ? JSON.parse(readBytes(holes, JSON_LIMIT).toString()) : []);
+			const start = pending.size ? 0 : cursor;
+			const lines = this.inboxIn(dir, start);
+			const take: InboxLine[] = [], keep: number[] = [];
+			lines.forEach((line, i) => {
+				const offset = start + i;
+				if (offset < cursor && !pending.has(offset)) return;
+				if (session === undefined || (line.recipient ?? owner) === session) take.push(line);
+				else keep.push(offset);
+			});
+			if (!take.length) return [];
+			if (keep.length) this.writeJson(holes, keep);
+			this.writeJson(join(dir, "inbox.cursor"), start + lines.length);
+			if (!keep.length && pending.size) rmSync(holes);
+			return take;
 		});
 	}
 
@@ -840,6 +952,8 @@ export class Store {
 		return this.lockedArtifact(id, (dir) => {
 			const meta = this.meta(dir);
 			if (meta.current === 0) throw new StoreError("FileNotFound");
+			if (entry.recipient != null && entry.recipient !== meta.session) throw new StoreError("ChangedOwner");
+			if (entry.recipient != null && expected !== meta.current) throw new StoreError("StaleVersion");
 			if (expected !== undefined && (expected === 0 || expected > meta.current)) throw new StoreError("FileNotFound");
 			return this.appendInboxIn(dir, expected ?? meta.current, entry);
 		});
@@ -872,12 +986,14 @@ export class Store {
 			const before = bytes.lastIndexOf(0x0a, end - 2) + 1;
 			seq = parseInboxLine(bytes.subarray(before, end - 1).toString("utf8")).seq + 1;
 		}
-		const line: InboxLine = { seq, at: Date.now(), type: entry.type, text: entry.text ?? "", anchor: entry.anchor ?? null, version, data: entry.data ?? null };
+		const line: InboxLine = { seq, at: Date.now(), type: entry.type, text: entry.text ?? "", anchor: entry.anchor ?? null, version, data: entry.data ?? null, ...(entry.recipient ? { recipient: entry.recipient } : {}) };
+		const record = Buffer.from(`${JSON.stringify(line)}\n`);
+		if (end + record.length > ASSET_LIMIT) throw new StoreError("BodyTooLarge");
 		const fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW);
 		try {
 			// A torn last line is cut off before the new one is written.
 			if (end !== bytes.length) ftruncateSync(fd, end);
-			writeSync(fd, `${JSON.stringify(line)}\n`, end);
+			if (writeSync(fd, record, 0, record.length, end) !== record.length) throw new StoreError("IncompleteWrite");
 		} finally {
 			closeSync(fd);
 		}
@@ -956,6 +1072,35 @@ export class Store {
 			this.writeJson(join(dir, "comments.json"), doc);
 			this.appendInboxIn(dir, meta.current, { type: "comment", text, anchor: anchor.quote ?? anchor.selector, data: { id: cid } });
 			return comment;
+		});
+	}
+
+	/** Save all threads together. On a retry, finish an interrupted inbox append or return the original receipt. */
+	sendCommentBatch(id: string, expectedOwner: string | null, version: number, batchId: string, notes: { text: string; anchor: Anchor }[]): void {
+		this.lockedArtifact(id, (dir) => {
+			const meta = this.meta(dir);
+			if (!meta.session) throw new StoreError("MissingOwner");
+			if (meta.session !== expectedOwner) throw new StoreError("ChangedOwner");
+			const doc = this.commentsIn(dir);
+			let threads = doc.comments.filter((c) => c.batchId === batchId);
+			if (threads.length) {
+				if (threads.length !== notes.length || threads.some((c, i) => c.owner !== meta.session || c.version !== version || c.text !== notes[i].text || JSON.stringify(c.anchor) !== JSON.stringify(notes[i].anchor))) throw new StoreError("BatchConflict");
+				if (this.inboxIn(dir, 0).some((line) => line.recipient === meta.session && (line.data as { batchId?: string } | null)?.batchId === batchId)) return;
+				version = threads[0].version as number;
+			} else {
+				if (version !== meta.current) throw new StoreError("StaleReview");
+				threads = notes.map(({ text, anchor }, i) => ({ id: `c${doc.comments.length + i + 1}`, at: Date.now(), author: "user", text, anchor, resolved: false, replies: [], batchId, owner: meta.session, version }));
+				doc.comments.push(...threads);
+				const bytes = JSON.stringify(doc);
+				if (Buffer.byteLength(bytes) > JSON_LIMIT) throw new StoreError("BodyTooLarge");
+				writeAtomic(join(dir, "comments.json"), bytes);
+			}
+			const items = notes.map(({ text, anchor }, i) => {
+				const point = anchor.x !== null || anchor.y !== null ? `(${anchor.x ?? "?"}, ${anchor.y ?? "?"})` : "";
+				const location = [anchor.board, anchor.selector, anchor.start !== undefined && `chars ${anchor.start}–${anchor.end}`, anchor.quote && JSON.stringify(anchor.quote), point].filter(Boolean).join(" · ") || "page";
+				return `- ${threads[i].id} · ${location}: ${text}`;
+			});
+			this.appendInboxIn(dir, version, { recipient: meta.session, type: "comment", text: `Review of version ${version}:\n${items.join("\n")}`, data: { batchId } });
 		});
 	}
 

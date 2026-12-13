@@ -8,8 +8,8 @@ backgrounds or borders:
   fill, --code code background, --accent the one emphasis colour, --accent-ink text on accent,
   --danger and --danger-bg, --good, --warn, --data-1 to --data-5 for chart series.
 It styles plain elements (headings, links, buttons, inputs, tables, code, pre, blockquote), and
-gives these classes: .page (centred column; add .narrow for reading), .prose (70-character
-lines), .lead, .eyebrow, .muted, .grid (cards that wrap by themselves), .row, .stack, .card,
+gives these classes: .page (centred column; add .narrow for reading), .prose (65-character
+lines), .split (main evidence + narrower context; stacks when space runs out), .lead, .eyebrow, .muted, .grid (cards that wrap by themselves), .row, .stack, .card,
 .stat (a big number), .badge (.good .warn .danger), .callout (.warn .danger), .table-scroll,
 button.primary, td.num. Use them before writing new CSS. /_base.css exists only on the
 artifact server; a page that must also open straight from disk needs its own fallback colours.
@@ -19,7 +19,11 @@ Structure
   .lead sentence under it that gives the conclusion or the decision needed.
 - The most important thing comes first and is the biggest. A reader who stops after the first
   screen should have the answer.
-- Group related things in .card or under an <h2>. No card inside a card.
+- Pick the form from the material. For a decision, put the recommendation and evidence first,
+  with constraints or a next step beside them in .split. For comparable records, use aligned
+  rows. For a narrative, use a single reading column. Use .grid only for genuinely equal items.
+- Start with headings and space; use a surface only for something that belongs together or
+  moves independently. No card inside a card; no generic hero, badge or intro to fill space.
 - Keep running text in .prose; let tables, charts and grids use the full width.
 - Cut what does not help: no decorative icons, no filler paragraphs, no "Overview" heading
   above a single paragraph.
@@ -43,7 +47,11 @@ Interaction
 - A choice the user makes for you goes back with pi.action(name, data); say so on the button
   ("Approve plan"), and show that it was sent. Keep state that should survive a reload in
   pi.data.
-- No hover-only information, no animation longer than 200ms, none that loops.
+- Name icon-only actions. Show keyboard focus with a distinct fill, underline or field edge
+  rather than an always-on outer ring. Use at least 44px touch targets; show
+  pressed/disabled states without shifting the layout. An empty or error state gives a next step.
+- Hover only enhances. Keep optional motion under 200ms, respect prefers-reduced-motion,
+  and don't animate static content into view.
 
 Diagrams and charts
 - A structure with boxes and arrows the user will edit is the diagram kind; a grid of metrics
@@ -52,6 +60,9 @@ Diagrams and charts
   units; every arrow labelled; a line of caption underneath that says what to notice.
 - A chart starts its value axis at zero, labels its axes and series directly, and uses
   --data-1 to --data-5 in order.
+
+Gallery cover
+- When a particular view matters (for example a generative canvas), include a local preview.webp or preview.png near a 2:1 aspect ratio at the root of the artifact. Otherwise the gallery derives a static preview from the published content. The gallery does not run the page.
 
 Self-contained
 - No CDN scripts, web fonts, remote images or frames: the page's security policy blocks them

@@ -140,7 +140,8 @@
         const r = rectFor(down.over), row = down.row, before = down.where === 'before';
         boxAt(drop, row ? { ...r, left: (before ? r.left : r.right) - 1, right: (before ? r.left : r.right) + 2 } : { ...r, top: (before ? r.top : r.bottom) - 1, bottom: (before ? r.top : r.bottom) + 2 });
       } else drop.hidden = true;
-      toolbar?.position(show && !down?.moved && toolbarRect?.right > toolbarRect?.left && toolbarRect?.bottom > toolbarRect?.top ? toolbarRect : null, stage.getBoundingClientRect());
+      const rect = show && !down?.moved && toolbarRect?.right > toolbarRect?.left && toolbarRect?.bottom > toolbarRect?.top ? toolbarRect : null;
+      toolbar?.position(rect, rect && stage.getBoundingClientRect());
     }
     function drawSelection() {
       boxes.replaceChildren(...selected.map((el, i) => {

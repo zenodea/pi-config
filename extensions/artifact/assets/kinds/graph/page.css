@@ -1,66 +1,72 @@
-/* The graph board: nothing but the drawing and one line to talk to pi. The server adds pi's
-   colours after this file, under the same names. */
 :root {
-  color-scheme: light dark;
-  --bg: #f5f4ef; --paper: #fffefa; --ink: #202722; --quiet: #526057; --border: #d5dcd4; --accent: #145f51; --danger: #922d2d; --wash: #e6f0eb;
+  color-scheme:light dark;
+  --bg:#f7f6f1; --paper:#fffefa; --ink:#272d29; --quiet:#57615b; --border:#d7dcd6; --accent:#145f51; --accent-ink:white; --danger:#922d2d; --wash:#e6f0eb;
+  --ui:"MonoLisaText", "MonoLisa Text", system-ui, sans-serif;
+  --sketch:"Comic Code", "Chalkboard SE", "Segoe Print", "Comic Sans MS", ui-rounded, system-ui, sans-serif;
+  --shadow:0 2px 6px color-mix(in srgb,var(--ink) 7%,transparent);
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #171a18; --paper: #202522; --ink: #e8ece8; --quiet: #9aa69e; --border: #3a423d; --accent: #7fc8b4; --danger: #e58a8a; --wash: #26302b; }
-}
-* { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 15px/1.4 ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
-#board { position: fixed; inset: 0; width: 100vw; height: 100vh; outline: none; cursor: default; user-select: none; touch-action: none; }
-#board.panning { cursor: grabbing; }
-#board text { fill: var(--ink); font: inherit; pointer-events: none; }
-
-.node .pad { fill: transparent; }
-.node .box { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; }
-.node .port { fill: var(--bg); stroke: var(--accent); stroke-width: 1.5; opacity: 0; cursor: crosshair; transition: opacity .12s; }
-.node:hover .port, .node.selected .port { opacity: 1; }
-.node .box, .node .label { cursor: grab; }
-.edge .line, .link { fill: none; stroke: var(--ink); stroke-width: 1.5; }
-.edge .hit { fill: none; stroke: transparent; stroke-width: 16; cursor: pointer; }
-.edge .label, .note, .tip { paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
-#board .note, #board .tip { font-size: 12px; fill: var(--quiet); }
-.link { stroke: var(--accent); stroke-dasharray: 4 4; pointer-events: none; }
-
-/* Pi's colour is on what pi made, part by part: the outline of a box or the line of an arrow
-   it drew, and the words it wrote, also inside something of mine. A suggestion is dashed
-   until I keep it; a mark is red. */
-.by-pi .box, .by-pi .line { stroke: var(--accent); }
-#board .pi-text { fill: var(--accent); }
-.state-new .box, .state-new .line { stroke-dasharray: 6 5; }
-.state-wrong .box, .state-wrong .line { stroke: var(--danger); stroke-width: 2; }
-#board .state-wrong .label, #board .state-wrong .note { fill: var(--danger); }
-.selected .box, .selected .line { stroke-width: 3; }
-/* Words with no outline: only a faint frame while selected, so there is something to hold. */
-.shape-text .box { fill: transparent; stroke: none; }
-.shape-text.selected .box { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
-
-/* A selected box: its shapes above it, and the corner it is resized by. */
-.pick { cursor: pointer; }
-.pick-pad { fill: transparent; }
-.pick:hover .pick-pad, .pick.on .pick-pad { fill: var(--wash); }
-.pick-shape { fill: none; stroke: var(--quiet); stroke-width: 1.5; }
-#board .pick text { fill: var(--quiet); font-size: 13px; }
-.pick.on .pick-shape { stroke: var(--accent); }
-#board .pick.on text { fill: var(--accent); }
-.grip { fill: var(--bg); stroke: var(--accent); stroke-width: 1.5; cursor: nwse-resize; }
-
-/* The bar of every artifact page, cut down to what a board needs: the way back to the list
-   of artifacts, and the board's name. The same mark and measures as the workspace's bar. */
-#bar { position: fixed; inset: 0 0 auto; z-index: 3; display: flex; align-items: center; gap: 7px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--paper); }
-#bar .brand { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; color: var(--accent); text-decoration: none; }
-#bar .brand:hover { background: var(--wash); }
-#bar .brand svg { width: 24px; height: 24px; }
-#title { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-#hint { position: fixed; inset: 40% 0 auto; margin: 0; padding: 0 2rem; text-align: center; color: var(--quiet); pointer-events: none; }
-#talk { position: fixed; left: 50%; bottom: 20px; width: min(640px, calc(100vw - 32px)); transform: translateX(-50%); display: grid; gap: 8px; }
-#ask { width: 100%; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; outline: none; }
-#ask:focus { border-color: var(--accent); }
-#ask::placeholder { color: var(--quiet); }
-#reply { margin: 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--paper); white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; cursor: pointer; }
-#reply[hidden] { display: none; }
-#reply.status { color: var(--quiet); border-left-color: var(--border); }
-.edit { position: fixed; z-index: 2; padding: 0 8px; border: 2px solid var(--accent); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; text-align: center; outline: none; }
+@media (prefers-color-scheme:dark) { :root { --bg:#181b19; --paper:#222723; --ink:#e8ece8; --quiet:#aab6ae; --border:#414943; --accent:#90cdba; --accent-ink:#142a22; --danger:#ed9999; --wash:#293c33; } }
+* { box-sizing:border-box; }
+[hidden], [data-pi-reviewing] :is(.graph-tools,#talk,#tool-hint,#hint,.port,.grip,.frame,.grip-hit) { display:none !important; }
+html,body { margin:0; height:100%; overflow:hidden; overscroll-behavior:none; color:var(--ink); background:var(--bg); font:14px/1.45 var(--ui); }
+#board { position:fixed; inset:0; width:100%; height:100%; outline:none; user-select:none; touch-action:none; }
+#board[data-tool="hand"], #board.space { cursor:grab; }
+#board.panning { cursor:grabbing; }
+#board:not([data-tool="select"],[data-tool="hand"],.space), [data-pi-reviewing] #board { cursor:crosshair; }
+#board[data-tool="text"] { cursor:text; }
+#board text { fill:var(--ink); pointer-events:none; font:15px/1.3 var(--sketch); }
+.node .pad { fill:transparent; }
+.node .box { fill:var(--paper); stroke:var(--ink); stroke-width:1.8; stroke-linejoin:round; }
+.node .port { fill:var(--paper); stroke:var(--accent); stroke-width:1.4; opacity:0; }
+#board[data-tool="select"] .node.selected .port { opacity:1; cursor:crosshair; }
+@media (hover:hover) and (pointer:fine) { #board[data-tool="select"] .node:hover .port { opacity:1; cursor:crosshair; } }
+#board[data-tool="select"] .node .box { cursor:move; }
+.edge .line, .link { fill:none; stroke:var(--ink); stroke-width:1.8; stroke-linecap:round; }
+.edge .hit { fill:none; stroke:transparent; stroke-width:18; }
+#board[data-tool="select"] .edge { cursor:pointer; }
+.edge .label, .note, .tip { paint-order:stroke; stroke:var(--bg); stroke-width:6; stroke-linejoin:round; }
+#board .note, #board .tip { font:12px var(--ui); fill:var(--quiet); }
+.link, .box.preview { stroke-dasharray:5 4; pointer-events:none; }
+.link { stroke:var(--accent); }
+.by-pi:not(.state-new) .box, .by-pi .line { stroke:var(--accent); }
+#board .pi-text { fill:var(--accent); }
+.state-new .box, .state-new .line { stroke-dasharray:6 5; }
+.state-wrong .box, .state-wrong .line { stroke:var(--danger); }
+#board .state-wrong .label, #board .state-wrong .note { fill:var(--danger); }
+.edge.selected .hit { stroke:color-mix(in srgb,var(--accent) 22%,transparent); stroke-width:8; }
+.shape-text .box { fill:transparent; stroke:none; }
+.frame { fill:none; stroke:var(--accent); stroke-width:1; pointer-events:none; }
+.grip { fill:var(--paper); stroke:var(--accent); stroke-width:1.3; pointer-events:none; }
+.grip-hit { fill:transparent; cursor:nwse-resize; }
+.grip-hit:is([data-corner="ne"],[data-corner="sw"]) { cursor:nesw-resize; }
+.graph-tools { z-index:1; position:fixed; display:flex; align-items:center; padding:4px; border:1px solid var(--border); border-radius:10px; background:var(--paper); box-shadow:var(--shadow); }
+.palette { top:12px; left:50%; transform:translateX(-50%); max-width:calc(100% - 12px); overflow-x:auto; scrollbar-width:thin; }
+.history { left:12px; bottom:16px; }
+.graph-tools button { flex:none; position:relative; display:grid; place-items:center; width:36px; height:36px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--ink); cursor:pointer; touch-action:manipulation; }
+.graph-tools svg { display:block; width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+.graph-tools button[aria-pressed="true"] { background:var(--wash); color:var(--accent); }
+.graph-tools button:disabled { opacity:.35; cursor:default; }
+.graph-tools button:focus-visible { outline:none; background:var(--ink); color:var(--paper); }
+.graph-tools button:active:not(:disabled) svg { scale:.92; }
+@media (hover:hover) and (pointer:fine) { .graph-tools button:hover:not(:disabled,:focus-visible) { background:var(--wash); color:var(--accent); } }
+.graph-tools select { max-width:105px; height:36px; border:0; border-radius:5px; padding-inline:6px; color:var(--ink); background:var(--paper); font:13px var(--ui); cursor:pointer; }
+.graph-tools select:focus-visible { outline:none; background:var(--ink); color:var(--paper); }
+#hint, #tool-hint { position:fixed; left:0; right:0; margin:0; padding:0 12px; text-align:center; color:var(--quiet); pointer-events:none; }
+#tool-hint { top:66px; font-size:12px; }
+#board:focus-visible ~ #tool-hint:empty::after { content:'[ / ] select · Enter edit · Space pan'; }
+#hint { top:40%; }
+#hint strong { display:block; font:24px/1.6 var(--sketch); color:var(--ink); }
+#talk { position:fixed; bottom:16px; left:50%; width:min(448px,calc(100% - 300px)); transform:translateX(-50%); display:grid; gap:8px; }
+#ask,#reply { width:100%; padding:10px 14px; border:1px solid var(--border); border-radius:10px; background:var(--paper); color:var(--ink); font:inherit; box-shadow:var(--shadow); }
+#ask { outline:none; touch-action:manipulation; }
+#ask:focus { border-color:var(--accent); }
+#ask::placeholder { color:var(--quiet); }
+#reply { margin:0; border-left:3px solid var(--accent); white-space:pre-wrap; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; cursor:pointer; }
+#reply.status { color:var(--quiet); border-left-color:var(--border); }
+.edit.node-label { background:transparent; }
+@media(forced-colors:active) { .edit:focus-visible { outline:1px dotted CanvasText; } }
+.edit { position:fixed; z-index:2; padding:0 6px; border:1px solid transparent; caret-color:var(--ink); border-radius:4px; background:var(--paper); color:var(--ink); font:15px var(--sketch); text-align:center; outline:none; }
+@media (max-width:940px) { #talk { width:calc(100% - 24px); } .history { bottom:66px; } body:has(#reply:not([hidden])) .history { bottom:auto; top:90px; } }
+@media (pointer:coarse) { .graph-tools button { width:44px; height:44px; } #ask { font-size:16px; } #tool-hint { top:74px; } .graph-tools select { height:44px; } }
+@media (max-width:380px) { .palette { max-width:100%; padding:2px; } }
+@media (forced-colors:active) { .graph-tools button:focus-visible,.graph-tools button[aria-pressed="true"] { background:Highlight; color:HighlightText; forced-color-adjust:none; } }

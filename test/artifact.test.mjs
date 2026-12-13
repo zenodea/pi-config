@@ -69,6 +69,7 @@ test("artifact: quickstart recommends a kind and gives its guide", async () => {
 		const design = await call({ action: "quickstart", intent: "design" });
 		assert.match(design.text, /Recommended kind: canvas\.\nUse one canvas with each alternative as an artboard, never separate artifacts\.\n\nCanvas\n/);
 		assert.equal(design.details.kind, "canvas");
+		for (const result of [other, design]) assert.match(result.text, /Layout brief \(all kinds\)/);
 		const document = await call({ action: "quickstart", intent: "document" });
 		assert.ok(document.text.endsWith(`\nDocument\n${readFileSync(new URL("../extensions/artifact/assets/kinds/document/guide.txt", import.meta.url), "utf8")}`));
 		// Nothing was published, so nothing was started.
@@ -112,6 +113,7 @@ test("artifact: publish, an edit in the page, read before republishing, versions
 		assert.deepEqual(await edited.json(), { version: 2 });
 		const notice = await arrival(from, "edited by the user");
 		assert.equal(notice.content, '[artifact "A page" edited by the user]\nindex.html\nVersion 2. Read the current artifact before changing it again.');
+		assert.ok(pi.events.some(e => e.method === "setStatus" && e.statusKey === "artifacts" && e.statusText === "\u{F0F58} 1"));
 		assert.deepEqual(notice.details, { id, title: "A page", type: "edit" });
 		const chat = () => readFileSync(join(pi.agentDir, "artifacts", id, "chat.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		assert.deepEqual(chat().map((line) => [line.seq, line.role, line.text, line.version]), [
