@@ -33,6 +33,7 @@ Tools the agent gets:
 | `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. Every quickstart asks the designer (including a delegated worker) to read and apply the best-fitting Emil skill in `~/Work/internal/.pi/skills/`. It includes a fallback layout brief when those authoring references aren’t installed. A free page gets pi's stylesheet (`/_base.css`), a small change is a few `edits` instead of a rewrite, and what fails in a page in my browser is told to the session. `/artifacts` lists them. |
 | `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
 | `web.ts` | `web_search` and `web_fetch`. |
+| `bash-output.ts` | Wraps Pi’s `bash` tool. Over 30,000 characters, the agent gets the first and last 1,000 characters and a private temporary file containing the full output. `maxChars` sets a different inline budget for one call. `!` and `!!` are unchanged. |
 | `figure.ts` | Draws HTML as a picture in the transcript. |
 | `graph.ts` | A graph board in the artifact workspace where I draw how I think something works. pi answers YES or NO, marks what is wrong on the board and adds what is missing; the line at the bottom talks to the session. `/graph <topic>`, `/graph check` |
 | `todo.ts` | The agent's task list, in a panel above the prompt. `/todos` |
