@@ -1,157 +1,36 @@
-# pi-config
+<h1 align="center"><img src="docs/images/slice.png" width="36" alt=""> pi-config</h1>
 
-My configuration for [pi](https://pi.dev), the terminal coding agent
-(`@earendil-works/pi-coding-agent`): extensions, rules, theme, key bindings
-and model settings. Everything pi loads beyond itself is in this repo; there
-are no third-party pi packages.
+<p align="center">My <a href="https://pi.dev">Pi</a> setup for working with a team of coding agents from one terminal.</p>
+<p align="center"><a href="#install">Install</a> · <a href="docs/guide.md#keys">Shortcuts</a> · <a href="docs/guide.md">Full guide</a></p>
+
+## One chat for the whole project
+
+I run Pi and Claude Code side by side in [Rex](https://www.superlogical.com/rex/docs). Each agent gets a tab and can edit in a separate Git worktree. `/chat` brings their tasks, threads and direct messages together.
+
+![Daylight project chat with a task list, active agents, and a thread showing the sun’s path over a lake](docs/images/chat.webp)
+
+## Try designs side by side
+
+Pi puts the alternatives on one canvas. I can try each one and pin comments to individual controls. **Build this version** sends the exact design I chose back to the agent.
+
+![Three sunset planner designs on the artifact canvas, with a review note pinned to the date picker](docs/images/canvas.webp)
+
+## A dictionary across chats
+
+In `/chat`, I can click *solar elevation* for a definition or choose **More** for a worked example. Pi saves both for next time. <kbd>Alt</kbd> + <kbd>W</kbd> opens the dictionary without losing my draft.
+
+![The dictionary explaining solar elevation with a diagram of the angle between the sun and the horizon](docs/images/vocabulary.webp)
 
 ## Install
 
-    npm install -g @earendil-works/pi-coding-agent   # pi itself
-    ./install.sh                                     # link this repo into ~/.pi/agent
+```sh
+npm install -g @earendil-works/pi-coding-agent
+git clone https://github.com/zenodea/pi-config.git
+cd pi-config
+./install.sh
+pi
+```
 
-`install.sh` links every extension, `rules/`, the theme, `keybindings.json`
-and `models.json` into the agent folder (`$PI_CODING_AGENT_DIR`, or
-`~/.pi/agent`), so an edit here is live after `/reload` in pi. The keys in
-`settings.json` are merged into pi's own settings file, because pi writes to
-that file too. `./install.sh --uninstall` removes the links.
+The installer links files into `~/.pi/agent` and merges [my settings](settings.json), including my display name and model defaults. Already using Pi? [Try it in a separate folder](docs/guide.md#install).
 
-**Your display name:** Add `"displayName": "Avery"` to your agent folder’s `settings.json`, then run `/reload`. Your messages in the main conversation and `/chat`, and your comments and replies in newly opened artifact viewers, use that label. Remove the setting or leave it blank to show `You`. This is a display preference: saved authors and the `@you` chat address don’t change.
-
-`voice/` carries its speech model and toolkit (`sherpa-onnx-node`, Linux on
-x64) in this repo. Their big files are stored through Git LFS, so a clone
-needs `git-lfs`; `install.sh` runs `git lfs pull` when they are missing.
-
-## Extensions
-
-Tools the agent gets:
-
-| Extension | What it adds |
-|---|---|
-| `subagent.ts` | Named child agents, each a pi in its own Rex tab that I can watch and type into: message, wait, status, stop, close. Optional git worktree per child, model tiers, profiles from `agents/*.md`. A child can start children of its own, and closing one closes those it started. `/agents` lists them and goes to one's tab. With `harness: "claude"` the child is Claude Code on my Claude login instead of pi: it gets a `pi-chat` command and hooks that tie it into the chat, so it hears what it is told, reports, and is woken while idle, the same as a pi child. Needs Rex. |
-| `chat.ts` | The chat every session and subagent in a project shares, one file per project. It has channels: everyone is in `#main`, a subagent that starts its own subagents shares a team channel with them, and agents make more. Say something in a channel, where the tags in the text decide who is told now (`@name`, `@everyone` for the channel's members, `@children`, `@siblings`, `@parent`) and a message without a tag tells nobody; the answer says who has it and who has not confirmed yet. Send a direct message that only the two of you find and write in, reply, and plan, claim, complete or block tasks, which only a channel's members change. What a session is told arrives in its conversation by itself. What agents tell each other shows in my transcript as one dim line each (ctrl+o opens it). `/chat` is my side of it, a screen of its own inside pi laid out like Slack: channels and direct messages on the left, the open channel's messages on the right, and a message's thread when I open it. `/chat @name text` says something without opening it. |
-| `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. Every quickstart asks the designer (including a delegated worker) to read and apply the best-fitting Emil skill in `~/Work/internal/.pi/skills/`. It includes a fallback layout brief when those authoring references aren’t installed. A free page gets pi's stylesheet (`/_base.css`), a small change is a few `edits` instead of a rewrite, and what fails in a page in my browser is told to the session. `/artifacts` lists them. |
-| `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
-| `web.ts` | `web_search` and `web_fetch`. |
-| `bash-output.ts` | Wraps Pi’s `bash` tool. Over 30,000 characters, the agent gets the first and last 1,000 characters and a private temporary file containing the full output. `maxChars` sets a different inline budget for one call. `!` and `!!` are unchanged. |
-| `figure.ts` | Draws HTML as a picture in the transcript. |
-| `graph.ts` | A graph board in the artifact workspace where I draw how I think something works. pi answers YES or NO, marks what is wrong on the board and adds what is missing; the line at the bottom talks to the session. `/graph <topic>`, `/graph check` |
-| `todo.ts` | The agent's task list, in a panel above the prompt. `/todos` |
-| `ask.ts` | Lets the agent ask me a question with options. |
-
-**Browse artifacts:** `/artifacts gallery` shows a grid or compact list, pinned first. Filter by project or kind, or press **Ctrl+K** (**⌘K** on Mac) to search titles, descriptions, projects and kinds. Use the arrow keys and **Enter** to open a result. Sort by **Last updated** or **Recently opened** on this machine. Back and **All artifacts** return to the same filters and scroll position. Covers are static: canvases show up to three boards without running their scripts. Include a local `preview.png` or `preview.webp` to choose a cover instead.
-
-**Open Pi chat** in a card’s actions or the viewer’s title menu focuses the owning local Rex pane, or resumes the verified saved chat in a new local terminal (Rex, or Ghostty on a Linux desktop). A chat already running outside Rex won’t be opened a second time. Imported artifacts with no local chat don’t show this action.
-
-**Use one private GitHub library (optional):** Create a dedicated **private** GitHub repository (an initial README is fine). On each Pi device, install Git and GitHub CLI, run `gh auth login`, and put `{"repo":"YOUR-ACCOUNT/YOUR-ARTIFACTS"}` in `~/.pi/agent/artifact-github.json` (or your custom Pi agent directory). Run `/artifacts stop`, then `/artifacts gallery` to load the configuration. The first sync uploads **all existing published artifacts** and imports the repo’s library. Only use a repository whose writers you trust: synced HTML is still an interactive artifact. Sync checks the repository is private and uses your `gh` credentials; don't put tokens in the config.
-
-The website stays the viewer. Open the small sync control beside **Artifacts** for the last check, **Pull now**, or **Open repository**. Opening the gallery or an artifact checks GitHub; while the server is running, local changes are batched and pushed automatically. When disconnected, you see the cached library and changes retry. Concurrent edits preserve a **(recovered copy)**; deleting wins the original ID, including against an offline edit. A delete removes the card from the current repo, **not** from Git history.
-
-The repo stores each current artifact’s title, kind, pin, published files/assets, and saved page data under `pi-artifacts-v1/`. Original Pi version history, comments, chat, local project/session paths, reading history and live commands stay local. Downloaded content does not inherit permission to run a local command. Git records synchronized revisions; browser version numbers are local. To turn sync off, remove the config and run `/artifacts stop`. A plain browser without Pi still needs a viewer; the repo is not a public website.
-
-**Start from an existing screen:** `/artifacts from path/to/screen.png` makes a canvas with the screenshot at its original size. Or ask Pi: “Start from `src/Settings.tsx` and compare two ways to group the controls.” A selected source file is referenced, not copied or run. Put alternatives beside the reference, and use the Play button on each board to test its browser behavior. From the chosen board’s menu, **Build this version** sends the owner the saved board, exact version, effective tweaks, project-relative target and the acceptance check you enter. It doesn’t overwrite project files. Check native behavior on the real target.
-
-**Review an artifact:** Choose the **Annotate** icon. In a document, select a word or sentence to mark just that passage; Ctrl-click to mark the whole block. On an artboard, click the element you mean. While you type in the note beside the selection, moving the pointer won’t highlight other targets. Enter or Esc finishes the note without sending it; Shift+Enter adds a line. Each note stays editable on the page. **Send review** at the bottom right (or Ctrl/Cmd+Enter in a note) delivers the notes as one message to the artifact’s owning Pi session. The server checks the artifact ID and owning session; it does not guess from the title, project or active tab. An offline owner receives the queued review when that session resumes. Drafts stay in this browser tab across reloads; sent annotations become comment threads. On a canvas, notes point into the specific board rather than to a fixed screen position.
-
-How pi behaves:
-
-| Extension | What it does |
-|---|---|
-| `guard.ts` | Permissions: secrets are denied, risky calls go to a judge model and then to me. `/yolo` |
-| `adhd.ts` | Reply rules from `rules/adhd.md`: result first, one next step. `/adhd` |
-| `vocab.ts` | Saves short, standalone definitions across chats. Underlines every mention of a saved term in Markdown, not just bold mentions. Click a term for its definition, or open the dictionary with `/vocab`. Existing links keep their destination. |
-| `option.ts` | On a Mac whose terminal sends Option+r as "®": turns that back into alt+r, for the keys a shortcut uses. |
-| `rex.ts` | Tells pi which Rex terminal pane it runs in. |
-| `voice/` | Voice typing: alt+v turns it on and off. What I say appears at the cursor, dim until a pause settles it. A local model in a box with no network; the microphone is open only while voice is on, and closes after a minute of silence. |
-
-How pi looks:
-
-| Extension | What it does |
-|---|---|
-| `modal-editor.ts` | Vim keys in the prompt, a reading cursor for the transcript, and `/` or `//` completion while drafting. |
-| `footer.ts`, `working.ts` | In fullscreen Pi, click `● N for you` to open the first unread DM, or click the artifact badge to open `/artifacts gallery`. The working line shows time, tokens and cost. |
-| `grouped.ts` | A turn as one tree: a summary line, then a line per tool call, thought and remark, in order. The first event starts a two-row tree immediately: `1 tool call` above the running tool, or `Thought` above `Thinking`. Later events update the same summary. Task-panel updates don’t split the tree unless they show an error. Click a line to open it. An image returned by a tool appears beneath its own open line and disappears when closed. `/grouped` |
-| `welcome.ts` | The picture an empty session opens with: a turning pizza behind the name and version. |
-| `hints.ts` | Dialogs and pickers without their rows of key hints; the slash list as "/name  what it does". |
-| `preview.ts`, `thinking.ts` | Short tool output and folded thinking; ctrl+o opens them. |
-| `bash-highlight.ts`, `diff-highlight.ts`, `script.ts`, `user-message.ts`, `pinned-prompt.ts` | Colour and layout of the transcript. |
-| `fidget.ts` | Letter rain, ember and Tetris while waiting. `/fidget`, `/tetris` |
-
-`extensions/lib/` holds what several of them share.
-
-In insert mode, type `/` at the start of any line or after a space to see commands. For example, `explain /mod` → Tab inserts `/model` without sending the draft. A command at the start of the prompt still runs as usual. Type `//` to list the current directory, or `//extensions/` to list that folder. Commands use the accent color in the prompt; file and folder paths use the link color, even after completion. Tab or Enter on a folder immediately lists its children. Keep choosing folders to descend; choosing a file leaves its relative path in the draft. Slashes inside words and URLs don’t open either menu.
-
-Press Esc just after sending a text prompt to take it out of the current thread and edit it again. Attached comments return as editable numbered chips on their original passages, with only your draft text in the prompt. This works while Pi is waiting for the first response, not after it has streamed text or thinking or begun a tool call. It won’t overwrite a new draft or queued input. The abandoned turn remains accessible in `/tree`.
-
-The main conversation and `/chat` share author badges, timestamps, Markdown, highlighted @mentions, and quoted comments. In fullscreen Pi and `/chat`, mouse-selected text stays highlighted until the next scroll, click, or keystroke. Clearing the highlight leaves the clipboard alone. Click a dashed code box to copy the block without its border. `Copied` appears in the input box’s top-right border, above the Vim mode label. Tool groups and thinking controls stay in the main conversation; channels and replies stay in `/chat`.
-
-In normal mode, `[`, `]`, `{`, or `}` enters reading mode even with an unfinished prompt or `/chat` draft. Esc returns to the same place in the draft. In reading mode, `{` and `}` jump to a paragraph and highlight it, including the spaces between sentences. `[` and `]` jump by sentence. Other movements highlight only the sentence under the cursor (one cell in a table, one line in code). Only your messages and agent replies are selectable. `j` and `k` skip blank lines, tool output, thoughts, and notifications; `y` copies the highlight. Press `c` to comment on the highlighted passage. Comment colors skip the current theme accent, including other theme colors that display as the same terminal color. The comment and `/chat` editors grow to five visible rows, counting wrapped lines, then scroll with the cursor. Enter saves the whole comment; Ctrl+D discards it.
-
-## Chat projects and workers
-
-Pi sessions in the same folder need not share a chat. When a parent first needs chat or workers, it can list local projects, resume one by ID when the request matches its unfinished work, or create a new named project. It should ask rather than guess between plausible matches. A resumed Pi session remembers its choice; children inherit it, including from another checkout. Joining a project does not claim any tasks or revive closed tabs. Old folder chats remain available in place.
-
-- `/chat` (Alt+C) lists open tasks under their channel. Click a task or press Enter on it to open its thread. `▶` means work is in progress. Finished tasks stay listed until you read them, and return if someone replies later.
-- A channel’s `●` count includes its threads. Opening the channel reads its posts, not its tasks or replies. Open each thread or DM to clear its own count. Previewing or scrolling doesn’t mark anything read.
-- In `/chat`, press Alt+W to open the dictionary or click an underlined term for its definition. Esc returns to the chat and your draft.
-- In the dictionary, press Enter or click **More** for a short explanation and one worked example. When a picture helps, the model draws it to fit the example (a number line, a cutaway, a timeline, etc.). These are static SVG images with a text alternative for narrow or text-only terminals. Scroll with the wheel, arrows or Page Up/Down. In both short definitions and expanded explanations, click an underlined phrase (including its spaces) or select it with Tab and press Enter. Esc goes back one level, keeping your place; Alt+W closes the dictionary.
-- The optional `<agentDir>/vocab-links.json` maps alternate spellings to existing entries. `aliases` applies across the dictionary and chat, while `lessons` maps a particular source term to its own labels and destinations. For example, “automated tests” can open “automated test” everywhere, while “keys” can mean different things in database and AI lessons. These links share the destination's saved explanation. When a longer phrase covers a shorter related term, the shorter one remains available at the end of the lesson under **Related**.
-- If no saved explanation exists, the first expansion sends only the term and its short definition to the selected model in a separate request. This uses the model but adds nothing to the conversation. The explanation and any diagram are saved in `<agentDir>/vocab-explanations/` for reuse across sessions without another request. If you go back while it loads, the lookup still finishes in the background.
-- `/project list` shows this folder's projects. Previewing one does not join it. Use the picker or `/project join <id>` to switch, or `/project new <name>` to create one. A parent with open tasks or workers stays in its project; start another Pi session for unrelated work.
-- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. Active work, pending input, unsent drafts, open tasks, live descendants, unmerged commits or local changes keep the tab open. Unchanged copies of the parent's edits don't count as worker changes. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code tabs still need manual closure because Pi can't reliably inspect their editor state.
-
-## Keys
-
-- `keybindings.json`: pi's own keys (moving in lists with ctrl+j/k, folding the session tree).
-- `shortcuts.json`: the keys of my extensions. An empty value means no key.
-
-| Name | Default | What it does |
-|---|---|---|
-| `fidget` | alt+r | Open and close the toys. |
-| `tetris` | none | Open the toys on Tetris. |
-| `vocab` | alt+w | Open and close the dictionary. |
-| `todo` | alt+t | Open and close the todo panel. |
-| `artifact` | alt+o | Open this project's latest artifact in the browser. |
-| `voice` | alt+v | Turn voice typing on and off. |
-
-## Settings this config reads
-
-In pi's `settings.json`:
-
-    "subagentTiers": { "quick": { "model": "openai/gpt-6-luna", "thinking": "low" } }
-
-maps a subagent tier (`quick`, `standard`, `deep`, `ultra`) to a model and a
-thinking level. Without it a child runs on the main agent's model, and the
-tier sets only how hard it thinks.
-
-Subagent profiles are Markdown files in `~/.pi/agent/agents/` (and `.pi/agents/`
-in a trusted project):
-
-    ---
-    description: reads code and reports, never edits
-    tools: read, grep, find, ls
-    thinking: medium
-    max_turns: 30
-    ---
-    You only read files. Report what you found with file paths.
-
-## Check and test
-
-    npm install      # pi and TypeScript, for the checks only
-    npm run check    # typecheck every extension against the installed pi
-    npm test         # run the real pi against a scripted stand-in model
-
-The tests start pi in RPC mode with a temporary agent folder
-(`test/harness.mjs`), so they never touch `~/.pi` and cost nothing. The
-subagent tests open real children in a Rex session of their own, which
-nobody is shown and which is removed afterwards; without the `rex` command
-they are skipped. After a pi
-update, run both: `check` finds API changes, `test` finds changed behaviour.
-
-## Where this came from
-
-The extensions started in my dotfiles. I then rewrote pi in Zig as "pizza",
-with these extensions compiled in and three new features: subagents, the
-project board and artifacts. The board has since become the chat, and a
-subagent a tab in Rex. This repo brings those three back to pi as
-extensions, so pi stays the thing someone else maintains.
+[Vim controls](docs/guide.md#editing-and-reading) · [Voice typing](docs/guide.md#voice-typing) · [Artifact gallery](docs/guide.md#artifacts) · [Tests](docs/guide.md#check-and-test)
