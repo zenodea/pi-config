@@ -56,6 +56,8 @@ test("only opening a DM reads it; a preview, refresh and outgoing replies do not
 	const log = [...history];
 	const { chat, screen, sidebar, append } = open(log);
 	screen.handleInput("tui.select.down"); // highlight Alice; remain in the sidebar
+	screen.render(120);
+	screen.handleMouse({ type: "wheel", x: 42, y: 4, wheelDelta: -1 });
 	screen.refresh();
 	assert.deepEqual(unseen(chat, "you"), [2, 3, 5]);
 	screen.handleInput("tui.select.confirm");
