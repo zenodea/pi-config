@@ -78,12 +78,12 @@ export interface ChatActions {
 	/** The name of the pi the screen was opened in. */
 	here?(): string;
 	/** Say `text`: as a reply on thread `id`, or as a new message in `channel`. */
-	say(text: string, id?: number, channel?: string): string;
+	say(text: string, id?: number, channel?: string): string | Promise<string>;
 	/** Make a channel with these members beside me. */
-	channel(name: string, members: string[]): string;
+	channel(name: string, members: string[]): string | Promise<string>;
 	/** Say `text` to one agent directly. */
-	dm(name: string, text: string): string;
-	/** How far I have read in each channel and direct message, as kept from the last time; undefined when nothing was kept. */
+	dm(name: string, text: string): string | Promise<string>;
+	/** How far I have read in each channel and thread, as kept from the last time. */
 	marks(): Record<string, number> | undefined;
 	/** Keep how far I have read. */
 	mark(marks: Record<string, number>): void;
@@ -93,9 +93,9 @@ export interface ChatActions {
 	seen(seqs: number[]): void;
 	/** The picture kept under this file name, as base64 PNG; undefined when the file is gone. */
 	figure(name: string): string | undefined;
-	unblock(id: number, choice?: string): string;
-	reopen(id: number): string;
-	cancel(id: number): string;
+	unblock(id: number, choice?: string): string | Promise<string>;
+	reopen(id: number): string | Promise<string>;
+	cancel(id: number): string | Promise<string>;
 }
 
 const MARK: Record<State, [mark: string, color: string]> = {
@@ -1079,9 +1079,10 @@ export class ChatScreen implements Component, Focusable {
 	// ── keys ────────────────────────────────────────────────────────────────
 
 	/** Do something to the chat. It shows in the chat itself; only what could not be done is said. */
-	private run(action: () => string): void {
+	private async run(action: () => string | Promise<string>): Promise<void> {
 		try {
-			action();
+			const result = action();
+			if (result instanceof Promise) await result;
 		} catch (error) {
 			this.note = error instanceof Error ? error.message : String(error);
 		}

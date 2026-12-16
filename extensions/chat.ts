@@ -153,7 +153,6 @@ export default function (pi: ExtensionAPI) {
 	// ── what the others wrote ───────────────────────────────────────────────
 	// The chat as this session last read it, and how far into the file that was.
 	let chat = new Chat();
-	let offset = 0;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let poll = () => {};
 	// The chat screen, while /chat shows it.
@@ -168,32 +167,34 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** A pi I started myself goes by its session's name in the chat, once the session has one. */
-	const goBySessionName = (ctx: ExtensionContext) => {
+	const goBySessionName = async (ctx: ExtensionContext) => {
 		const named = process.env.PI_SUBAGENT ? undefined : pi.getSessionName();
-		if (named && selectedProject(ctx)) renameLead(file(ctx), whoAmI(ctx), named);
+		if (named && selectedProject(ctx)) await renameLead(file(ctx), whoAmI(ctx), named);
 	};
 	pi.on("session_info_changed", (_event, ctx) => goBySessionName(ctx));
 
-	const subscribe = (ctx: ExtensionContext, startup = false) => {
+	const subscribe = async (ctx: ExtensionContext, startup = false) => {
 		clearInterval(timer);
+		poll = () => {};
 		const path = file(ctx);
 		// A pi I started myself takes its name now: main, or main-2 when a main is running here already.
-		if (!process.env.PI_SUBAGENT) takeLeadName(path, ctx.sessionManager.getSessionId(), selectedProject(ctx)?.id !== "folder");
-		goBySessionName(ctx);
+		if (!process.env.PI_SUBAGENT) await takeLeadName(path, ctx.sessionManager.getSessionId(), selectedProject(ctx)?.id !== "folder");
+		await goBySessionName(ctx);
 		// A subagent starts where its parent stood when it opened the tab, so it gets its first message.
 		const from = startup && process.env.PI_CHAT_FROM ? Number(process.env.PI_CHAT_FROM) || 0 : sizeOf(path);
 		chat = new Chat();
 		for (const past of readEvents(path, 0, from).events) chat.apply(past);
-		offset = from;
-		poll = () => {
+		let offset = from;
+		// Applying an event and delivering its notification are separate. A failed send must
+		// retry that notification, not reapply the event or repeat earlier deliveries.
+		const pending: { text: string; details: Details; event: ChatEvent }[] = [];
+		let told: number[] = [];
+		const drain = () => {
 			const read = readEvents(path, offset);
-			if (!read.events.length) return;
-			// Asked each time: a pi I started takes its session's name once it has one.
-			const me = whoAmI(ctx);
 			offset = read.offset;
+			if (!read.events.length && !pending.length && !told.length) return;
+			const me = whoAmI(ctx);
 			const now = Date.now();
-			// The messages this session is told now: saying so is the sender's receipt.
-			const told: number[] = [];
 			for (const next of read.events) {
 				const woken = chat.wakes(next);
 				chat.apply(next);
@@ -207,32 +208,46 @@ export default function (pi: ExtensionAPI) {
 				const text = isFor(me, woken) ? announce(chat, next, now) : undefined;
 				if (!text) continue;
 				const details: Details = { brief: brief(chat, next), from: nameOf(typeof next.by === "string" ? next.by : ""), seq: chat.seq };
+				pending.push({ text, details, event: next });
+			}
+			while (pending.length) {
+				const { text, details, event } = pending[0]!;
 				pi.sendMessage({ customType: MESSAGE, content: text, display: true, details }, { deliverAs: "steer", triggerTurn: true });
-				pi.events.emit(TOLD, askerOf(next, chat.seq));
-				if (next.type === "message" || next.type === "reply" || next.type === "task") told.push(chat.seq);
+				pending.shift();
+				if (event.type === "message" || event.type === "reply" || event.type === "task") told.push(details.seq);
+				pi.events.emit(TOLD, askerOf(event, details.seq));
+			}
+			if (told.length) {
+				const batch = told;
+				const saved = acknowledge(path, me, batch);
+				told = [];
+				saved?.catch(() => told.push(...batch));
 			}
 			if (ctx.hasUI) showBlocked(ctx);
 			screen?.refresh();
-			acknowledge(path, me, told);
+		};
+		let warned = false;
+		poll = () => {
+			try {
+				drain();
+				warned = false;
+			} catch (error) {
+				// Only shutdown or a project switch should stop polling.
+				if (!warned && ctx.hasUI) ctx.ui.notify(`Chat will retry: ${error}`, "warning");
+				warned = true;
+			}
 		};
 		if (ctx.hasUI) showBlocked(ctx);
-		timer = setInterval(() => {
-			try {
-				poll();
-			} catch {
-				// The session this context belonged to was replaced; the next session_start starts a new timer.
-				clearInterval(timer);
-			}
-		}, POLL_MS);
+		timer = setInterval(poll, POLL_MS);
 		timer.unref();
 	};
-	const attach = (ctx: ExtensionContext, project: Project) => {
+	const attach = async (ctx: ExtensionContext, project: Project) => {
 		if (screen) throw new Error("Close the chat screen before switching projects.");
-		if (selectedProject(ctx)) leaveLeadName(file(ctx), whoAmI(ctx));
+		if (selectedProject(ctx)) await leaveLeadName(file(ctx), whoAmI(ctx));
 		pi.appendEntry(PROJECT_ENTRY, { session: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, id: project.id, title: project.title });
 		writing = undefined;
 		opened.clear();
-		subscribe(ctx);
+		await subscribe(ctx);
 	};
 	const picker = registerProjects(pi, attach);
 	pi.on("session_start", (event, ctx) => {
@@ -248,7 +263,7 @@ export default function (pi: ExtensionAPI) {
 		if (event.reason !== "fork" && !entries.some(e => e.type === "custom" && e.customType === PROJECT_ENTRY) && entries.some(e => e.type === "message" && e.message.role === "toolResult" && !e.message.isError && ["chat", "subagent"].includes(e.message.toolName))) {
 			const legacy = legacyChatFile(getAgentDir(), ctx.cwd);
 			const suffix = `@${ctx.sessionManager.getSessionId().slice(-4)}`;
-			if (readEvents(legacy, 0).events.some(e => e.type === "lead" && typeof e.by === "string" && e.by.endsWith(suffix))) attach(ctx, { id: "folder", title: basename(ctx.cwd), key: ctx.cwd });
+			if (readEvents(legacy, 0).events.some(e => e.type === "lead" && typeof e.by === "string" && e.by.endsWith(suffix))) return attach(ctx, { id: "folder", title: basename(ctx.cwd), key: ctx.cwd });
 		}
 	});
 	// While someone is typing and the screen is open, it is drawn again a few times a second: the dots move.
@@ -261,7 +276,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (event, ctx) => {
 		clearInterval(timer);
 		clearInterval(ticker);
-		if (!process.env.PI_SUBAGENT && selectedProject(ctx)) leaveLeadName(file(ctx), whoAmI(ctx));
+		if (!process.env.PI_SUBAGENT && selectedProject(ctx)) return leaveLeadName(file(ctx), whoAmI(ctx));
 	});
 	pi.events.on(POLL, () => poll());
 
@@ -272,7 +287,7 @@ export default function (pi: ExtensionAPI) {
 	let writing: string | undefined;
 	const typing = (ctx: ExtensionContext, where: { on?: number; channel?: string; off?: true }) => {
 		const me = whoAmI(ctx);
-		change(file(ctx), (_chat, add, now) => add({ type: "typing", by: me.id, at: now, ...where }));
+		return change(file(ctx), (_chat, add, now) => add({ type: "typing", by: me.id, at: now, ...where }));
 	};
 	pi.on("message_update", (event, ctx) => {
 		const update = event.assistantMessageEvent;
@@ -286,18 +301,18 @@ export default function (pi: ExtensionAPI) {
 		const dm = args.action === "dm" && args.to?.length === 1 ? chat.threads.find((thread) => thread.dm && membersOf(thread).length === 2 && membersOf(thread).includes(me) && membersOf(thread).includes(chat.nameNow(args.to![0]!))) : undefined;
 		if (args.action === "dm" && !dm) return;
 		writing = call.id;
-		typing(ctx, dm ? { on: dm.id } : typeof args.id === "number" ? { on: args.id } : { channel: (args.channel ?? MAIN).replace(/^#/, "").toLowerCase() });
+		return typing(ctx, dm ? { on: dm.id } : typeof args.id === "number" ? { on: args.id } : { channel: (args.channel ?? MAIN).replace(/^#/, "").toLowerCase() });
 	});
 	// The message itself ends it for everyone. Only a call that failed, or a run stopped mid-sentence, has to say so.
 	pi.on("tool_execution_end", (event, ctx) => {
 		if (event.toolName !== "chat" || !writing) return;
 		writing = undefined;
-		if (event.isError) typing(ctx, { off: true });
+		if (event.isError) return typing(ctx, { off: true });
 	});
 	pi.on("agent_settled", (_event, ctx) => {
 		if (!writing) return;
 		writing = undefined;
-		typing(ctx, { off: true });
+		return typing(ctx, { off: true });
 	});
 
 	// What agents tell each other is theirs: in my transcript it is one dim line, level with the tool tree's dots,
@@ -370,8 +385,9 @@ export default function (pi: ExtensionAPI) {
 		if (screen) return;
 		const me = (params: ChatCall) => () => act(file(ctx), YOU, true, params);
 		// What I do in the screen is written to the file, then read back like anyone's.
-		const done = (write: () => string) => {
+		const done = (write: () => string | Promise<string>) => {
 			const result = write();
+			if (result instanceof Promise) return result.then(text => { poll(); return text; });
 			poll();
 			return result;
 		};
@@ -406,8 +422,9 @@ export default function (pi: ExtensionAPI) {
 							},
 							mark: (marks) => writeFileSync(`${file(ctx)}.read`, JSON.stringify(marks)),
 							seen: (seqs) => {
-								acknowledge(file(ctx), YOU, seqs);
-								poll();
+								const saved = acknowledge(file(ctx), YOU, seqs);
+								if (saved) void saved.then(poll, e => ctx.ui.notify(String(e), "warning"));
+								else poll();
 							},
 							unblock: (id, choice) => done(me({ action: "unblock", id, text: choice })),
 							reopen: (id) => done(me({ action: "reopen", id })),
@@ -445,7 +462,7 @@ export default function (pi: ExtensionAPI) {
 				// "/chat #release text" says it in that channel.
 				const named = /^#([a-z0-9_-]+)\s+/i.exec(said);
 				try {
-					ctx.ui.notify(act(file(ctx), YOU, true, { action: "say", text: named ? said.slice(named[0].length) : said, channel: named?.[1] }), "info");
+					ctx.ui.notify(await act(file(ctx), YOU, true, { action: "say", text: named ? said.slice(named[0].length) : said, channel: named?.[1] }), "info");
 				} catch (error) {
 					ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 				}

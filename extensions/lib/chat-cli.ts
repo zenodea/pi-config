@@ -125,7 +125,7 @@ function call(command: string, words: string[], flags: Record<string, string>): 
 // ── what the hooks do ───────────────────────────────────────────────────────
 
 /** What I was told since the last time I asked, oldest first. Each event is given out once, and the sender gets its receipt. */
-function inbox(file: string, me: Who, state: string): string[] {
+async function inbox(file: string, me: Who, state: string): Promise<string[]> {
 	const cursor = join(state, "cursor");
 	const readCursor = () => (existsSync(cursor) ? Number(readFileSync(cursor, "utf8")) || 0 : Number(process.env.PI_CHAT_FROM) || 0);
 	if (readCursor() === sizeOf(file)) return [];
@@ -183,7 +183,7 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 	};
 	if (kind === "prompt" || kind === "post-tool") {
 		if (kind === "prompt") setBusy(true);
-		const told = inbox(file, me, state);
+		const told = await inbox(file, me, state);
 		if (!told.length) return 0;
 		// A prompt hook's plain output is added to the prompt; after a tool call it takes the JSON form.
 		process.stdout.write(kind === "prompt" ? told.join("\n\n") : JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: told.join("\n\n") } }));
@@ -191,7 +191,7 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 	}
 	if (kind === "stop") {
 		const input = stdin();
-		const told = inbox(file, me, state);
+		const told = await inbox(file, me, state);
 		if (told.length) {
 			process.stdout.write(JSON.stringify({ decision: "block", reason: `Before you stop, this arrived in the chat for you:\n\n${told.join("\n\n")}` }));
 			return 0;
@@ -202,10 +202,10 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		rmSync(asked, { force: true });
 		// A run that only answered in the chat what was written to it there has nothing more for the parent.
 		// Nor has a run that ended with nothing said.
-		if (answer && ranForParent(readChat(file), me.name, need("PI_CHAT_PARENT"), askers)) report(file, me, need("PI_CHAT_PARENT"), answer);
-		else change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name }));
+		if (answer && ranForParent(readChat(file), me.name, need("PI_CHAT_PARENT"), askers)) await report(file, me, need("PI_CHAT_PARENT"), answer);
+		else await change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name }));
 		// Free again: if a task was for me and nobody took it, I go on with it.
-		const next = offerNext(file, me) ? inbox(file, me, state) : [];
+		const next = await offerNext(file, me) ? await inbox(file, me, state) : [];
 		if (next.length) {
 			process.stdout.write(JSON.stringify({ decision: "block", reason: `You are free, and this task in the chat is for you:\n\n${next.join("\n\n")}` }));
 			return 0;
@@ -225,7 +225,7 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 			if (process.ppid !== harness) return 0;
 			// Only an idle agent is woken: one at work is told by its prompt, tool and stop hooks.
 			if (!existsSync(busy)) {
-				const told = inbox(file, me, state);
+				const told = await inbox(file, me, state);
 				if (told.length) {
 					// Exit code 2 from this hook wakes the agent, with what is written here: a run begins.
 					setBusy(true);
@@ -239,7 +239,7 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 	if (kind === "end") {
 		const pid = watching();
 		if (pid) process.kill(pid);
-		change(file, (_chat, add, now) => add({ type: "gone", by: me.id, at: now, name: me.name }));
+		await change(file, (_chat, add, now) => add({ type: "gone", by: me.id, at: now, name: me.name }));
 		rmSync(state, { recursive: true, force: true });
 		return 0;
 	}

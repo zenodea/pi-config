@@ -216,7 +216,7 @@ function tell(chat: Chat, me: Who, channel: string, tags: string[]): { to: strin
 }
 
 /** Everything but wait, as one locked change: what it says, and what it said to whom. Throws with the reason when the action cannot be done. */
-function perform(file: string, me: Who, person: boolean, params: ChatCall): { text: string; sent: Sent[] } {
+function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 	return change(file, (chat, add, now) => {
 		const sent: Sent[] = [];
 		const record = (type: string, fields: ChatEvent) => add({ type, by: me.id, at: now, ...fields });
@@ -477,8 +477,9 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 }
 
 /** One call on the chat. */
-export function act(file: string, me: Who, person: boolean, params: ChatCall): string {
-	return perform(file, me, person, params).text;
+export function act(file: string, me: Who, person: boolean, params: ChatCall) {
+	const result = perform(file, me, person, params);
+	return result instanceof Promise ? result.then(r => r.text) : result.text;
 }
 
 /**
@@ -486,7 +487,7 @@ export function act(file: string, me: Who, person: boolean, params: ChatCall): s
  * them to say they have it. An agent at work in another harness, or one that is closed, has not by then.
  */
 export async function actConfirmed(file: string, me: Who, person: boolean, params: ChatCall): Promise<string> {
-	const { text, sent } = perform(file, me, person, params);
+	const { text, sent } = await perform(file, me, person, params);
 	const asked = sent.map((one) => ({ seq: one.seq, to: one.to.filter((name) => name !== "you") })).filter((one) => one.to.length);
 	if (!asked.length) return text;
 	const started = Date.now();

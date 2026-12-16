@@ -9,7 +9,7 @@ import { createProject, lookupProject, projects, type Project } from "./chat-pro
 import { NO_PROJECT, selectedProject } from "./chat-route.ts";
 
 /** Selection is separate from discovery: listing never opens a chat, takes a lead name, or acknowledges a DM. */
-export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContext, p: Project) => void) {
+export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContext, p: Project) => Promise<void>) {
 	const dir = getAgentDir();
 	const summary = (p: Project) => {
 		const chat = readChat(chatFile(dir, p.key)), now = Date.now();
@@ -33,12 +33,12 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 			throw new Error("This session still has workers or unfinished tasks here. Start a fresh Pi session for the other project.");
 		}
 	};
-	const choose = (ctx: ExtensionContext, action: "create" | "resume", value: string, manual = false) => {
+	const choose = async (ctx: ExtensionContext, action: "create" | "resume", value: string, manual = false) => {
 		const current = selectedProject(ctx);
 		if (action === "resume" && current && current.id === value) return `Already in Project: ${current.title}.`;
 		changeable(ctx, manual);
 		const p = action === "create" ? createProject(dir, ctx.cwd, value) : lookupProject(dir, ctx.cwd, value);
-		attach(ctx, p);
+		await attach(ctx, p);
 		const note = `${action === "create" ? "Created" : "Resumed"} Project: ${p.title}`;
 		if (ctx.hasUI) ctx.ui.notify(note, "info");
 		return note;
@@ -53,7 +53,7 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 		async execute(_id, args, _signal, _update, ctx) {
 			const current = selectedProject(ctx);
 			const text = args.action === "list" ? (process.env.PI_CHAT_PROJECT && current ? `Inherited Project: ${current.title}` : listing(ctx, projects(dir, ctx.cwd)))
-				: choose(ctx, args.action, (args.action === "resume" ? args.id : args.title) ?? "");
+				: await choose(ctx, args.action, (args.action === "resume" ? args.id : args.title) ?? "");
 			return { content: [{ type: "text", text }], details: undefined };
 		},
 	});
@@ -66,11 +66,11 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 		if (selectedProject(ctx)) return;
 		if (projects(dir, ctx.cwd).length) throw new Error(NO_PROJECT);
 		const title = (pi.getSessionName() || prompt || basename(ctx.cwd)).split(/\r?\n/)[0]!.replace(/[\p{Cc}\u2028\u2029]/gu, " ").trim().slice(0, 70) || "New project";
-		choose(ctx, "create", title);
+		return choose(ctx, "create", title);
 	};
-	pi.on("tool_call", (event, ctx) => {
+	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "chat" || (event.toolName === "subagent" && process.env.REX_BLOCK)) {
-			try { firstUse(ctx); } catch (e) { return { block: true, reason: String(e) }; }
+			try { await firstUse(ctx); } catch (e) { return { block: true, reason: String(e) }; }
 		}
 	});
 
@@ -85,14 +85,14 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 		if (!picked) return;
 		if (picked === make) {
 			const title = await ctx.ui.input("New project name");
-			if (title?.trim()) choose(ctx, "create", title, true);
+			if (title?.trim()) await choose(ctx, "create", title, true);
 			return;
 		}
 		const p = rows[options.indexOf(picked)]!;
 		const view = "Preview chat (read only)", join = "Join this project";
 		const action = await ctx.ui.select(`Project: ${p.title}`, p.key === current?.key ? [view] : [view, join]);
 		if (action === view) ctx.ui.notify(list(readChat(chatFile(dir, p.key)), Date.now(), true, YOU, true), "info");
-		if (action === join) choose(ctx, "resume", p.id, true);
+		if (action === join) await choose(ctx, "resume", p.id, true);
 	};
 	pi.registerCommand("project", {
 		description: "List this folder’s projects without switching: /project list. Or /project join <id>, /project new <name>.",
@@ -100,8 +100,8 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 			try {
 				const command = args.trim();
 				if (!command || command === "list") await picker(ctx);
-				else if (command.startsWith("join ")) choose(ctx, "resume", command.slice(5).trim(), true);
-				else if (command.startsWith("new ")) choose(ctx, "create", command.slice(4).trim(), true);
+				else if (command.startsWith("join ")) await choose(ctx, "resume", command.slice(5).trim(), true);
+				else if (command.startsWith("new ")) await choose(ctx, "create", command.slice(4).trim(), true);
 				else ctx.ui.notify("Use /project list, /project join <id>, or /project new <name>.", "info");
 			} catch (e) { ctx.ui.notify(String(e), "error"); }
 		},

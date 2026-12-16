@@ -738,32 +738,39 @@ export function readChat(file: string): Chat {
 	return chat;
 }
 
-const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// A free chat updates immediately (including for the keyboard UI). Contended writes wait
+// in arrival order, without putting Pi's event loop to sleep or holding a lock across await.
+const waiting = new Map<string, Promise<unknown>>();
+type Transaction<T> = (chat: Chat, add: (event: ChatEvent) => void, now: number) => T;
 
-/**
- * One change to the chat. `act` sees the chat as it is now and records events with `add`;
- * they reach the file only if `act` returns. The lock is a folder next to the file: making a
- * folder either succeeds or fails as a whole, on every file system.
- */
-export function change<T>(file: string, act: (chat: Chat, add: (event: ChatEvent) => void, now: number) => T): T {
+export function change<T>(file: string, act: Transaction<T>): T | Promise<T> {
 	mkdirSync(dirname(file), { recursive: true });
 	const lock = `${file}.lock`;
-	for (let tries = 0; ; tries++) {
+	const attempt = (tries = 0): T | Promise<T> => {
 		try {
 			mkdirSync(lock);
-			break;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			try {
-				// A change takes milliseconds: a lock this old was left by a session that died.
 				if (Date.now() - statSync(lock).mtimeMs > 10_000) rmdirSync(lock);
-			} catch {
-				// Someone else just removed it.
-			}
+			} catch { /* A different writer removed it. */ }
 			if (tries > 400) throw new Error("The chat is locked by another session.");
-			pause(25);
+			return new Promise<void>(resolve => setTimeout(resolve, 25)).then(() => attempt(tries + 1));
 		}
+		return commit(file, lock, act);
+	};
+	const prior = waiting.get(file);
+	const result = prior ? prior.then(() => attempt(), () => attempt()) : attempt();
+	if (result instanceof Promise) {
+		waiting.set(file, result);
+		const release = () => { if (waiting.get(file) === result) waiting.delete(file); };
+		void result.then(release, release);
 	}
+	return result;
+}
+
+/** Read and apply the transaction only after acquiring the lock. Append only if it returns. */
+function commit<T>(file: string, lock: string, act: Transaction<T>): T {
 	try {
 		const chat = readChat(file);
 		const pending: string[] = [];
@@ -783,7 +790,7 @@ export function change<T>(file: string, act: (chat: Chat, add: (event: ChatEvent
 }
 
 /** Add a message to the chat, in main unless a channel is named; returns its id. */
-export function say(file: string, me: Who, text: string, to: string[], report = false, channel: string = MAIN): number {
+export function say(file: string, me: Who, text: string, to: string[], report = false, channel: string = MAIN) {
 	return change(file, (chat, add, now) => {
 		const id = chat.nextId();
 		add({ type: "message", by: me.id, at: now, id, text, ...(channel !== MAIN ? { channel } : {}), ...(to.length ? { to } : {}), ...(report ? { report: true } : {}) });
@@ -792,7 +799,7 @@ export function say(file: string, me: Who, text: string, to: string[], report = 
 }
 
 /** A subagent's result, for the agent that started it: said in that agent's team channel, or in main to the first agent. */
-export function report(file: string, me: Who, parent: string, text: string): number {
+export function report(file: string, me: Who, parent: string, text: string) {
 	return change(file, (chat, add, now) => {
 		const id = chat.nextId();
 		// The parent may have taken its session's name since this subagent was told who started it.
@@ -816,7 +823,7 @@ const isRunning = (pid: number) => {
  * Take a name for a pi that I started myself: the one this Rex pane had before, or the lowest that is
  * free of main, main-2, main-3. A name is free once its pi quit, or is found not to run any more.
  */
-export function takeLeadName(file: string, sessionId: string, namedProject = false): string {
+export function takeLeadName(file: string, sessionId: string, namedProject = false) {
 	const pane = process.env.REX_BLOCK ?? "";
 	const name = change(file, (chat, add, now) => {
 		const mine = (lead: Lead) => lead.pid === process.pid;
@@ -834,6 +841,10 @@ export function takeLeadName(file: string, sessionId: string, namedProject = fal
 		add({ type: "lead", by: `${taken}@${sessionId.slice(-4)}`, at: now, name: taken, session: sessionId, block: pane, pid: process.pid });
 		return taken;
 	});
+	return name instanceof Promise ? name.then(useName) : useName(name);
+}
+
+function useName(name: string) {
 	process.env.PI_CHAT_NAME = name;
 	return name;
 }
@@ -842,7 +853,7 @@ export function takeLeadName(file: string, sessionId: string, namedProject = fal
  * Go by the name of the session from now on: "Fix login redirect" is fix-login-redirect. The old name
  * still reaches this pi, so subagents that were told it keep reporting here. Returns the name it has now.
  */
-export function renameLead(file: string, me: Who, sessionName: string): string {
+export function renameLead(file: string, me: Who, sessionName: string) {
 	const wanted = sessionName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 	if (!wanted || wanted === me.name) return me.name;
 	const name = change(file, (chat, add, now) => {
@@ -853,20 +864,19 @@ export function renameLead(file: string, me: Who, sessionName: string): string {
 		add({ type: "rename", by: me.id, at: now, from: me.name, to: free });
 		return free;
 	});
-	process.env.PI_CHAT_NAME = name;
-	return name;
+	return name instanceof Promise ? name.then(useName) : useName(name);
 }
 
 /** Say that this pi, which I started myself, quit: its name is free. */
-export function leaveLeadName(file: string, me: Who): void {
-	change(file, (chat, add, now) => {
+export function leaveLeadName(file: string, me: Who) {
+	return change(file, (chat, add, now) => {
 		if (chat.leads.get(me.name)?.pid === process.pid) add({ type: "left", by: me.id, at: now, name: me.name });
 	});
 }
 
 /** Say that this session was told the messages at these places in the chat: the senders' receipts. */
-export function acknowledge(file: string, me: Who, seqs: number[]): void {
-	if (seqs.length) change(file, (_chat, add, now) => seqs.forEach((seq) => add({ type: "got", by: me.id, at: now, seq })));
+export function acknowledge(file: string, me: Who, seqs: number[]) {
+	if (seqs.length) return change(file, (_chat, add, now) => seqs.forEach((seq) => add({ type: "got", by: me.id, at: now, seq })));
 }
 
 /** Tell chat.ts, in this same pi, to read the file now: what a tool is about to announce is then already delivered. */
@@ -874,7 +884,7 @@ export function acknowledge(file: string, me: Who, seqs: number[]): void {
  * An agent that has finished takes the next task that was for it and that nobody took: it is told of
  * it like of any task. Returns whether there was one.
  */
-export function offerNext(file: string, me: Who): boolean {
+export function offerNext(file: string, me: Who) {
 	return change(file, (chat, add, now) => {
 		const next = chat.agents.has(me.name) ? chat.nextFor(me.name, now) : undefined;
 		if (next) add({ type: "offer", by: me.id, at: now, task: next.id, to: [me.name] });
@@ -888,7 +898,7 @@ export function offerNext(file: string, me: Who): boolean {
  * passed on to the next free agent it is for. Returns whether anything was written. Each of these is
  * decided under the chat's lock from what the chat says then, so two pis keeping do not say it twice.
  */
-export function keep(file: string, closed: Pick<Agent, "name" | "block">[], slept = 0): boolean {
+export function keep(file: string, closed: Pick<Agent, "name" | "block">[], slept = 0) {
 	const missing = (chat: Chat, { name, block }: Pick<Agent, "name" | "block">) => {
 		const current = chat.agents.get(name);
 		return current && !current.gone && current.block === block ? current : undefined;
