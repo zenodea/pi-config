@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { Box, colorToHex, Container, getPngDimensions, hyperlink, Image, Text } from "@earendil-works/pi-tui";
+import { Box, Container, getPngDimensions, hyperlink, Image, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { figureColors } from "./lib/figure.ts";
 import { SKIP_MARK } from "./lib/reader.ts";
 
 const PAGE_WIDTH = 880;
@@ -52,9 +53,7 @@ const GUIDELINES = [
 	"After figure the picture is already on screen with its title as the caption: refer to it in the text, without describing the HTML.",
 ];
 
-type ColorName = "bg" | "fg" | "muted" | "border" | "accent" | "blue" | "green" | "yellow" | "orange" | "red" | "purple";
-
-type Palette = Record<ColorName, string>;
+type Palette = ReturnType<typeof figureColors>;
 
 interface Figure {
 	png: string;
@@ -65,27 +64,7 @@ interface Figure {
 	replaces?: string;
 }
 
-function paletteOf(theme: Theme): Palette {
-	const hex = (token: keyof Theme["colors"]) => colorToHex(theme.colors[token]);
-	return {
-		bg: hex("toolSuccessBg"),
-		fg: hex("text"),
-		muted: hex("muted"),
-		border: hex("border"),
-		accent: hex("accent"),
-		blue: hex("mdLink"),
-		green: hex("success"),
-		yellow: hex("warning"),
-		orange: hex("mdCode"),
-		red: hex("error"),
-		purple: hex("syntaxKeyword"),
-	};
-}
-
-function page(body: string, colors: Palette): string {
-	const variables = Object.entries(colors)
-		.map(([name, value]) => `--${name}:${value}`)
-		.join(";");
+function page(body: string, { variables }: Palette): string {
 	return [
 		`<!doctype html><meta charset="utf-8"><style>`,
 		`:root{${variables}}`,
@@ -214,7 +193,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// For chat.ts, which lets an agent put a picture in a chat message: the same drawing, by the same rules.
-	(globalThis as any)[Symbol.for("dotfiles.pi.figure.render")] = async (html: string, theme: Theme, signal?: AbortSignal) => (await render(html, paletteOf(theme), signal)).png;
+	(globalThis as any)[Symbol.for("dotfiles.pi.figure.render")] = async (html: string, theme: Theme, signal?: AbortSignal) => (await render(html, figureColors(theme), signal)).png;
 
 	pi.on("context", async (event, ctx) => {
 		if (!ctx.model?.input.includes("image")) return;
@@ -236,7 +215,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(id, params, signal, _onUpdate, ctx) {
 			if (!ctx.hasUI) throw new Error("figure needs the interactive terminal to show a picture");
-			const figure = await render(params.html, paletteOf(ctx.ui.theme), signal);
+			const figure = await render(params.html, figureColors(ctx.ui.theme), signal);
 			if (latest?.title === params.title) {
 				figure.replaces = latest.id;
 				replaced.add(latest.id);

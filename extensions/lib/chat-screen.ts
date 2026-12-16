@@ -52,6 +52,7 @@ import { NOTE_BOX, type NoteBox, Notes, type ReadTarget } from "./notes.ts";
 import { authorLine, badge, clipPicture, CodeBoxes, inked, MessageBody, type Paint } from "./message-body.ts";
 import { BODY_MARK, Reader } from "./reader.ts";
 import { COPIED_LABEL } from "./live.ts";
+import { shortcut } from "./shortcuts.ts";
 
 export { inked, type Paint } from "./message-body.ts";
 export interface TypingBox extends Pick<Editor, "focused" | "getExpandedText" | "setText" | "handleInput" | "insertTextAtCursor" | "render"> {
@@ -89,6 +90,7 @@ export interface ChatActions {
 	mark(marks: Record<string, number>): void;
 	/** Put text on the clipboard. */
 	copy(text: string): void;
+	vocab?(): void;
 	/** I have read the messages at these places in the chat. */
 	seen(seqs: number[]): void;
 	/** The picture kept under this file name, as base64 PNG; undefined when the file is gone. */
@@ -136,6 +138,7 @@ function day(at: number, now: number): string {
 	return ago === 0 ? "Today" : ago === 1 ? "Yesterday" : new Date(at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 }
 
+const VOCAB = shortcut("vocab", "alt+w");
 const BODY_ROW = /\x1b_chat:row:(\d+)\x07/g;
 
 /**
@@ -1213,6 +1216,7 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	private key(data: string): void {
+		if (VOCAB && this.actions.vocab && matchesKey(data, VOCAB)) return this.actions.vocab();
 		const cancel = this.keys.matches(data, "tui.select.cancel");
 		const confirm = this.keys.matches(data, "tui.select.confirm");
 		this.note = "";

@@ -40,7 +40,7 @@ import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
 import { CHECK_DRAFTS } from "./lib/draft-box.ts";
 import { copyTranscriptText } from "./lib/live.ts";
 import { inked, MessageBody } from "./lib/message-body.ts";
-import { shortcut } from "./lib/shortcuts.ts";
+import { OPEN_VOCAB, shortcut } from "./lib/shortcuts.ts";
 import { OPEN_UNREAD_DM } from "./lib/status-line.ts";
 import { registerProjects } from "./lib/chat-project-picker.ts";
 import { legacyChatFile, type Project } from "./lib/chat-projects.ts";
@@ -410,6 +410,7 @@ export default function (pi: ExtensionAPI) {
 							channel: (name, members) => done(me({ action: "channel", channel: name, to: members })),
 							dm: (name, text) => done(me({ action: "dm", to: [name], text })),
 							copy: (text) => void copyToClipboard(text).catch(() => undefined),
+							vocab: () => pi.events.emit(OPEN_VOCAB, undefined),
 							figure: (name) => {
 								try {
 									return readFileSync(join(figuresDir(), basename(name))).toString("base64");

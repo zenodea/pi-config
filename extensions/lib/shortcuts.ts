@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 
+export const OPEN_VOCAB = "dotfiles.pi.vocab.open";
+
 let configured: Record<string, unknown> | undefined;
 
 /** The key for `name`: what the file says, else `fallback`; undefined when it is set to nothing. */
