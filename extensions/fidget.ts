@@ -428,24 +428,35 @@ const toyFor = (mode: Mode): Toy => (toys[mode] ??= MAKE[mode]());
 const rememberedMode = readState().mode;
 let mode: Mode = rememberedMode === "strata" ? "tetris" : MODES.includes(rememberedMode as Mode) ? rememberedMode as Mode : "rain";
 
+interface Screen { requestRender(): void; requestViewRender?(): void }
+
 class Fidget {
 	/** Asks pi for key releases too; they are passed on only to a toy that wants them. */
 	readonly wantsKeyRelease = true;
-	private tui: { requestRender(): void };
+	private tui: Screen;
+	private board?: string[];
 	private theme: Theme;
 	private close: (reopen: boolean) => void;
 	private toy: Toy = toyFor(mode);
 	private timer: ReturnType<typeof setInterval> | undefined;
 
-	constructor(tui: { requestRender(): void }, theme: Theme, close: (reopen: boolean) => void) {
+	constructor(tui: Screen, theme: Theme, close: (reopen: boolean) => void) {
 		this.tui = tui;
 		this.theme = theme;
 		this.close = close;
 		this.guard(() => this.toy.focus?.(performance.now()));
-		this.timer = setInterval(() => {
-			this.guard(() => this.toy.step(performance.now()));
-			this.tui.requestRender();
-		}, FRAME_MS);
+		this.timer = setInterval(() => this.guard(() => {
+			// Held keys and gravity still run at 60 Hz even when nothing needs painting.
+			this.toy.step(performance.now());
+			if (this.toy instanceof Tetris) {
+				const previous = this.board, next = this.toy.draw(this.theme);
+				if (previous?.length === next.length && next.every((row, y) => row === previous[y])) return;
+				this.board = next;
+			}
+			// Fullscreen Pi can repaint an overlay without rebuilding the transcript.
+			if (this.tui.requestViewRender) this.tui.requestViewRender();
+			else this.tui.requestRender();
+		}), FRAME_MS);
 	}
 
 	private quit(reopen = false): void {
@@ -475,6 +486,7 @@ class Fidget {
 	}
 
 	handleInput(data: string): void {
+		this.board = undefined;
 		const now = performance.now();
 		if (isKeyRelease(data)) {
 			if (this.toy.wantsRelease) this.guard(() => this.toy.press(data, now));
@@ -497,6 +509,7 @@ class Fidget {
 	render(width: number): string[] {
 		if (width < this.toy.width) return [];
 		try {
+			if (this.toy instanceof Tetris) return this.board ??= this.toy.draw(this.theme);
 			return this.toy.draw(this.theme);
 		} catch {
 			setTimeout(() => this.quit());
@@ -504,7 +517,7 @@ class Fidget {
 		}
 	}
 
-	invalidate(): void {}
+	invalidate(): void { this.board = undefined; }
 
 	dispose(): void {
 		if (this.timer) clearInterval(this.timer);
@@ -522,7 +535,7 @@ export default function (pi: ExtensionAPI) {
 			let reopen = true;
 			while (reopen) {
 				reopen = await ctx.ui.custom(
-					(tui: { requestRender(): void }, theme: Theme, _keys: unknown, done: (reopen: boolean) => void) =>
+					(tui: Screen, theme: Theme, _keys: unknown, done: (reopen: boolean) => void) =>
 						new Fidget(tui, theme, done),
 					{ overlay: true, overlayOptions: { anchor: "bottom-right", width: toyFor(mode).width, margin: 1 } },
 				);
