@@ -427,11 +427,11 @@ export default function (pi: ExtensionAPI) {
 		pi.on("agent_settled", finish);
 	}
 
-	// ── the inbox: once a second, what did I do in this session's pages? ─────
+	// ── the inbox: what did I do in this session's pages? ────────────────────
 	const sizes = new Map<string, string>();
 	let owned = -1;
 	let unregisterChat: (() => void) | undefined;
-	let timer: ReturnType<typeof setInterval> | undefined;
+	let stopInbox: (() => void) | undefined;
 
 	const focus = (ctx: ExtensionContext, title: string) => {
 		ctx.ui.notify(`Open in pi requested for artifact ${title}.`, "info");
@@ -505,7 +505,7 @@ export default function (pi: ExtensionAPI) {
 		pending = [];
 		owned = -1;
 		finish();
-		clearInterval(timer);
+		stopInbox?.();
 		// Without a person there is nobody whose page actions could arrive, and print mode ends on its own.
 		if (child || !ctx.hasUI) return;
 		if (ctx.mode === "tui") {
@@ -513,16 +513,15 @@ export default function (pi: ExtensionAPI) {
 			unregisterChat = registerChat(store.agentDir, session, ctx.sessionManager.getSessionFile());
 			pi.events.on(OPEN_GALLERY, () => openGallery(ctx));
 		}
-		timer = setInterval(() => {
+		stopInbox = store.watchInbox(() => {
 			try {
 				poll(ctx);
 			} catch {
 				// The session this context belonged to was replaced, or the store cannot be read just now.
 			}
-		}, 1000);
-		timer.unref();
+		});
 	});
-	pi.on("session_shutdown", () => { clearInterval(timer); unregisterChat?.(); });
+	pi.on("session_shutdown", () => { stopInbox?.(); unregisterChat?.(); });
 
 	// A page message in the transcript: whose page and what, then the first lines; ctrl+o shows it all.
 	pi.registerMessageRenderer<MessageDetails>(MESSAGE, (message, { expanded }, theme: Theme) => {

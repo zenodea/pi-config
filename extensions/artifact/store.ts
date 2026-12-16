@@ -39,6 +39,7 @@ import {
 	rmdirSync,
 	rmSync,
 	statSync,
+	watch,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
@@ -390,6 +391,37 @@ export class Store {
 		const dir = join(this.root(), id);
 		if (!lstatSync(dir).isDirectory()) throw new StoreError("NotDir");
 		return dir;
+	}
+
+	/** All inbox and ownership writes take .write.lockdir in the root. Its removal wakes
+	 * every session without a recursive watch over the gallery and its version history. */
+	watchInbox(check: () => void): () => void {
+		let watcher: ReturnType<typeof watch> | undefined;
+		let timer: ReturnType<typeof setTimeout>;
+		let stopped = false, queued = false;
+		const wake = () => {
+			if (stopped || queued) return;
+			queued = true;
+			clearTimeout(timer);
+			timer = setTimeout(scan, 75);
+			timer.unref();
+		};
+		const scan = () => {
+			queued = false;
+			if (stopped) return;
+			if (!watcher) {
+				try {
+					watcher = watch(this.root(true), { persistent: false }, wake);
+					watcher.once("error", () => { watcher?.close(); watcher = undefined; wake(); });
+				} catch { /* Unsupported filesystem: keep the original polling cadence. */ }
+			}
+			// Watch events can be dropped. Reconcile periodically even on a quiet filesystem.
+			timer = setTimeout(scan, watcher ? 30_000 : 1_000);
+			timer.unref();
+			check();
+		};
+		wake();
+		return () => { stopped = true; clearTimeout(timer); watcher?.close(); };
 	}
 
 	/** One read-modify-write at a time, across every session and the server. */
