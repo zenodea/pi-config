@@ -19,6 +19,16 @@ export function authorLine(theme: Paint, name: string, color: string, at?: numbe
 	return `${badge(theme, color, initials.segment(name).containing(0)?.segment.toUpperCase() ?? "")} ${theme.bold(inked(theme, color, name))}${time ? `  ${theme.fg("dim", time)}` : ""}`;
 }
 
+/** Draw just the visible strip of an inline Kitty image in a scrolling column. */
+export function clipPicture(line: string, picture: { rows: number; height: number }, hidden: number, shown: number): string | undefined {
+	const controls = /\x1b_G([^;]*);/.exec(line);
+	if (!controls || !picture.height) return undefined;
+	const from = Math.floor((picture.height * hidden) / picture.rows);
+	const to = Math.min(picture.height, Math.ceil((picture.height * (hidden + shown)) / picture.rows));
+	const kept = controls[1]!.split(",").filter((control) => !/^[yhr]=/.test(control));
+	return `${line.slice(0, controls.index)}\x1b_G${[...kept, `y=${from}`, `h=${Math.max(1, to - from)}`, `r=${shown}`].join(",")};${line.slice(controls.index + controls[0].length)}`;
+}
+
 const CODE = new RegExp(`${CODE_MARK}(\\d+)\x07`);
 export class CodeBoxes {
 	private codes = new Map<number, string>();
