@@ -16,7 +16,7 @@
  * run. Click a line to open that entry: the call and its output as pi would
  * have drawn them (a thought: its text). ctrl+o opens every entry.
  *
- * todo, ask_user, figure and codemode keep their own look and end a group. A
+ * ask_user, figure and codemode end a group. A todo update only does so on error. A
  * published artifact is a line of its own, with its address as a link. With
  * every thought shown in full (ctrl+t), thoughts stay where pi draws them.
  *
@@ -31,7 +31,7 @@ import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from 
 import { label as chatLabel } from "./lib/chat-act.ts";
 import { SKIP_MARK } from "./lib/reader.ts";
 import { liveTheme } from "./lib/live.ts";
-import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, withoutThoughts } from "./lib/grouped.ts";
+import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, visibleTodoError, withoutThoughts } from "./lib/grouped.ts";
 import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
 const STATE_FILE = join(getAgentDir(), "grouped.json");
@@ -151,10 +151,11 @@ export default function (pi: ExtensionAPI) {
 	/** Which items share a tree, rebuilt when the items change. */
 	let groups: Groups | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
-
-	const changed = () => {
-		groups = undefined;
-		for (const entry of entries.values()) entry.context?.invalidate?.();
+	const running = new Set<string>();
+	const stopAnimation = () => {
+		clearInterval(timer);
+		timer = undefined;
+		running.clear();
 	};
 
 	const grouping = (): Groups => (groups ??= groupItems([...committed, ...streaming], thoughtsInTree));
@@ -167,34 +168,27 @@ export default function (pi: ExtensionAPI) {
 			if (entry.type === "message") {
 				const { message } = entry;
 				if (message.role === "assistant") committed.push(...scan(message));
-				else if (message.role !== "toolResult") committed.push("break");
+				else if (message.role !== "toolResult" || visibleTodoError(message)) committed.push("break");
 			} else if (entry.type === "custom_message" || entry.type === "compaction" || entry.type === "branch_summary") {
 				committed.push("break");
 			}
 		}
-		changed();
+		groups = undefined;
 	};
 
-	// Running calls animate, and so does a thought being written: the head row of their group is asked to draw again.
+	// Only the first tool draws its group. Several parallel calls (and live thinking)
+	// can share that row, even when the first call itself has already finished.
 	const animate = () => {
-		const running = [...entries.values()].some((entry) => entry.startedAt !== undefined && (!entry.result || entry.partial));
-		if ((running || grouping().liveHead) && !timer) {
-			timer = setInterval(() => {
-				const thinking = grouping().liveHead;
-				if (thinking) entries.get(thinking)?.context?.invalidate?.();
-				let any = thinking !== undefined;
-				for (const entry of entries.values()) {
-					if (entry.result && !entry.partial) continue;
-					any = true;
-					entry.context?.invalidate?.();
-				}
-				if (!any) {
-					clearInterval(timer);
-					timer = undefined;
-				}
-			}, 120);
-			timer.unref();
-		}
+		if (timer || (!running.size && !grouping().liveHead)) return;
+		timer = setInterval(() => {
+			const { liveHead, byTool } = grouping();
+			if (!running.size && !liveHead) return stopAnimation();
+			const heads = new Set<string>();
+			if (liveHead) heads.add(liveHead);
+			for (const id of running) heads.add(byTool.get(id)?.find(item => item.tool)?.id ?? id);
+			for (const head of heads) entries.get(head)?.context?.invalidate?.();
+		}, 120);
+		timer.unref();
 	};
 
 	/** An open entry's body: the call and its result, drawn by the renderers pi would have used. */
@@ -286,7 +280,7 @@ export default function (pi: ExtensionAPI) {
 				else if (open) openThoughts.add(id);
 				else openThoughts.delete(id);
 			}
-			changed();
+			groups = undefined;
 			return { handled: true, render: true };
 		}
 
@@ -311,13 +305,17 @@ export default function (pi: ExtensionAPI) {
 			...inner,
 			renderShell: "self",
 			renderCall(args, theme, context) {
-				note(context.toolCallId, args, theme, context);
-				animate();
+				const entry = note(context.toolCallId, args, theme, context);
+				if (entry.startedAt !== undefined && (!entry.result || entry.partial)) {
+					running.add(context.toolCallId);
+					animate();
+				}
 				return context.lastComponent instanceof GroupRow ? context.lastComponent : new GroupRow(context.toolCallId, theme);
 			},
 			renderResult(result, options, theme, context) {
 				const entry = note(context.toolCallId, context.args, theme, context);
 				Object.assign(entry, { result, partial: options.isPartial, isError: context.isError === true });
+				if (!options.isPartial) running.delete(context.toolCallId);
 				entry.imageSlot = context.lastComponent instanceof GroupResult ? context.lastComponent : new GroupResult();
 				return entry.imageSlot;
 			},
@@ -408,6 +406,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		// thinking.ts keeps thoughts closed by default; the reply's own rows correct this if I open them all.
 		thoughtsInTree = true;
+		stopAnimation();
 		entries.clear();
 		openThoughts.clear();
 		rebuild(ctx);
@@ -419,18 +418,19 @@ export default function (pi: ExtensionAPI) {
 		const shape = (items: Item[]) => items.map((item) => (item === "break" ? "|" : `${item.id}${item.live ? "*" : ""}`)).join(" ");
 		const before = shape(streaming);
 		streaming = scan(event.message, event.assistantMessageEvent.type !== "thinking_end");
-		if (shape(streaming) !== before) changed();
-		else if (streaming.some(item => item !== "break" && openThoughts.has(item.id))) groups = undefined;
+		// Pi already schedules a frame for message changes. Recompute the grouping on
+		// that frame instead of re-running every historical tool's renderer.
+		if (shape(streaming) !== before || streaming.some(item => item !== "break" && openThoughts.has(item.id))) groups = undefined;
 		animate();
 	});
 	pi.on("message_end", (event) => {
 		const { message } = event;
-		if (message.role === "toolResult") return;
+		if (message.role === "toolResult" && !visibleTodoError(message)) return;
 		committed.push(...(message.role === "assistant" ? scan(message) : ["break" as const]));
 		streaming = [];
-		changed();
+		groups = undefined;
 	});
-	pi.on("session_shutdown", () => clearInterval(timer));
+	pi.on("session_shutdown", stopAnimation);
 
 	pi.registerCommand("grouped", {
 		description: "Toggle the grouped tool tree: consecutive tool calls as one tree, or pi's own row per call",

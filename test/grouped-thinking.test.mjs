@@ -24,7 +24,7 @@ test("thought rows time the whole run but include only its nonblank tree entries
 	assert.deepEqual(thoughtRows({ timestamp: 5, content }), [["thought:5:1", "thought:5:3"], ["thought:5:8"]]);
 });
 
-test("a streaming thought moves into the tool tree, and show-all restores it in place", async t => {
+function loadGrouped(t) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-grouped-thinking-"));
 	const oldDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = dir;
@@ -33,7 +33,47 @@ test("a streaming thought moves into the tool tree, and show-all restores it in 
 		else process.env.PI_CODING_AGENT_DIR = oldDir;
 		rmSync(dir, { recursive: true, force: true });
 	});
-	const grouped = await createJiti(import.meta.url).import("../extensions/grouped.ts", { default: true });
+	return createJiti(import.meta.url).import("../extensions/grouped.ts", { default: true });
+}
+
+test("parallel calls animate once per live tree and stop when the last call finishes", async t => {
+	const grouped = await loadGrouped(t);
+	const handlers = {}, paints = [];
+	let renderer;
+	grouped({ on: (name, fn) => handlers[name] = fn, registerCommand() {}, registerToolRenderer: fn => renderer = fn });
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const start = () => handlers.session_start({}, { sessionManager: { getBranch: () => [] } });
+	start();
+	const read = renderer("read", () => undefined);
+	const call = id => ({ type: "toolCall", name: "read", id });
+	const contexts = new Map();
+	function run(id, started = true) {
+		const context = { toolCallId: id, args: {}, executionStarted: started, invalidate: () => paints.push(id) };
+		contexts.set(id, context);
+		read.renderCall({}, {}, context);
+	}
+	const finish = (id, isPartial = false) => read.renderResult({ content: [] }, { isPartial }, {}, contexts.get(id));
+	const tick = () => { t.mock.timers.tick(120); return paints.splice(0); };
+	handlers.message_end({ message: { role: "assistant", content: [call("old"), say("new group"), call("a"), call("b"), call("c")] } });
+	run("old"); finish("old");
+	run("a"); finish("a");
+	run("b"); run("c"); run("not-started", false);
+	assert.deepEqual(tick(), ["a"], "only the visible head of the second tree redraws");
+	finish("b"); finish("c", true);
+	assert.deepEqual(tick(), ["a"]);
+	finish("c");
+	assert.deepEqual(tick(), []);
+	handlers.message_update({ message: { role: "assistant", timestamp: 3, content: [think("live")] }, assistantMessageEvent: { type: "thinking_start" } });
+	assert.deepEqual(tick(), ["a"], "a streaming thought uses the same tree");
+	handlers.session_shutdown();
+	assert.deepEqual(tick(), []);
+	start(); run("fresh");
+	assert.deepEqual(tick(), ["fresh"]);
+	handlers.session_shutdown();
+});
+
+test("a streaming thought moves into the tool tree, and show-all restores it in place", async t => {
+	const grouped = await loadGrouped(t);
 	initTheme("dark", false);
 	const handlers = {};
 	let renderer;

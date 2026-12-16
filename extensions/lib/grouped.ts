@@ -324,8 +324,12 @@ export function draw(paint: Paint, calls: Call[], width: number, spinner: string
 // One group holds everything the agent does in a turn, in order: its tool calls, its thoughts,
 // and what it says between tool calls. The answer itself, and my messages, end the group.
 
-/** Tools that keep their own look and end a group. */
+/** Tools with their own renderer. Successful todo updates draw only in the task panel. */
 export const STANDALONE = new Set(["todo", "ask_user", "figure", "codemode"]);
+
+export function visibleTodoError(result: { toolName: string; isError?: boolean; details?: unknown }): boolean {
+	return result.toolName === "todo" && !!(result.isError || (result.details as { error?: unknown } | undefined)?.error);
+}
 
 /** A published artifact is in the tree's style but stands alone: one line with its address. */
 export const publishes = (name: string, args: any) => name === "artifact" && args?.action === "publish";
@@ -369,6 +373,7 @@ export function scan(reply: Reply, streaming = false): Item[] {
 	const items: Item[] = [];
 	for (const [index, part] of parts.entries()) {
 		if (part.type === "text" && part.text?.trim()) items.push("break");
+		else if (part.type === "toolCall" && part.name === "todo") continue;
 		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
 		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
 		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });

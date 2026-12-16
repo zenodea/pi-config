@@ -18,6 +18,6 @@ test("updating a restored todo leaves its branch result and panel unchanged", as
 	const changed = await run({ action: "update", id: 2, subject: "", activeForm: "" });
 	assert.deepEqual(changed.tasks, [expected.tasks[0], { ...expected.tasks[1], activeForm: "" }]);
 	assert.deepEqual(saved, expected);
-	assert.match(panel.render(80)[0], /#2 build \(building\)/);
+	assert.match(panel.render(80)[0], /▶ #2 build \(building\)/);
 	assert.equal((await run({ action: "create", subject: "ship" })).tasks.at(-1).id, 3);
 });

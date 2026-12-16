@@ -1,15 +1,15 @@
 /**
  * Todo - the agent's task list, with a panel above the editor.
  *
- * Based on pi's examples/extensions/todo.ts. Tasks are pending ○, in progress ◐
+ * Based on pi's examples/extensions/todo.ts. Tasks are pending ○, in progress ▶
  * or completed ✓. The panel shows while anything is unfinished, closed to one line
  * with the step being worked on; alt+t or a click opens and closes it:
  *
- *   ▸ Todos (1/3) · ◐ #2 write the guard (testing regexes)
+ *   ▸ Todos (1/3) · ▶ #2 write the guard (testing regexes)
  *
  *   ▾ Todos (1/3)
  *   ├─ ✓ #1 read the config
- *   ├─ ◐ #2 write the guard (testing regexes)
+ *   ├─ ▶ #2 write the guard (testing regexes)
  *   └─ ○ #3 clean up packages
  *
  * /todos shows the whole list. State lives in the tool results, so /tree and
@@ -55,7 +55,7 @@ const TodoParams = Type.Object({
 
 function glyph(status: Status, theme: Theme): string {
 	if (status === "completed") return theme.fg("success", "✓");
-	if (status === "in_progress") return theme.fg("warning", "◐");
+	if (status === "in_progress") return theme.fg("accent", "▶");
 	return theme.fg("dim", "○");
 }
 

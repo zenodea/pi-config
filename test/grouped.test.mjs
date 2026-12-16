@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commands, describe, draw, folds, groupItems, scan, thoughtRows, withoutThoughts } from "../extensions/lib/grouped.ts";
+import { commands, describe, draw, folds, groupItems, scan, thoughtRows, visibleTodoError, withoutThoughts } from "../extensions/lib/grouped.ts";
 
 const plain = { fg: (_color, text) => text, bold: (text) => text };
 const marked = { fg: (color, text) => `<${color}>${text}</>`, bold: (text) => `*${text}*` };
@@ -129,6 +129,16 @@ test("grouped: the first thought owns the tree until a tool arrives, but not acr
 	assert.equal(joined.thoughtHeads.size, 0);
 	assert.deepEqual(kinds(joined.byTool.get("a")), ["thought one", "thought two", "tool a"]);
 	assert.deepEqual(kinds(groupItems([...items, "break", ...toolRow], true).byTool.get("a")), ["tool a"]);
+});
+
+test("grouped: panel-only todo updates neither split nor count toward the tool tree", () => {
+	const turn = itemsOf(reply(1, tool("write")), reply(2, think("next"), tool("a", "todo")), reply(3, tool("b", "todo")), reply(4, tool("read")));
+	const { byTool } = groupItems(turn, true);
+	assert.equal(byTool.size, 2);
+	assert.equal(byTool.get("write"), byTool.get("read"));
+	assert.deepEqual(kinds(byTool.get("read")), ["tool write", "thought next", "tool read"]);
+	assert.equal(visibleTodoError({ toolName: "todo", details: { tasks: [] } }), false);
+	assert.equal(visibleTodoError({ toolName: "todo", details: { error: "task not found" } }), true);
 });
 
 test("grouped: what stays out of the tree", () => {

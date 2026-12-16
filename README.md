@@ -70,7 +70,7 @@ How pi looks:
 |---|---|
 | `modal-editor.ts` | Vim keys in the prompt, a reading cursor for the transcript, and `/` or `//` completion while drafting. |
 | `footer.ts`, `working.ts` | In fullscreen Pi, click `● N for you` to open the first unread DM, or click the artifact badge to open `/artifacts gallery`. The working line shows time, tokens and cost. |
-| `grouped.ts` | A turn as one tree: a summary line, then a line per tool call, thought and remark, in order. The first event starts a two-row tree immediately: `1 tool call` above the running tool, or `Thought` above `Thinking`. Later events update the same summary. Click a line to open it. An image returned by a tool appears beneath its own open line and disappears when closed. `/grouped` |
+| `grouped.ts` | A turn as one tree: a summary line, then a line per tool call, thought and remark, in order. The first event starts a two-row tree immediately: `1 tool call` above the running tool, or `Thought` above `Thinking`. Later events update the same summary. Task-panel updates don’t split the tree unless they show an error. Click a line to open it. An image returned by a tool appears beneath its own open line and disappears when closed. `/grouped` |
 | `welcome.ts` | The picture an empty session opens with: a turning pizza behind the name and version. |
 | `hints.ts` | Dialogs and pickers without their rows of key hints; the slash list as "/name  what it does". |
 | `preview.ts`, `thinking.ts` | Short tool output and folded thinking; ctrl+o opens them. |
