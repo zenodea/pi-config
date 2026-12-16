@@ -57,7 +57,7 @@ test("without sleep, a silent claim still runs out", () => {
 test("a restarted agent of the same name settles the task its earlier session claimed", () => {
 	const { dir, file } = chatWithClaim(60_000);
 	try {
-		assert.match(act(file, restarted, false, { action: "complete", id: 1, text: "done" }), /completed/);
+		assert.match(act(file, restarted, false, { action: "complete", id: 1, outcome: "succeeded", text: "done" }), /completed/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -67,8 +67,8 @@ test("the author takes over a live claim, and the old holder can no longer settl
 	const { dir, file } = chatWithClaim(60_000);
 	try {
 		assert.match(act(file, lead, false, { action: "claim", id: 1 }), /Took over #1/);
-		assert.throws(() => act(file, worker, false, { action: "complete", id: 1, text: "done" }), /You do not hold #1/);
-		assert.match(act(file, lead, false, { action: "complete", id: 1, text: "merged" }), /completed/);
+		assert.throws(() => act(file, worker, false, { action: "complete", id: 1, outcome: "succeeded", text: "done" }), /You do not hold #1/);
+		assert.match(act(file, lead, false, { action: "complete", id: 1, outcome: "succeeded", text: "merged" }), /completed/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

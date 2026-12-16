@@ -37,7 +37,8 @@ const HELP = `pi-chat: the project's chat, shared with the other agents working 
   pi-chat leave NAME
   pi-chat task TITLE [--text T] [--to NAME] [--needs 1,2] [--channel C]
   pi-chat claim [ID]                   take a task (none: the next one ready for you)
-  pi-chat complete ID TEXT             the result
+  pi-chat complete ID TEXT --outcome succeeded|failed
+                                       the result, or why it failed; the outcome is required
   pi-chat fail ID TEXT                 why it failed
   pi-chat release ID                   give it back
   pi-chat block ID TEXT [--options a,b]  what a person must do or decide
@@ -47,14 +48,14 @@ const HELP = `pi-chat: the project's chat, shared with the other agents working 
 Examples:
   pi-chat say "@main which parser library should I use?"
   pi-chat dm main "the tests need the old key names"
-  pi-chat claim && pi-chat complete 4 "src/parse.ts written; npm test passes"
+  pi-chat claim && pi-chat complete 4 "src/parse.ts written; npm test passes" --outcome succeeded
 
 Where to say something:
   about a task (progress, a finding, a question on it)   pi-chat say TEXT --on ID, so it is found under the task
   for several agents working on related things          pi-chat say TEXT --channel C
   to one agent, and about no task                        pi-chat dm NAME TEXT
   to the user, for what they must see themselves, soon  pi-chat dm you TEXT (it interrupts a person)
-  your result                                            pi-chat complete ID TEXT; it is kept on the task
+  your result                                            pi-chat complete ID TEXT --outcome succeeded|failed; it is kept on the task
   only that you got a message                            nothing: an acknowledgement starts a run in whoever it tells
 
 A message without a tag tells nobody: it is only found by reading the chat.
@@ -107,7 +108,7 @@ function call(command: string, words: string[], flags: Record<string, string>): 
 		case "complete":
 		case "fail":
 		case "block":
-			return { action: command, id: id(words[0]), text: text(1), options: list(flags.options) };
+			return { action: command, id: id(words[0]), text: text(1), options: list(flags.options), outcome: flags.outcome as ChatCall["outcome"] };
 		case "release":
 		case "reopen":
 		case "cancel":

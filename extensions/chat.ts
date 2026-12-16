@@ -74,7 +74,7 @@ Actions:
 - dm (to, text): a direct message. Only you and that agent find it in the chat and only the two of you can write in it; all you say to each other is one thread, and its answer reaches you by itself. To several names it is one direct message each.
 - channel (channel: its name; to: members to add): make a channel, add members to one you are in, or with no to, join it. leave (channel).
 - create (title, text, needs, to, channel) or plan (tasks: [{key, title, text, needs: [earlier keys or task ids], to}], channel): add tasks.
-- claim (id, or none for the next task ready for you), then complete (id, text: the result), fail (id, text: why), release (id: give it back), or block (id, text: what a person must do or decide; options: 2-9 choices when it is a decision).
+- claim (id, or none for the next task ready for you), then complete (id, outcome: succeeded or failed, text: the result, or why it failed; fail is short for outcome failed), release (id: give it back), or block (id, text: what a person must do or decide; options: 2-9 choices when it is a decision).
 - unblock (id; text: the option picked, when it offered options), reopen, cancel (id): tasks you created. A decided task carries the choice; read it before you go on.
 - A task that failed 3 times cannot be reopened by an agent: rewrite it as a new task, smaller or with what the failures taught, and cancel the old one.
 - wait (id, timeout_seconds): until that task is settled or gets a reply; without id, until a task is ready for you. An answer reaches you anyway once your turn ends, so wait only when you cannot go on without it.`;
@@ -88,6 +88,7 @@ const PARAMETERS = Type.Object({
 	figure: Type.Optional(Type.String({ description: "say: a picture to show under the message, where the user reads the chat. Body HTML only, by the rules of the figure tool's html: inline SVG or HTML with a <style> block, coloured only with the theme's CSS variables (--fg, --muted, --border, --accent, --blue, --green, --yellow, --orange, --red, --purple), text at 13px or larger, no network." })),
 	to: Type.Optional(Type.Array(Type.String(), { description: "dm: who it is to. create: the agent the task is meant for. channel: the members to add. say takes @tags in its text instead." })),
 	needs: Type.Optional(Type.Array(Type.Integer(), { description: "Ids of tasks that must complete first" })),
+	outcome: Type.Optional(StringEnum(["succeeded", "failed"] as const, { description: "complete, required: succeeded when the task was achieved, failed when it was not. A failed task keeps the tasks that need it waiting. Problems that a review was asked to find are a succeeded review." })),
 	options: Type.Optional(Type.Array(Type.String(), { description: "block: the choices a person picks from" })),
 	tasks: Type.Optional(
 		Type.Array(

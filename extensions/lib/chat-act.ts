@@ -24,6 +24,8 @@ export interface ChatCall {
 	to?: string[];
 	needs?: number[];
 	options?: string[];
+	/** complete: whether the task was achieved. A failed one does not open the tasks that need it. */
+	outcome?: "succeeded" | "failed";
 	tasks?: { key: string; title: string; text?: string; needs?: (string | number)[]; to?: string[] }[];
 	state?: string;
 	timeout_seconds?: number;
@@ -419,7 +421,11 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall): { te
 						const state = chat.state(found, now);
 						throw new Error(`You do not hold #${found.id}: it is ${state}${holderNote(found, state)}. Claim it first.`);
 					}
-					const to = ({ complete: "completed", fail: "failed", release: "released", block: "blocked" } as const)[action];
+					if (action === "complete" && params.outcome !== "succeeded" && params.outcome !== "failed") throw new Error("outcome is required to complete a task: succeeded when it was achieved, failed when it was not");
+					const failed = action === "fail" || (action === "complete" && params.outcome === "failed");
+					const to = failed ? "failed" : ({ complete: "completed", fail: "failed", release: "released", block: "blocked" } as const)[action];
+					if (to === "completed" && !text) throw new Error("text is required: say what was done and how it was checked");
+					if (to === "completed" && /^\W*outcome\W+failed\b/i.test(text)) throw new Error("The result says it failed, so the outcome is failed, not succeeded");
 					if ((to === "failed" || to === "blocked") && !text) throw new Error(`text is required: say ${to === "failed" ? "why it failed" : "what a person must do"}`);
 					const options: string[] = [];
 					for (const option of params.options ?? []) {
@@ -525,7 +531,8 @@ export async function wait(file: string, me: Who, params: ChatCall, signal: Abor
 
 /** The transcript's one-line form of a chat call. */
 export function label(args: Partial<ChatCall>): string {
-	const { action, id, title } = args;
+	const { id, title } = args;
+	const action = args.action === "complete" && args.outcome === "failed" ? "fail" : args.action;
 	if (action === "plan") return `Planned ${args.tasks?.length ?? 0} tasks in the chat`;
 	if (action === "read" && id === undefined) return "Read the chat";
 	if (action === "say" && id === undefined) return `Said  ${firstLine(args.text ?? "", 60)}`;

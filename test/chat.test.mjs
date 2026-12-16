@@ -22,7 +22,7 @@ test("chat: plan, claim in order of needs, complete, and what becomes ready", as
 		{ action: "plan", tasks: [{ key: "a", title: "parse" }, { key: "b", title: "print", needs: ["a"] }] },
 		{ action: "claim", id: 2 },
 		{ action: "claim" },
-		{ action: "complete", id: 1, text: "parser written" },
+		{ action: "complete", id: 1, outcome: "succeeded", text: "parser written" },
 		{ action: "read", state: "all" },
 		{ action: "read", id: 1 },
 	];
