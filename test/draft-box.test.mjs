@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { CURSOR_MARKER, stripTerminalSequences as plain } from "@earendil-works/pi-tui";
 import modal from "../extensions/modal-editor.ts";
 import { Chat } from "../extensions/lib/chat.ts";
+import { CHECK_DRAFTS } from "../extensions/lib/draft-box.ts";
 import { ChatScreen } from "../extensions/lib/chat-screen.ts";
 import { NOTE_BOX, Notes } from "../extensions/lib/notes.ts";
 import { BODY_MARK, Reader } from "../extensions/lib/reader.ts";
@@ -76,9 +77,11 @@ test("chat and comment share five wrapped rows, cursor scrolling and visual sele
 });
 
 test("early Escape restores editable comment chips and the original draft; resend attaches each comment once", async t => {
-	const commands = {}, sent = [], branch = [];
+	const commands = {}, sent = [], branch = [], bus = {};
+	const held = () => { let hold = false; bus[CHECK_DRAFTS](() => { hold = true; }); return hold; };
 	let undo, busy = false;
 	const { tui, ctx, editor, popup, events } = setup(t, true, {
+		events: { on: (name, fn) => bus[name] = fn },
 		registerCommand: (name, cmd) => commands[name] = cmd,
 		sendUserMessage: cmd => { undo = commands[cmd.slice(1)].handler("", ctx); },
 	}, {
@@ -107,6 +110,7 @@ test("early Escape restores editable comment chips and the original draft; resen
 	const draft = "  keep this\nline break  ";
 	editor.setText(draft); editor.handleInput("\r");
 	assert.equal(note.sent, true);
+	assert.equal(held(), false);
 	assert.match(sent[0], /\[1\] "The quoted passage\."\nFirst paragraph\.\nSecond paragraph\./);
 	editor.handleInput("\x1b"); await undo;
 	assert.equal(editor.getText(), draft);
@@ -122,6 +126,7 @@ test("early Escape restores editable comment chips and the original draft; resen
 	editor.handleInput("\x1b"); await undo;
 	editor.setText(""); editor.handleInput("\r"); editor.handleInput("\x1b"); await undo;
 	assert.equal(editor.getText(), "");
+	assert.equal(held(), true, "an unsent comment alone keeps a worker open");
 	assert.equal(plain(editor.render(80)[0]).trim(), "1");
 });
 

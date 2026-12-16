@@ -1,5 +1,8 @@
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 
+/** Before retiring a worker, ask the other editors about drafts outside Pi's main prompt. */
+export const CHECK_DRAFTS = "dotfiles.pi.check-drafts";
+
 const ROWS = 5;
 // The frame has a border and a space on each side; Pi needs two cells for a wide glyph and one for the cursor.
 export const draftWidth = (width: number) => Math.max(3, width - 4);

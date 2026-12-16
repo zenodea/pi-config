@@ -37,6 +37,7 @@ import { type ChatCall, act, actConfirmed, announce, label, list, unseen, wait }
 import { membersOf, TYPING_MS } from "./lib/chat.ts";
 import { acknowledge, askerOf, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, TOLD, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
+import { CHECK_DRAFTS } from "./lib/draft-box.ts";
 import { copyTranscriptText } from "./lib/live.ts";
 import { inked, MessageBody } from "./lib/message-body.ts";
 import { shortcut } from "./lib/shortcuts.ts";
@@ -377,6 +378,9 @@ export default function (pi: ExtensionAPI) {
 
 	/** The chat as a screen of its own, over the whole terminal, until I close it. */
 	const drafts = new Map<string, Map<string, string>>();
+	pi.events.on(CHECK_DRAFTS, hold => {
+		if (typeof hold === "function" && (screen || ChatScreen.hasPendingNotes() || [...drafts.values()].some(saved => saved.size))) hold();
+	});
 	const openScreen = async (ctx: ExtensionContext, dmId?: number): Promise<void> => {
 		if (!selectedProject(ctx)) { await picker(ctx); if (!selectedProject(ctx)) return; }
 		const project = selectedProject(ctx)!;

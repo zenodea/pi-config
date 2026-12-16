@@ -93,7 +93,7 @@ Pi sessions in the same folder need not share a chat. When a parent first needs 
 
 - `/chat` (Alt+C) shows **Project: name**. A dot and count beside **Direct messages** and each conversation show incoming unread messages. Opening the conversation reads them; highlighting it does not.
 - `/project list` shows this folder's projects. Previewing one does not join it. Use the picker or `/project join <id>` to switch, or `/project new <name>` to create one. A parent with open tasks or workers stays in its project; start another Pi session for unrelated work.
-- `/agents` lists active workers and groups finished ones under **Show finished**. Choose **Keep open** to pin a Pi worker. A finished Pi worker can close its tab after 30 idle minutes; a follow-up starts the clock over. It won't close during an active run, with a draft, open tasks, live descendants, or a dirty or unmerged worker checkout. Auto-close keeps its transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, and checkout. Claude Code worker tabs are manual-close because Pi can't reliably inspect their editor state.
+- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. Active work, pending input, unsent drafts, open tasks, live descendants, unmerged commits or local changes keep the tab open. Unchanged copies of the parent's edits don't count as worker changes. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code tabs still need manual closure because Pi can't reliably inspect their editor state.
 
 ## Keys
 

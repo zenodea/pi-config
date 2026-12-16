@@ -210,8 +210,8 @@ export interface Agent {
 	/** Where in the chat it was last given something to do, and where it last said its run ended. */
 	told: number;
 	reported: number;
-	/** Direct input in the tab also starts a run, without a wake in the chat. */
-	runFrom: number;
+	/** Start of the current assignment. Answering a follow-up doesn't erase its result. */
+	workFrom: number;
 	running: boolean;
 	waiting: boolean;
 	keepOpen: boolean;
@@ -339,7 +339,7 @@ export class Chat {
 		}
 		const mine = (id: string | undefined) => id !== undefined && nameOf(id) === agent.name;
 		if (this.threads.some((t) => t.task && isOpen(this.state(t, now)) && (mine(t.by) || mine(t.holder) || mine(t.blocker) || mine(t.settledBy) || t.to.some(mine) || t.told.some(mine)))) return false;
-		return this.threads.some((t) => (t.report && t.seq === agent.reported && mine(t.by)) || (t.task && t.settled > agent.runFrom && mine(t.settledBy) && (t.base === "completed" || t.base === "failed")));
+		return this.threads.some((t) => (t.report && t.seq > agent.workFrom && mine(t.by)) || (t.task && t.settled > agent.workFrom && mine(t.settledBy) && (t.base === "completed" || t.base === "failed")));
 	}
 
 	/**
@@ -457,7 +457,10 @@ export class Chat {
 		for (const agent of this.agents.values()) {
 			// An agent that takes the next task itself is at work again, though the offer is its own.
 			const told = (agent.name !== nameOf(by) || kind === "offer") && woken.some((who) => nameOf(who) === agent.name);
-			if (told) agent.told = this.seq;
+			if (told) {
+				agent.told = this.seq;
+				if (kind === "task" || kind === "offer" || (kind === "message" && !event.dm && !event.report)) agent.workFrom = this.seq;
+			}
 			// A stopped agent that is told something, or does something, is at work again: its tasks go on, claimed anew.
 			if (agent.stopped && (told || (agent.name === nameOf(by) && kind !== "gone" && kind !== "prompt" && event.stopped !== true))) {
 				agent.stopped = false;
@@ -546,7 +549,7 @@ export class Chat {
 				startedAt: numberOf(event, "at") ?? 0,
 				told: this.seq,
 				reported: 0,
-				runFrom: this.seq,
+				workFrom: this.seq,
 				running: false,
 				waiting: false,
 				keepOpen: false,
@@ -617,8 +620,9 @@ export class Chat {
 				agent.pinChangedAt = numberOf(event, "at") ?? 0;
 			}
 			if (agent && kind === "run") {
+				// Direct input in the worker tab starts fresh work without a chat delivery.
+				if (agent.told <= agent.reported) agent.workFrom = this.seq;
 				agent.running = true;
-				agent.runFrom = this.seq;
 			}
 			if (agent && kind === "idle") {
 				agent.reported = this.seq;

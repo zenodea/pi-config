@@ -58,12 +58,13 @@ import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
 import { selectedProject } from "./lib/chat-route.ts";
 import { copyChanges, onlyCopied } from "./lib/worktree.ts";
+import { CHECK_DRAFTS } from "./lib/draft-box.ts";
 import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
 /** How often a pi I started myself keeps house. */
 const KEEP_MS = 30_000;
-const FINISHED_IDLE_MS = 30 * 60_000;
+const FINISHED_IDLE_MS = 5 * 60_000;
 const SLEPT_MS = 60_000;
 const NAME = /^[a-z0-9_-]{1,64}$/;
 /** Set in a child's environment: it holds the child's name, and stops it from starting children. */
@@ -197,12 +198,14 @@ async function safeCheckout(pi: ExtensionAPI, cwd: string, tree: Worktree | unde
 			if (dirname(dir) === dir) return true;
 			dir = dirname(dir);
 		}
+	} else {
+		const branch = await git(pi, tree.path, "symbolic-ref", "--short", "HEAD");
+		if (!branch.ok || branch.out !== tree.branch) return false;
+		if (!(await git(pi, tree.root, "merge-base", "--is-ancestor", `refs/heads/${tree.branch}`, "HEAD")).ok) return false;
 	}
 	const status = await git(pi, tree?.path ?? cwd, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none");
-	if (!status.ok || status.out) return false;
-	if (!tree) return true;
-	const branch = await git(pi, tree.path, "symbolic-ref", "--short", "HEAD");
-	return branch.ok && branch.out === tree.branch && (await git(pi, tree.root, "merge-base", "--is-ancestor", `refs/heads/${tree.branch}`, "HEAD")).ok;
+	// Only the unchanged, unstaged files inherited at startup are exempt.
+	return status.ok && (!status.out || (!!tree && onlyCopied(tree)));
 }
 
 /** Remove the worktree when it has nothing uncommitted, and then its branch when that is merged into the main checkout. */
@@ -374,8 +377,25 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		const block = process.env.REX_BLOCK;
 		if (ctx.mode !== "tui" || !block || !ctx.sessionManager.getSessionFile()) return;
 		const file = chatFile(getAgentDir(), projectOf(ctx));
+		// A reload loses the in-memory timer. Only restart it for a delivery answered in this transcript.
+		if (event.reason === "reload") {
+			const history = ctx.sessionManager.getBranch();
+			const last = history.findLast(entry => entry.type === "message" || entry.type === "custom_message");
+			const delivery = history.findLast(entry => entry.type === "custom_message" && entry.customType === "chat");
+			const seq = delivery?.type === "custom_message" && (delivery.details as { seq?: unknown } | undefined)?.seq;
+			if (typeof seq === "number" && last?.type === "message" && last.message.role === "assistant" && last.message.stopReason === "stop") {
+				handled = seq;
+				settledAt = Date.now();
+			}
+		}
 		unlisten = ctx.ui.onTerminalInput(() => { touched = Date.now(); return undefined; });
-		const idle = () => timer !== undefined && settledAt > 0 && Date.now() - Math.max(settledAt, touched) >= FINISHED_IDLE_MS && !waiting && ctx.isIdle() && !ctx.hasPendingMessages() && ctx.ui.getEditorText() === "";
+		const idle = () => {
+			if (!timer || !settledAt || Date.now() - Math.max(settledAt, touched) < FINISHED_IDLE_MS) return false;
+			if (waiting || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText()) return false;
+			let draft = false;
+			pi.events.emit(CHECK_DRAFTS, () => { draft = true; });
+			return !draft;
+		};
 		const eligible = (chat: Chat, now: number) => {
 			const agent = chat.agents.get(name);
 			return agent && agent.block === block && !agent.keepOpen && now - agent.pinChangedAt >= FINISHED_IDLE_MS && handled >= agent.told && chat.finished(agent, now) ? agent : undefined;
@@ -627,7 +647,7 @@ export default function (pi: ExtensionAPI) {
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
-			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 30 idle minutes if safe, unless pinned with Keep open in /agents. Claude workers need manual close. Each open worker counts toward the limit. " +
+			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes if safe. Unmerged work, new edits or Keep open in /agents prevent automatic closure. Claude workers need manual close. Each open worker counts toward the limit. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own project-scoped git worktree and branch, so children working at the same time never edit the same checkout; ' +
@@ -797,16 +817,16 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(`No subagents are running.${listed.length ? `\nProfiles:\n${listed.join("\n")}` : ""}`, "info");
 				return;
 			}
-			const finished = agents.filter((one) => !one.keepOpen && !working(one) && chat.finished(one, Date.now()));
+			const finished = agents.filter((one) => !working(one) && chat.finished(one, Date.now()));
 			let shown = agents.filter((one) => !finished.includes(one));
 			const row = (one: Agent) => `${one.name} · ${stateOf(one)} · ${one.purpose}`;
-			const more = `Show finished (${finished.length})`;
+			const more = `Finished (${finished.length})`;
 			let rows = shown.map(row);
-			let picked = await ctx.ui.select("Active subagents", [...rows, ...(finished.length ? [more] : [])]);
+			let picked = shown.length ? await ctx.ui.select("Active subagents", [...rows, ...(finished.length ? [more] : [])]) : more;
 			if (picked === more) {
 				shown = finished;
 				rows = shown.map(row);
-				picked = await ctx.ui.select("Finished subagents · still open", rows);
+				picked = await ctx.ui.select(`${more} · still open`, rows);
 			}
 			const agent = picked === undefined ? undefined : shown[rows.indexOf(picked)];
 			if (!agent) return;
@@ -819,7 +839,7 @@ export default function (pi: ExtensionAPI) {
 					add({ type: "pin", by: "you", at: now, name: one.name, keepOpen: !agent.keepOpen });
 					return true;
 				});
-				ctx.ui.notify(!ok ? "That tab has already closed." : agent.keepOpen ? "Automatic cleanup allowed after 30 minutes." : `Keeping ${agent.name} open.`, "info");
+				ctx.ui.notify(!ok ? "That tab has already closed." : agent.keepOpen ? "Automatic cleanup allowed after 5 idle minutes." : `Keeping ${agent.name} open.`, "info");
 			} else if (action === "Go to its tab") {
 				const focused = await onBlock(agent, "focus");
 				if (focused.code !== 0) ctx.ui.notify(`Rex could not show ${agent.name}: ${focused.err}`, "error");

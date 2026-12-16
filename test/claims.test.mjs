@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -100,11 +100,12 @@ test("a worktree starts with the uncommitted changes, and only those do not keep
 		rmSync(join(root, "gone.txt"));
 		execFileSync("mkdir", ["-p", join(root, "new")]);
 		writeFileSync(join(root, "new", "file.txt"), "fresh\n");
+		symlinkSync("kept.txt", join(root, "link"));
 		git(root, "worktree", "add", "-q", "-b", "pi/wt", path, "HEAD");
 
 		const copied = copyChanges(root, path);
-		assert.equal(typeof copied, "object");
-		assert.deepEqual(Object.keys(copied).sort(), ["gone.txt", "kept.txt", "new/file.txt"]);
+		assert.equal(typeof copied, "object", String(copied));
+		assert.deepEqual(Object.keys(copied).sort(), ["gone.txt", "kept.txt", "link", "new/file.txt"]);
 		assert.equal(readFileSync(join(path, "kept.txt"), "utf8"), "one\ntwo\n");
 		assert.equal(readFileSync(join(path, "new", "file.txt"), "utf8"), "fresh\n");
 
@@ -113,6 +114,10 @@ test("a worktree starts with the uncommitted changes, and only those do not keep
 		git(path, "add", "mine.txt");
 		git(path, "commit", "-qm", "work");
 		assert.equal(onlyCopied(worktree), true);
+		rmSync(join(path, "link"));
+		symlinkSync("./kept.txt", join(path, "link")); // A different link with the same file contents.
+		assert.equal(onlyCopied(worktree), false);
+		rmSync(join(path, "link"));
 		appendFileSync(join(path, "kept.txt"), "three\n");
 		assert.equal(onlyCopied(worktree), false);
 	} finally {

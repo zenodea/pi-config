@@ -22,7 +22,7 @@
 
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteProvider, getKeybindings, type KeyId, matchesKey, type OverlayHandle, type OverlayOptions, type SelectList, truncateToWidth, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
-import { draftPaste, DraftViewport, draftWidth } from "./lib/draft-box.ts";
+import { CHECK_DRAFTS, draftPaste, DraftViewport, draftWidth } from "./lib/draft-box.ts";
 import { COPIED_LABEL, COPY_TRANSCRIPT, liveTheme, transcript } from "./lib/live.ts";
 import type { TypingBox } from "./lib/chat-screen.ts";
 import { chip, noteInk, type Editing, NOTE_BOX, type Note, Notes, type ReadTarget } from "./lib/notes.ts";
@@ -960,6 +960,9 @@ function dockCopyFeedback(host: any, editor: ModalEditor): (() => void) | undefi
 
 export default function (pi: ExtensionAPI) {
 	let mainEditor: ModalEditor | undefined;
+	pi.events?.on(CHECK_DRAFTS, hold => {
+		if (typeof hold === "function" && (editing || notes.pending.length)) hold();
+	});
 	const takeBack = takeBackOnEscape(pi, text => mainEditor?.captureDraft(text));
 	(globalThis as any)[VIM_BOX] = chatBox;
 	(globalThis as any)[NOTE_BOX] = { open: (owner: Notes, note: Note) => openNote(note, owner), editing: editingFor };

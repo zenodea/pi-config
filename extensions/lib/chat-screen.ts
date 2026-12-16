@@ -281,6 +281,10 @@ export class ChatScreen implements Component, Focusable {
 		this.readThread();
 	}
 
+	static hasPendingNotes(): boolean {
+		return notes.pending.length > 0;
+	}
+
 	get focused(): boolean {
 		return this.input.focused;
 	}
@@ -728,8 +732,8 @@ export class ChatScreen implements Component, Focusable {
 	 * The agents that are running, as Slack lists who is online: a heading, then each name after a dot
 	 * for what it is doing. Green: at work. Yellow: a task of its waits for my decision. Dim: stopped,
 	 * its tasks paused. Hollow: idle, and the pis I started, whose work the chat does not record.
-	 * The pi the screen was opened in comes first, in bold, marked "here". At most `most` lines; past
-	 * that, how many more there are.
+	 * Finished workers have a separate group below the active names. The current session comes first
+	 * in its group, in bold, marked "here". Both groups share the same height limit.
 	 */
 	private people(now: number, most: number): string[] {
 		const { theme } = this;
@@ -743,9 +747,27 @@ export class ChatScreen implements Component, Focusable {
 			if (agent.stopped) return theme.fg("dim", "●");
 			return this.chat.busy(agent, now) ? theme.fg("success", "●") : theme.fg("dim", "○");
 		};
-		const fit = names.length > most - 2 ? most - 3 : names.length;
-		const more = names.length - fit;
-		return ["", theme.fg("dim", "Agents"), ...names.slice(0, fit).map((name) => (name === here ? `  ${dot(name)} ${theme.bold(this.named(name))}${theme.fg("dim", " here")}` : `  ${dot(name)} ${this.named(name)}`)), ...(more ? [theme.fg("dim", `  + ${more} more`)] : [])];
+		const active: string[] = [], finished: string[] = [];
+		for (const name of names) {
+			const agent = this.chat.agents.get(name);
+			const done = agent && this.chat.finished(agent, now);
+			const label = name === here ? theme.bold(this.named(name)) + theme.fg("dim", " here") : this.named(name);
+			const mark = done ? theme.fg("success", "✓") : dot(name);
+			(done ? finished : active).push(`  ${mark} ${label}`);
+		}
+		const rows = [""];
+		if (active.length) {
+			rows.push(theme.fg("dim", "Agents"));
+			const room = most - rows.length - Number(finished.length > 0);
+			const fit = active.length > room ? Math.max(0, room - 1) : active.length;
+			rows.push(...active.slice(0, fit));
+			if (fit < active.length && room) rows.push(theme.fg("dim", `  + ${active.length - fit} more`));
+		}
+		if (finished.length) {
+			rows.push(theme.fg("dim", `Finished (${finished.length})`));
+			rows.push(...finished.slice(0, most - rows.length));
+		}
+		return rows;
 	}
 
 	/** The agents that are running: the pis I started, and their subagents. */
