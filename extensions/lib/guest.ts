@@ -101,7 +101,7 @@ export function guestCommand(start: GuestStart): string[] {
 	if (skills) appendFileSync(promptFile, skillList(copySkills(skills, skillsDir)));
 	const launcher = join(files, "pi-chat");
 	const node = /^node(\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : "node";
-	const env = { PI_CHAT_FILE: chat.file, PI_CHAT_ID: chat.id, PI_CHAT_PARENT: chat.parent, PI_CHAT_STATE: files, PI_CHAT_FROM: String(chat.from), PI_CHAT_HARNESS: harness };
+	const env = { PI_CHAT_FILE: chat.file, PI_CHAT_ID: chat.id, PI_CHAT_PARENT: chat.parent, PI_CHAT_STATE: files, PI_CHAT_FROM: String(chat.from), PI_CHAT_HARNESS: harness, PI_CHAT_CWD: start.cwd };
 	// Its first run starts with it: until that run's stop, what arrives reaches it through the run's own hooks.
 	writeFileSync(join(files, "busy"), "");
 	writeFileSync(launcher, `#!/bin/sh\n${Object.entries(env).map(([key, value]) => `${key}=${quote(value)}`).join(" ")} exec ${quote(node)} ${quote(CHAT_CLI)} "$@"\n`);
@@ -128,6 +128,7 @@ export function guestCommand(start: GuestStart): string[] {
 					UserPromptSubmit: [{ hooks: [run("prompt"), watch] }],
 					PreToolUse: [{ matcher: "*", hooks: [watch] }],
 					PostToolUse: [{ matcher: "*", hooks: [run("post-tool")] }],
+					PostToolUseFailure: [{ matcher: "Bash", hooks: [run("failed-tool")] }],
 					// When its run ends: report.
 					Stop: [{ hooks: [run("stop"), watch] }],
 					SessionEnd: [{ hooks: [run("end", { timeout: 10 })] }],

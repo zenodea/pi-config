@@ -23,12 +23,12 @@ function fakeModel(brain) {
 	const server = createServer((request, response) => {
 		let raw = "";
 		request.on("data", (chunk) => (raw += chunk));
-		request.on("end", () => {
+		request.on("end", async () => {
 			const body = JSON.parse(raw || "{}");
 			const messages = (body.messages ?? []).map((message) => ({ role: message.role, text: textOf(message.content), toolCalls: message.tool_calls }));
 			const system = messages.filter((message) => message.role === "system" || message.role === "developer").map((message) => message.text).join("\n");
 			const rest = messages.filter((message) => message.role !== "system" && message.role !== "developer");
-			const reply = brain({ system, messages: rest, last: rest.at(-1) ?? { role: "", text: "" }, tools: (body.tools ?? []).map((tool) => tool.function?.name), descriptions: Object.fromEntries((body.tools ?? []).map((tool) => [tool.function?.name, tool.function?.description ?? ""])) }) ?? { text: "ok" };
+			const reply = await brain({ system, messages: rest, last: rest.at(-1) ?? { role: "", text: "" }, tools: (body.tools ?? []).map((tool) => tool.function?.name), descriptions: Object.fromEntries((body.tools ?? []).map((tool) => [tool.function?.name, tool.function?.description ?? ""])) }) ?? { text: "ok" };
 			const delta = reply.tool
 				? { role: "assistant", tool_calls: [{ index: 0, id: `call_${++calls}`, type: "function", function: { name: reply.tool, arguments: JSON.stringify(reply.args ?? {}) } }] }
 				: { role: "assistant", content: reply.text ?? "" };
@@ -39,7 +39,8 @@ function fakeModel(brain) {
 			setTimeout(() => {
 				response.write(chunk({ index: 0, delta, finish_reason: null }));
 				response.write(chunk({ index: 0, delta: {}, finish_reason: reply.tool ? "tool_calls" : "stop" }));
-				response.write(chunk(undefined, { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 }));
+				const total = reply.totalTokens ?? 1100;
+				response.write(chunk(undefined, { prompt_tokens: total - 100, completion_tokens: 100, total_tokens: total }));
 				response.end("data: [DONE]\n\n");
 			}, reply.delay ?? 0);
 		});

@@ -52,7 +52,7 @@
 //   left     name: that pi quit, so its name is free
 //   agent    name, parent, block, harness (pi, claude, codex or agy), profile, purpose, model, thinking, worktree, files,
 //            color (which of the agents' colours its name takes)
-//   run      name: a Pi worker started a run (also for direct input in its tab)
+//   run      name, delivery (seq of the chat message that started it, absent for direct input)
 //   prompt   name, waiting: its UI is waiting for a human response
 //   pin      name, keepOpen: the user's automatic cleanup preference for this tab
 //   idle     name: the agent's run ended with nothing to report. With `stopped`, it was stopped,
@@ -65,6 +65,7 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, rmdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { legacyChatFile, projectId } from "./chat-projects.ts";
+import { type WorkerEvidence, type WorkerResult, workerResult } from "./worker-evidence.ts";
 export { projectOf } from "./chat-route.ts";
 
 /** How long "is typing" stands without the message it announced: after that the agent is taken to have dropped it. */
@@ -78,8 +79,6 @@ export const OFFER_MS = 3 * 60 * 1000;
 export const KEEPER = "keeper";
 /** How long a claim lasts without a renewal; any chat action renews it. */
 export const LEASE_MS = 30 * 60 * 1000;
-/** Failures after which an agent may not reopen a task: it should be rewritten instead. */
-export const RETRY_LIMIT = 3;
 
 export type State = "waiting" | "ready" | "claimed" | "paused" | "blocked" | "completed" | "failed" | "canceled";
 type Base = "open" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
@@ -129,6 +128,7 @@ export interface Thread {
 	toldAt: number;
 	/** A subagent's result, sent when its run ended. */
 	report: boolean;
+	worker?: WorkerResult;
 	/** A direct message: its author and `to` are its members. */
 	dm: boolean;
 	needs: number[];
@@ -214,6 +214,8 @@ export interface Agent {
 	reported: number;
 	/** Start of the current assignment. Answering a follow-up doesn't erase its result. */
 	workFrom: number;
+	/** A follow-up written before the last report but delivered in a later run. */
+	late?: { delivery: number; run: number };
 	running: boolean;
 	waiting: boolean;
 	keepOpen: boolean;
@@ -340,8 +342,17 @@ export class Chat {
 			}
 		}
 		const mine = (id: string | undefined) => id !== undefined && nameOf(id) === agent.name;
-		if (this.threads.some((t) => t.task && isOpen(this.state(t, now)) && (mine(t.by) || mine(t.holder) || mine(t.blocker) || mine(t.settledBy) || t.to.some(mine) || t.told.some(mine)))) return false;
-		return this.threads.some((t) => (t.report && t.seq > agent.workFrom && mine(t.by)) || (t.task && t.settled > agent.workFrom && mine(t.settledBy) && (t.base === "completed" || t.base === "failed")));
+		let since = agent.workFrom;
+		for (const t of this.threads) {
+			if (t.task && isOpen(this.state(t, now)) && (mine(t.by) || mine(t.holder) || mine(t.blocker) || mine(t.settledBy) || t.to.some(mine) || t.told.some(mine))) return false;
+			// A peer or the user gets a reply in the thread, not a new report to the parent.
+			if (t.seq <= agent.workFrom || t.task || t.dm || t.report || !t.to.some(mine)) continue;
+			const last = t.replies.findLast(r => mine(r.by) || r.to.some(mine));
+			if (mine(last?.by)) continue;
+			const question = last?.seq ?? t.seq;
+			since = Math.max(since, agent.late?.delivery === question ? agent.late.run : question);
+		}
+		return this.threads.some((t) => (t.report && t.seq > since && mine(t.by)) || (t.task && t.settled > since && mine(t.settledBy) && (t.base === "completed" || t.base === "failed")));
 	}
 
 	/**
@@ -461,7 +472,7 @@ export class Chat {
 			const told = (agent.name !== nameOf(by) || kind === "offer") && woken.some((who) => nameOf(who) === agent.name);
 			if (told) {
 				agent.told = this.seq;
-				if (kind === "task" || kind === "offer" || (kind === "message" && !event.dm && !event.report)) agent.workFrom = this.seq;
+				if (kind === "task" || kind === "offer" || (kind === "message" && !event.dm && !event.report && this.nameNow(nameOf(by)) === agent.parent)) agent.workFrom = this.seq;
 			}
 			// A stopped agent that is told something, or does something, is at work again: its tasks go on, claimed anew.
 			if (agent.stopped && (told || (agent.name === nameOf(by) && kind !== "gone" && kind !== "prompt" && event.stopped !== true))) {
@@ -515,6 +526,7 @@ export class Chat {
 				told: woken,
 				toldAt: numberOf(event, "at") ?? 0,
 				report: event.report === true,
+				worker: event.worker as WorkerResult | undefined,
 				dm: event.dm === true,
 				needs: Array.isArray(event.needs) ? event.needs.filter((need): need is number => typeof need === "number") : [],
 				base: "open",
@@ -623,8 +635,12 @@ export class Chat {
 				agent.pinChangedAt = numberOf(event, "at") ?? 0;
 			}
 			if (agent && kind === "run") {
-				// Direct input in the worker tab starts fresh work without a chat delivery.
-				if (agent.told <= agent.reported) agent.workFrom = this.seq;
+				// A chat delivery can race the prior report. Don't mistake it for direct input.
+				if (agent.told <= agent.reported) {
+					const delivery = numberOf(event, "delivery");
+					if (delivery !== undefined && delivery > agent.workFrom) agent.late = { delivery, run: this.seq };
+					else agent.workFrom = this.seq;
+				}
 				agent.running = true;
 			}
 			if (agent && kind === "idle") {
@@ -658,6 +674,7 @@ export class Chat {
 			thread.blocker = thread.base === "blocked" ? thread.holder : undefined;
 			thread.holder = undefined;
 			thread.outcome = textOf(event, "text") ?? "";
+			thread.worker = event.worker as WorkerResult | undefined;
 			if (thread.base === "failed") thread.failures++;
 			if (thread.base === "blocked") {
 				thread.options = namesOf(event, "options");
@@ -671,7 +688,10 @@ export class Chat {
 			thread.holder = undefined;
 			thread.blocker = undefined;
 			if (wasBlocked && thread.base === "open") thread.choice = textOf(event, "choice");
-			if (thread.base === "open" && !wasBlocked) thread.outcome = "";
+			if (thread.base === "open" && !wasBlocked) {
+				thread.outcome = "";
+				thread.worker = undefined;
+			}
 		}
 	}
 }
@@ -806,13 +826,13 @@ export function say(file: string, me: Who, text: string, to: string[], report = 
 }
 
 /** A subagent's result, for the agent that started it: said in that agent's team channel, or in main to the first agent. */
-export function report(file: string, me: Who, parent: string, text: string) {
+export function report(file: string, me: Who, parent: string, text: string, evidence?: WorkerEvidence) {
 	return change(file, (chat, add, now) => {
 		const id = chat.nextId();
 		// The parent may have taken its session's name since this subagent was told who started it.
 		const to = chat.nameNow(parent);
 		const channel = chat.teamOf(to) ?? MAIN;
-		add({ type: "message", by: me.id, at: now, id, text, ...(channel !== MAIN ? { channel } : {}), to: [to], report: true });
+		add({ type: "message", by: me.id, at: now, id, ...workerResult(text, evidence), ...(channel !== MAIN ? { channel } : {}), to: [to], report: true });
 		return id;
 	});
 }

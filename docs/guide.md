@@ -36,6 +36,7 @@ Tools the agent gets:
 | `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. Every quickstart asks the designer (including a delegated worker) to read and apply the best-fitting Emil skill in `~/Work/internal/.pi/skills/`. It includes a fallback layout brief when those authoring references aren’t installed. A free page gets pi's stylesheet (`/_base.css`), a small change is a few `edits` instead of a rewrite, and what fails in a page in my browser is told to the session. `/artifacts` lists them. |
 | `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
 | `web.ts` | `web_search` and `web_fetch`. |
+| `ast.ts` | [Search and preview structural edits](#structural-edits) in any of ast-grep's 29 bundled languages. |
 | `bash-output.ts` | Wraps Pi’s `bash` tool. Over 30,000 characters, the agent gets the first and last 1,000 characters and a private temporary file containing the full output. `maxChars` sets a different inline budget for one call. `!` and `!!` are unchanged. |
 | `figure.ts` | Draws HTML as a picture in the transcript, in the theme’s colors. It needs Chromium or Chrome and ImageMagick (`magick`). A model that takes images is sent a half-size copy with every request while the figure is in the context, so it can correct what it drew. A figure in a chat message (`chat.ts`) is for me: other agents get the text and a note that there is a picture. |
 | `go-on.ts` | When a reply stops at a colon with nothing after it, asks the agent once to carry on. |
@@ -67,7 +68,8 @@ How pi behaves:
 |---|---|
 | `guard.ts` | Permissions: secrets are denied, risky calls go to a judge model and then to me. `/yolo` |
 | `adhd.ts` | Reply rules from `rules/adhd.md`: result first, one next step. `/adhd` |
-| `vocab.ts` | Saves short, standalone definitions across chats. Underlines every mention of a saved term in Markdown, not just bold mentions. Click a term for its definition, or open the dictionary with `/vocab`. Existing links keep their destination. |
+| `stream-rules.ts` | [Scoped corrections](#scoped-corrections) for tools and optional final replies. `/omfg` |
+| `vocab.ts` | Saves definitions across chats. Underlines saved phrases and explicitly bolded terms in prose. Click one for its definition, or search the full dictionary with `/vocab`. |
 | `option.ts` | On a Mac whose terminal sends Option+r as "®": turns that back into alt+r, for the keys a shortcut uses. |
 | `rex.ts` | Tells pi which Rex terminal pane it runs in. |
 | `voice/` | Voice typing: alt+v turns it on and off. What I say appears at the cursor, dim until a pause settles it. A local model in a box with no network; the microphone is open only while voice is on, and closes after a minute of silence. |
@@ -87,6 +89,48 @@ How pi looks:
 
 `extensions/lib/` holds what several of them share.
 
+## Background compaction
+
+`background-compaction.ts` is on by default in Pi sessions and Pi workers. When usage reaches 90% of **Pi’s automatic compaction threshold**, it starts one summary in memory using the selected model, provider and thinking level. For a 272,000-token window with Pi's default reserve, that’s about 230,000 tokens. Nothing is replaced until Pi asks to compact above 255,616. A split turn can require two requests, just as in normal Pi.
+
+Pi keeps the draft's recent messages plus everything that arrived since. If the draft is still running, Pi waits for it at the threshold; Escape cancels the wait. Changing model, thinking level, session or branch discards the draft. Manual `/compact`, overflow recovery, virtual routers, invalid drafts and missed preparation windows use normal Pi compaction. External Claude Code, Codex and Antigravity workers manage their own context.
+
+Unused drafts still consume provider quota. Pi 1.10 records completed unused requests as `unused_compaction`. To disable background work only, set `"backgroundCompaction": false` in `~/.pi/agent/settings.json` and run `/reload`. Disabling Pi’s automatic compaction also disables preparation. The extension uses Pi’s model registry with configured provider credentials and headers. **Turn this off if another extension relies on `before_provider_headers` for routing or access control:** Pi doesn’t expose that hook to registry requests.
+
+## Structural edits
+
+Use `find` to locate files and `ast` (ast-grep) to search code. Pi and its bundled worker profiles use `ast` instead of `grep` by default. Without `edit`, `ast` is search-only. It can find `print(x)` calls while leaving `"print(x)"` and comments alone. It matches syntax, not which definition a name refers to. A pattern can miss variants such as a call with explicit type arguments. [Benchmarks and examples](../benchmark/README.md).
+
+```js
+ast({ path: "src/app.py", pattern: "print($X)", replacement: "log($X)" })
+ast({ path: "src/log.ts", pattern: "console.log($$$ARGS)", replacement: "logger.info($$$ARGS)" })
+```
+
+Omit `replacement` to search. `$X` captures one node, `$$$ARGS` a sequence. With a replacement, the first call shows the matches and proposed changes. Repeat the same arguments with the returned `apply` token to edit. Preview again if the file changes. Pi's `read` and `edit` still run their normal permission checks. Review the diff and run your normal checks; parsing doesn't guarantee correctness.
+
+This takes one ordinary file under the working directory, without symbolic or hard links, within Pi's read limits (50 KiB, 2,000 lines). Narrow the pattern if it matches more than 100 nodes, matches overlap during replacement or the preview is too large. The [bundled CLI](../vendor/ast-grep-cli/README.md) runs only on demand, on Linux x64 (glibc 2.34+) or Apple Silicon macOS 11+. It gets the code through standard input, not file paths or the project's `sgconfig.yml`. No separate `sg` install, download or background service.
+
+The [file extension](../extensions/lib/ast.ts) selects the parser automatically: Bash, C, C++, C#, CSS, Dart, Elixir, Go, Haskell, HCL, HTML, Java, JavaScript (including JSX), JSON, Kotlin, Lua, Markdown, Nix, PHP, Python, Ruby, Rust, Scala, Solidity, Swift, TSX, TypeScript, YAML and Zig.
+
+## Scoped corrections
+
+`/omfg stop casting to any in TypeScript` asks where to save a rule, sends the complaint to the selected model, then shows the proposed file and path. Nothing is written until you confirm; an existing file is never overwritten. A global save goes to `~/.pi/agent/rules/`, normally a link into **this repo**. Project rules live in `.pi/rules/` under the current directory and load only in trusted projects. No corrections are enabled by default.
+
+You can also create `no-any.md` in either folder and `/reload`:
+
+```md
+---
+scope: "tool:edit(*.ts), tool:write(*.ts)"
+astCondition: "$VALUE as any"
+---
+Narrow the type instead of casting to any.
+```
+
+- `/omfg list` shows active rules. `/omfg test edit src/foo.ts const x = value as any` checks a sample without running it. Use `write`, `bash` or `text` for other scopes. `/omfg disable project/no-any` disables it until reload.
+- Use `astCondition` for edits and writes in any of the supported languages (for example, `scope: "tool:write(*.py)"` with `astCondition: "print($$$ARGS)"`), or `condition` for a case-sensitive JavaScript regular expression (multiline, no surrounding slashes). An array means any of the patterns. A filename pattern matches at any depth; paths containing `/` are relative to the working directory.
+- The first matching rule stops a proposed `tool:edit`, `tool:write` or `tool:bash` **before execution**, giving the agent the correction. An edit checks proposed replacement text, not the whole file; a write checks all new content. A rule is guidance, not a security boundary. It can't undo earlier work.
+- Only `scope: text` revises a completed answer. A match can cost one extra request to the same model, with the draft and correction but no tools or other chat history. You may see the original while it streams. Pi keeps it if the rewrite fails, is interrupted or still matches. It does not interrupt the token stream.
+
 ## Editing and reading
 
 In insert mode, type `/` at the start of any line or after a space to see commands. For example, `explain /mod` → Tab inserts `/model` without sending the draft. A command at the start of the prompt still runs as usual. Type `//` to list the current directory, or `//extensions/` to list that folder. Commands use the accent color in the prompt; file and folder paths use the link color, even after completion. Tab or Enter on a folder immediately lists its children. Keep choosing folders to descend; choosing a file leaves its relative path in the draft. Slashes inside words and URLs don’t open either menu.
@@ -99,22 +143,29 @@ In normal mode, `[`, `]`, `{`, or `}` enters reading mode even with an unfinishe
 
 ## Chat projects and workers
 
-By default, a worker gets a whole problem, its scope and a way to check the result. It chooses how to do the work, talks to peers, tests and fixes its part, and can ask for a fresh review. A Pi worker with the `subagent` tool can start its own team; a worker without it can ask in chat. There is no configured ceiling on project workers or on how many workers they can start. Each uses a terminal tab, memory and model quota.
+Pi starts workers without being asked in two cases: a job splits into at least two independent parts, or a risky change needs a fresh review. It does the rest itself, because a single worker rarely saves time. Ask for one whenever you want it.
+
+By default, a worker gets a whole problem, its scope and a way to check the result. It chooses how to do the work, talks to peers, tests and fixes its part, and can ask for a fresh review. A Pi worker with the `subagent` tool can start its own team; a worker without it can ask in chat. There is no configured ceiling on workers, nesting, attempts, worker turns, plan size or reopening failed tasks. Names still need lowercase letters, digits, `_` or `-` and must work as file and branch names. Each worker uses a terminal tab, memory and model quota.
 
 The parent uses the worker’s report (result, checks, open issues) rather than repeating each step. It resolves decisions across tasks, investigates missing or conflicting evidence, makes sure tricky or sensitive changes get independent review, and checks that the parts work together. These are instructions, not new permissions or enforced steps. Say “do this yourself” or “run each check again yourself” to change the workflow for a task.
 
+**What was actually observed:** Worker reports and completed or failed tasks keep the original text and structured fields (`outcome`, `result`, `checks`, `open`, `preview` when supplied). A separate `observed` record holds recognized check names and exit codes, plus the before/after Git commits and changed paths within the project folder when HEAD moved. The chat shows a compact summary. This is a per-run snapshot, not attribution: it omits uncommitted work and can include other people's commits in a shared checkout. `/best-of` uses separate checkouts.
+
+The collector doesn't copy shell arguments, output or environment values. It recognizes common direct commands such as `npm test`, `node --test`, `pytest`, `go test` and `cargo test`; not every shell command or wrapper is recognized. Pi supplies exit codes. Guest programs vary: Claude and Codex hooks can identify check commands, but a missing exit code stays unknown. Claude’s failure hook still marks the tool as failed. Antigravity supplies no per-command result here. A zero exit doesn't prove the agreed test ran against the final commit. Missing evidence isn't a pass.
+
 Pi sessions in the same folder need not share a chat. When a parent first needs chat or workers, it can list local projects, resume one by ID when the request matches its unfinished work, or create a new named project. It should ask rather than guess between plausible matches. A resumed Pi session remembers its choice; children inherit it, including from another checkout. Joining a project does not claim any tasks or revive closed tabs. Old folder chats remain available in place.
 
-- `/chat` (Alt+C) shows a channel’s tasks among its messages. Click one, or press Enter on it, to open its thread. `▶` means work is in progress.
+- `/chat` (Alt+C) shows a channel’s tasks among its messages. Click one, or press Enter on it, to open its thread. `▶` means work is in progress. For a decision press `1`–`9`, or type `/pick 12` and Enter in the thread for a longer list.
 - A worker’s name is in its own color wherever it stands, also under the task it has (`omp is on it`). The **Agents** list in the sidebar shows each worker’s profile after its name, unless the two are the same.
 - A channel’s `●` count is its new posts, tasks and results, plus replies in threads where you wrote or were named. Opening the channel clears all but those replies; open the thread or DM to clear them. Previewing or scrolling doesn’t mark anything read.
 - `/project list` shows this folder's projects. Previewing one does not join it. Use the picker or `/project join <id>` to switch, or `/project new <name>` to create one. A parent with open tasks or workers stays in its project; start another Pi session for unrelated work.
-- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. Active work, pending input, unsent drafts, open tasks, live descendants, unmerged commits or local changes keep the tab open. Unchanged copies of the parent's edits don't count as worker changes. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code, Codex and Antigravity tabs still need manual closure because Pi can't reliably inspect their editor state.
+- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. A reply to you or a peer in chat doesn't require another report to the parent. Active work, pending input, unsent drafts, open tasks and live descendants keep the tab open. Edits in a shared checkout stay on disk without keeping every worker open. In a worker’s own checkout, unmerged commits or local changes keep its tab open; unchanged copies of the parent’s edits don’t count. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code, Codex and Antigravity tabs still need manual closure because Pi can't reliably inspect their editor state.
 - Once a day a Pi session removes worker checkouts that nobody used for 7 days. It keeps one when its tab is open, a process works in it, its last commit is on no branch, or it has an edit or an ignored file (such as `.env`) that exists nowhere else. Branches are never deleted. `<agentDir>/worktree-clean/last.json` says what went and why the rest stayed. To only look: `node extensions/lib/worktree-clean.ts ~/.pi/agent --dry-run`.
 
 ## Dictionary
 
-- In `/chat`, press Alt+W to open the dictionary or click an underlined term for its definition. Esc returns to the chat and your draft.
+- In replies and `/chat`, Pi underlines a saved phrase like “memory address” automatically. A single word like “address” needs to be bolded on its own. Each definition gets one link per paragraph, list item or table cell. Headings, code and existing links keep their own formatting.
+- Press Alt+W to search the full dictionary or click an underlined term for its definition. Esc returns to the chat and your draft. Links inside the dictionary still include related single words.
 - In the dictionary, press Enter or click **More** for a short explanation and one worked example. When a picture helps, the model draws it to fit the example (a number line, a cutaway, a timeline, etc.). These are static SVG images with a text alternative for narrow or text-only terminals. Scroll with the wheel, arrows or Page Up/Down. In both short definitions and expanded explanations, click an underlined phrase (including its spaces) or select it with Tab and press Enter. Esc goes back one level, keeping your place; Alt+W closes the dictionary.
 - The optional `<agentDir>/vocab-links.json` maps alternate spellings to existing entries. `aliases` applies across the dictionary and chat, while `lessons` maps a particular source term to its own labels and destinations. For example, “automated tests” can open “automated test” everywhere, while “keys” can mean different things in database and AI lessons. These links share the destination's saved explanation. When a longer phrase covers a shorter related term, the shorter one remains available at the end of the lesson under **Related**.
 - If no saved explanation exists, the first expansion sends only the term and its short definition to the selected model in a separate request. This uses the model but adds nothing to the conversation. The explanation and any diagram are saved in `<agentDir>/vocab-explanations/` for reuse across sessions without another request. If you go back while it loads, the lookup still finishes in the background.
@@ -164,15 +215,14 @@ in a trusted project):
     ---
     description: reads code and reports, never edits
     harness: pi
-    tools: read, grep, find, ls, chat
+    tools: read, ast, find, ls, chat
     effort: medium
-    max_turns: 30
     ---
     You only read files. Report what you found with file paths.
 
 Everything but the description may be left out. `harness` is `pi` unless it says
 `claude`, `codex` or `agy`; `model` and `effort` (`thinking` means the same)
-apply to all four, `tools` and `max_turns` only to pi.
+apply to all four; `tools` only applies to pi. Legacy `max_turns` is ignored.
 
 `skills: emil-ui-review, db-*` gives a worker its own skills: it sees these and
 no others, in every program. Name a skill by its folder, by a start with `*`, or

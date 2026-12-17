@@ -13,6 +13,7 @@ function project(events, marks) {
 			{ matches: (data, action) => data === action }, {
 				read: () => chat, marks: () => marks && { ...marks }, mark: next => { marks = { ...next }; },
 				say: (...args) => sent.push(args),
+				unblock: (...args) => sent.push(["unblock", ...args]),
 			}, "Project", () => {}, {});
 		const rows = () => screen.render(width).map(plain);
 		const sidebar = () => rows().map(row => row.split(" │ ")[0].trimEnd()).join("\n");
@@ -26,6 +27,38 @@ function project(events, marks) {
 		return { screen, rows, sidebar, click, append, key, sent };
 	};
 }
+
+test("typing doesn't recount channel history; incoming posts and read marks refresh the badge", t => {
+	const { screen, sidebar, key, append } = project([{ type: "message", id: 1, by: "alice", text: "Hello" }])();
+	const count = t.mock.method(screen, "unread");
+	assert.match(sidebar(), /# main +● 1/);
+	key("confirm");
+	assert.doesNotMatch(sidebar(), /●/);
+	const before = count.mock.callCount();
+	for (const letter of "hello") {
+		screen.handleInput(letter);
+		assert.doesNotMatch(sidebar(), /●/);
+	}
+	assert.equal(count.mock.callCount(), before);
+	key("cancel");
+	append({ type: "message", id: 2, by: "alice", text: "New post" });
+	assert.match(sidebar(), /# main +● 1/);
+});
+
+test("a decision with more than nine options is selectable in its thread", () => {
+	const options = Array.from({ length: 12 }, (_, i) => `item-${i + 1}`);
+	const { screen, key, rows, sent, click } = project([
+		{ type: "task", id: 1, by: "alice", title: "Pick" },
+		{ type: "settle", task: 1, by: "bob", state: "blocked", text: "Which?", options },
+	])();
+	key("confirm");
+	click("Pick", 40);
+	key("confirm");
+	assert.match(rows().join("\n"), /12 item-12/);
+	for (const char of "/pick 12") screen.handleInput(char);
+	key("confirm");
+	assert.deepEqual(sent, [["unblock", 1, "item-12"]]);
+});
 
 test("the sidebar lists channels, not tasks, and replies between agents do not count as unread", () => {
 	const open = project([

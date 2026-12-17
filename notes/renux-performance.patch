@@ -1,0 +1,286 @@
+diff --git a/src/app/app.zig b/src/app/app.zig
+index aeee5da..5e37ed9 100644
+--- a/src/app/app.zig
++++ b/src/app/app.zig
+@@ -773,7 +773,6 @@ pub const App = struct {
+         // hidden, the top-left pane's title makes room for the corner.
+         a.corner = corner.as(gtk.Widget);
+         a.stack = gtk.Stack.new();
+-        a.stack.setTransitionType(.crossfade);
+         a.stack.as(gtk.Widget).addCssClass("panes");
+         a.stack.as(gtk.Widget).setVexpand(1);
+         a.status = adw.StatusPage.new();
+@@ -1812,7 +1811,12 @@ pub const App = struct {
+         const s = a.server orelse return;
+         switch (s.state) {
+             .online => {
+-                if (a.current) |h| a.stack.setVisibleChildName(h.page.ptr);
++                if (a.current) |h| {
++                    // Show the first connected workspace without fading in from a blank
++                    // status page. Keep crossfades for subsequent host changes.
++                    a.stack.setVisibleChildName(h.page.ptr);
++                    a.stack.setTransitionType(.crossfade);
++                }
+                 if (!a.was_online) if (a.workspace) |w| w.resendSizes();
+                 a.was_online = true;
+             },
+diff --git a/src/rex/server.zig b/src/rex/server.zig
+index e52df27..33ba434 100644
+--- a/src/rex/server.zig
++++ b/src/rex/server.zig
+@@ -1093,15 +1093,17 @@ pub const Server = struct {
+     }
+ 
+     /// Connects the terminals of a session's other tabs ahead of time and keeps them, so the
+-    /// first switch to a tab shows its panes at once too. A dozen at most, nearest tabs first.
++    /// first switch to a tab shows its panes at once too. Warm at most a dozen per pass.
+     pub fn readyTerminals(s: *Server, session_id: []const u8, shown_window: ?[]const u8) void {
+         const v = s.sessionView(session_id) orelse return;
+-        var room: usize = max_parked / 2;
++        // Guessing the next tab must not evict a live terminal. Leave one slot for the
++        // pane we are leaving: it can be parked before its replacement is unparked.
++        var room = @min(max_parked / 2, (max_parked - 1) -| s.parked.items.len);
+         for (v.windows) |w| {
+             if (shown_window) |id| if (eql(w.id, id)) continue;
+             for (w.layers) |l| for (l.blocks) |b| {
+-                if (!b.isTerminal() or s.streams.contains(b.id)) continue;
+                 if (room == 0) return;
++                if (!b.isTerminal() or s.streams.contains(b.id)) continue;
+                 room -= 1;
+                 if (s.terminal(session_id, b.id) != null) s.parkTerminal(b.id);
+             };
+@@ -2148,6 +2150,36 @@ test "only our create reply asks to open a session, not another client's announc
+     try std.testing.expectEqualStrings("ours", watch.opened.?);
+ }
+ 
++test "repeated prefetch leaves room for a switch and never evicts parked terminals" {
++    const s = try gpa.create(Server);
++    s.* = .{ .url = try gpa.dupe(u8, ""), .client_label = try gpa.dupe(u8, "") };
++    defer s.destroy();
++    try s.sessions.append(gpa, .{ .id = try gpa.dupe(u8, "s"), .label = try gpa.dupe(u8, "") });
++    const parsed = try std.json.parseFromSlice(json.Value, std.testing.allocator,
++        \\{"session_id":"s","windows":[{"window_id":"w","layers":[{}]}]}
++    , .{});
++    defer parsed.deinit();
++    const v = (try view.parse(parsed.value)).?;
++    try s.views.put(gpa, v.session_id, v);
++    const a = v.arena.allocator();
++    const blocks = try a.alloc(view.Block, max_parked + 1);
++    for (blocks, 0..) |*b, i| b.* = .{ .id = try std.fmt.allocPrint(a, "b{d}", .{i}), .label = "", .creator = "rex.terminal", .owner = null, .flavor = "" };
++    v.windows[0].layers[0].blocks = blocks;
++    s.readyTerminals("s", "w");
++    try std.testing.expectEqual(0, s.parked.items.len);
++    s.readyTerminals("s", null);
++    try std.testing.expectEqual(max_parked / 2, s.parked.items.len);
++    for (0..4) |_| s.readyTerminals("s", null);
++    try std.testing.expectEqual(max_parked - 1, s.parked.items.len);
++    _ = s.terminal("s", "leaving") orelse return error.NoStream;
++    s.parkTerminal("leaving");
++    try std.testing.expect(s.streams.contains("b0"));
++    // A different set of candidates must not displace the oldest parked terminal.
++    std.mem.reverse(view.Block, blocks);
++    s.readyTerminals("s", null);
++    try std.testing.expect(s.streams.contains("b0") and !s.streams.contains(blocks[0].id));
++}
++
+ test "refreshing an empty session list clears stale sessions" {
+     var s: Server = .{ .url = &.{}, .client_label = &.{} };
+     defer s.sessions.deinit(gpa);
+diff --git a/src/terminal/termview.zig b/src/terminal/termview.zig
+index d8e23cf..ce4c243 100644
+--- a/src/terminal/termview.zig
++++ b/src/terminal/termview.zig
+@@ -291,6 +291,20 @@ pub var pad_y: f64 = 8;
+ /// The theme's own background, for padding drawn in the theme's color.
+ pub var theme_bg: u32 = 0;
+ const size_debounce_ms = 200;
++
++// An isolated resize can settle quickly. Keep coalescing a drag even when the
++// first timeout has fired: the divider may cross a cell only every few frames.
++fn sizeDelay(last_us: i64, now_us: i64) c_uint {
++    return if (now_us - last_us >= size_debounce_ms * std.time.us_per_ms) 64 else size_debounce_ms;
++}
++
++test "slow resizes stay coalesced after the first timeout" {
++    try std.testing.expectEqual(64, sizeDelay(0, 1_000_000));
++    try std.testing.expectEqual(200, sizeDelay(1_000_000, 1_095_000));
++    try std.testing.expectEqual(200, sizeDelay(1_095_000, 1_190_000));
++    try std.testing.expectEqual(64, sizeDelay(1_190_000, 1_500_000));
++}
++
+ const glide_armed_us = 400_000;
+ const glide_unanswered_us = 250_000;
+ const glide_fingers_gone_us = 300_000;
+@@ -801,6 +815,7 @@ pub const TermView = struct {
+     sent_cols: u16 = 0,
+     sent_rows: u16 = 0,
+     size_timer: c_uint = 0,
++    last_size_us: i64 = 0,
+     frozen: bool = false,
+     flash_timer: c_uint = 0,
+     drag_idle: c_uint = 0,
+@@ -1253,9 +1268,10 @@ pub const TermView = struct {
+         if (cols == v.want_cols and rows == v.want_rows) return;
+         v.want_cols = cols;
+         v.want_rows = rows;
+-        // Layout changes report many sizes in a row; only the last one matters.
++        const now = glib.getMonotonicTime();
+         if (v.size_timer != 0) _ = glib.Source.remove(v.size_timer);
+-        v.size_timer = glib.timeoutAdd(size_debounce_ms, &applySize, v);
++        v.size_timer = glib.timeoutAdd(sizeDelay(v.last_size_us, now), &applySize, v);
++        v.last_size_us = now;
+     }
+ 
+     /// Tells the server a new pane's size straight away, from the room its card will have
+@@ -1269,6 +1285,9 @@ pub const TermView = struct {
+         v.want_cols = @intFromFloat(@min(fit_cols, 65535));
+         v.want_rows = @intFromFloat(@min(fit_rows, 65535));
+         v.sendSize();
++        // A new pane starts smaller and springs into place. Don't send the shell
++        // those intermediate sizes right after we gave it its final dimensions.
++        v.last_size_us = glib.getMonotonicTime();
+     }
+ 
+     fn applySize(data: ?*anyopaque) callconv(.c) c_int {
+@@ -4131,14 +4150,26 @@ fn cellColors(f: *const term_mod.Frame, cl: term_mod.Cell) Colors {
+     return .{ .fg = fg, .bg = bg };
+ }
+ 
++fn linearChannel(v: u8) f64 {
++    const x = @as(f64, @floatFromInt(v)) / 255;
++    return if (x <= 0.03928) x / 12.92 else std.math.pow(f64, (x + 0.055) / 1.055, 2.4);
++}
++
++// Contrast checks visit every character of a run, but a channel has only 256 values.
++const linear_channels: [256]f64 = blk: {
++    @setEvalBranchQuota(100_000);
++    var values: [256]f64 = undefined;
++    for (&values, 0..) |*value, i| value.* = linearChannel(@intCast(i));
++    break :blk values;
++};
++
+ fn luminance(c: u32) f64 {
+-    const lin = struct {
+-        fn f(v: u32) f64 {
+-            const x = @as(f64, @floatFromInt(v & 0xff)) / 255;
+-            return if (x <= 0.03928) x / 12.92 else std.math.pow(f64, (x + 0.055) / 1.055, 2.4);
+-        }
+-    }.f;
+-    return 0.2126 * lin(c >> 16) + 0.7152 * lin(c >> 8) + 0.0722 * lin(c);
++    const lin = &linear_channels;
++    return 0.2126 * lin[(c >> 16) & 255] + 0.7152 * lin[(c >> 8) & 255] + 0.0722 * lin[c & 255];
++}
++
++test "channel lookup preserves the contrast calculation" {
++    for (linear_channels, 0..) |value, i| try std.testing.expectEqual(linearChannel(@intCast(i)), value);
+ }
+ 
+ /// Text colors too close to their background move toward black or white until they read.
+diff --git a/src/ui/overview.zig b/src/ui/overview.zig
+index cf63dda..463cc1c 100644
+--- a/src/ui/overview.zig
++++ b/src/ui/overview.zig
+@@ -3,11 +3,10 @@
+ //! tab zooms into it.
+ //!
+ //! Each tab in the grid is a workspace of its own, a preview, which shows that tab's panes
+-//! live. Previews are costly to make and to draw for the first time, so none of that happens
+-//! while anything moves: the zoom out moves one picture, of the tab that was on screen, to
+-//! its place among the others, which show the pictures taken of them the last time the
+-//! overview was open, or plain cards. Once the grid is still the previews are made, one a
+-//! frame, and take over from the pictures. The zoom in moves pictures too: text drawn at a
++//! live. During the zoom the tabs are pictures from the last time the overview was open,
++//! or plain cards. Once the grid is close enough to click, we prepare previews one per
++//! frame. They take over from the pictures only when the grid is still, so text is drawn
++//! at its final size. The zoom in moves pictures too: text drawn at a
+ //! new size every frame has every glyph made again each time, which is slow.
+ //!
+ //! The zoom runs on a spring, so it settles a touch past the grid and comes back, and a key
+@@ -1067,13 +1066,20 @@ pub const Overview = struct {
+     }
+ 
+     /// Moves everything that is moving on by `dt` seconds: the ring, the previews fading in,
+-    /// the tabs gliding, the zoom, and after it the making of the previews. False once there
++    /// the tabs gliding, the zoom and the making of the previews. False once there
+     /// is nothing left to do.
+     fn advance(o: *Overview, dt: f64) bool {
+         var busy = o.moveRing(dt);
+-        // A preview that has its place fades in over what stood for it.
+-        if (!o.animating and !o.gliding) for (o.tiles.items) |*t| {
++        // Spread expensive first draws over several frames, even when many previews
++        // were prepared during the zoom. The focused tab always gets the first frame.
++        var starts: usize = 2;
++        if (!o.animating and !o.gliding) for (o.tiles.items, 0..) |*t, i| {
+             if (!t.placed or t.live >= 1) continue;
++            if (t.live == 0) {
++                const reserve: usize = @intFromBool(i < o.focus and o.focus < o.tiles.items.len and o.tiles.items[o.focus].live == 0);
++                if (starts <= reserve) continue;
++                starts -= 1;
++            }
+             // Over a picture of itself a preview has nothing to fade in from, and takes over
+             // at once; drawing both for a fifth of a second would be work nobody sees.
+             t.live = if (t.picture != null or t.sharp != null) 1 else @min(1, t.live + dt * 1000 / fade_ms);
+@@ -1107,7 +1113,12 @@ pub const Overview = struct {
+             o.widget().queueDraw();
+             // Into a tab it stops as it arrives; out at the grid it stops once it has settled.
+             const there = if (o.to == 0) o.zoom <= 0 else @abs(o.zoom - o.to) < 0.0015 and @abs(o.vel) < 0.02;
+-            if (!there) return true;
++            if (!there) {
++                // Once clicks count, prepare one workspace per frame while the spring
++                // settles. Still show only the pictures until the grid stops moving.
++                if (o.atGrid()) _ = o.preparePreview();
++                return true;
++            }
+             o.zoom = o.to;
+             o.vel = 0;
+             o.animating = false;
+@@ -1119,7 +1130,21 @@ pub const Overview = struct {
+             }
+             return true;
+         }
+-        // The grid is still: the previews are made, one a frame, the focus tab's first.
++        if (o.preparePreview()) return true;
++        // A preview that has faded in is what is drawn from then on; the sharp picture the
++        // zoom out left in its place has done its work.
++        var waiting = false;
++        for (o.tiles.items) |*t| {
++            if (!t.placed or t.live < 1) waiting = true else if (t.sharp) |p| {
++                p.unref();
++                t.sharp = null;
++            }
++        }
++        return waiting or busy;
++    }
++
++    /// Prepare at most one preview per frame, the focused tab first.
++    fn preparePreview(o: *Overview) bool {
+         const order = [_]?usize{ if (o.focus < o.tiles.items.len) o.focus else null, null };
+         for (order) |first| {
+             if (first) |i| {
+@@ -1132,16 +1157,7 @@ pub const Overview = struct {
+                 return true;
+             };
+         }
+-        // A preview that has faded in is what is drawn from then on; the sharp picture the
+-        // zoom out left in its place has done its work.
+-        var waiting = false;
+-        for (o.tiles.items) |*t| {
+-            if (!t.placed or t.live < 1) waiting = true else if (t.sharp) |p| {
+-                p.unref();
+-                t.sharp = null;
+-            }
+-        }
+-        return waiting or busy;
++        return false;
+     }
+ 
+     /// Moves the ring a step toward the tab it is on. False once it is there and still.
+@@ -1408,7 +1424,7 @@ pub const Overview = struct {
+             // At rest a tab is its live preview, once there is one, faded in over the plain
+             // card that stood for it. While the zoom runs, and until then, it is a picture,
+             // or failing that the card.
+-            const root = if (!o.animating and !o.gliding and t.placed) t.root else null;
++            const root = if (!o.animating and !o.gliding and t.placed and t.live > 0) t.root else null;
+             if (root) |live| {
+                 if (t.live >= 1) {
+                     w.snapshotChild(live, sn);

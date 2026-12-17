@@ -50,6 +50,8 @@ On an interrupt, [OMP aborts the response](https://github.com/can1357/oh-my-pi/b
 
 ## Can we ship ast-grep with Pi?
 
+**Implementation update:** We tried the small native binding first, then replaced it with the [verified CLI](../vendor/ast-grep-cli/README.md) for all 29 languages. [Measured results and tradeoffs](../benchmark/README.md) supersede the initial recommendation below.
+
 **Yes. For a guard that checks every proposed edit, bundle the [Node loader](https://registry.npmjs.org/@ast-grep/napi/0.51.4) and matching native addon.** Load it on the first check to avoid starting a process per edit. Both the [Node binding](https://github.com/ast-grep/ast-grep/blob/0.51.4/crates/napi/types/lang.d.ts) and [standalone CLI](https://ast-grep.github.io/reference/languages.html) include JavaScript, TypeScript and TSX. Users need no separate install or custom parser.
 
 I measured the official 0.51.4 Linux x64 glibc npm archives: [addon](https://registry.npmjs.org/@ast-grep/napi-linux-x64-gnu/0.51.4) **2.31 MiB** compressed (8.39 MiB `.node` file), [CLI](https://registry.npmjs.org/@ast-grep/cli-linux-x64-gnu/0.51.4) **8.84 MiB** compressed (55.49 MiB `ast-grep` executable). Prefer the CLI for occasional [repository searches](https://ast-grep.github.io/reference/cli/run.html) across more languages.

@@ -1,7 +1,7 @@
 // No live terminals: a child calls a fake shutdown, and any unexpected Rex command fails the test.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,12 +53,17 @@ function fixture(t, { tree = false, ephemeral = false, git } = {}) {
 	worker(pi);
 	emit("session_start", { reason: "startup" });
 	const send = () => add({ type: "message", id: readChat(file).nextId(), to: ["worker"], text: "do work" });
-	const settle = (seq, aborted = false, work = true) => {
-		if (seq) bus.get(TOLD)({ from: "main", work, seq });
-		emit("before_agent_start");
-		emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Outcome: succeeded" }] } });
-		emit("agent_settled", { aborted });
+	const start = (seq, from = "main") => {
+		bus.get(TOLD)({ from, seq, work: true });
+		emit("before_agent_start", { messageType: "custom", message: { customType: "chat", details: { seq } } });
 	};
+	const end = () => {
+		emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Outcome: succeeded" }] } });
+		emit("agent_settled");
+	};
+	const settle = (seq) => { start(seq); end(); };
+	const question = (by, on) => add({ ...(on ? { type: "reply", on } : { type: "message", id: readChat(file).nextId() }), by, to: ["worker"], text: "Which test?" });
+	const answer = (on) => add({ type: "reply", on, by: "worker@abcd", text: "The cleanup test." });
 	const tick = async (ms) => { t.mock.timers.tick(ms); await flush(); };
 	const reload = (history) => {
 		emit("session_shutdown", { reason: "reload" });
@@ -67,7 +72,7 @@ function fixture(t, { tree = false, ephemeral = false, git } = {}) {
 		worker(pi);
 		emit("session_start", { reason: "reload" });
 	};
-	return { base, file, session, state, ctx, emit, send, settle, add, tick, commands, worktree, bus, reload };
+	return { base, file, session, state, ctx, emit, send, start, end, settle, question, answer, add, tick, commands, worktree, bus, reload };
 }
 
 test("only a finished child exits after five idle minutes; its session, report and checkout survive", async (t) => {
@@ -89,8 +94,57 @@ test("only a finished child exits after five idle minutes; its session, report a
 	assert.equal(readChat(f.file).agents.get("worker").gone, false);
 });
 
+test("a finished worker leaves the shared checkout and its edits alone", async (t) => {
+	const f = fixture(t);
+	mkdirSync(join(f.base, ".git"));
+	const path = join(f.base, "parent.txt");
+	writeFileSync(path, "unfinished");
+	f.settle(f.send());
+	writeFileSync(path, "another edit");
+	await f.tick(delay);
+	assert.equal(f.state.shutdowns, 1);
+	assert.equal(readFileSync(path, "utf8"), "another edit");
+	assert.ok(existsSync(f.session));
+});
+
+for (const from of ["you", "peer"]) {
+	test(`answering ${from} in chat restarts the idle clock without requiring another parent report`, async (t) => {
+		const f = fixture(t);
+		f.settle(f.send());
+		await f.tick(delay - 30_000);
+		f.start(f.question(from), from);
+		f.answer(3);
+		f.end();
+		await f.tick(delay - 30_000);
+		assert.equal(f.state.shutdowns, 0);
+		await f.tick(30_000);
+		assert.equal(f.state.shutdowns, 1);
+	});
+}
+
+for (const answered of [false, true]) {
+	test(`a question delivered after the previous report needs its own answer (answered: ${answered})`, async (t) => {
+		const f = fixture(t);
+		f.start(f.send());
+		const seq = f.question("peer");
+		f.end();
+		f.start(seq, "peer");
+		if (answered) f.answer(2);
+		f.end();
+		await f.tick(delay);
+		assert.equal(f.state.shutdowns, answered ? 1 : 0);
+	});
+}
+
 for (const [why, interrupt] of Object.entries({
 	"busy run": (f) => { f.state.idle = false; },
+	"Keep open": (f) => { f.add({ type: "pin", name: "worker", keepOpen: true }); },
+	"an unanswered chat message": (f) => { f.start(f.question("you"), "you"); f.end(); },
+	"an unanswered follow-up in an answered thread": (f) => {
+		f.start(f.question("you"), "you"); f.answer(3); f.end();
+		f.start(f.question("you", 3), "you"); f.end();
+	},
+	"a new parent assignment without a result": (f) => { f.start(f.send()); f.answer(3); f.emit("agent_settled"); },
 	"undelivered message before prior run settled": (f) => { const from = f.send(); f.send(); f.settle(from); },
 	"draft": (f) => { f.state.draft = "unsent"; },
 	"active descendant": (f) => { f.add({ type: "agent", name: "child", parent: "worker" }); f.add({ type: "agent", name: "grandchild", parent: "child" }); f.add({ type: "gone", name: "child" }); },

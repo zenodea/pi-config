@@ -40,6 +40,34 @@ test("subagent: a child runs in its own Rex tab and its report comes back throug
 	}
 });
 
+test("subagent: a long-named worker can keep working past a legacy turn limit and return observed checks on a task", { skip: !hasRex }, async () => {
+	const name = "worker-" + "w".repeat(64);
+	const task = [
+		{ tool: "chat", args: { action: "claim", id: 1 } },
+		{ tool: "bash", args: { command: "node --test missing.test.mjs" } },
+		{ tool: "bash", args: { command: "node --test ok.test.mjs" } },
+		{ tool: "chat", args: { action: "complete", id: 1, outcome: "succeeded", text: "Result: checked\nChecks: second run ok\nOpen: none\nPreview: n/a" } },
+	];
+	const pi = await startPi(request => {
+		if (isChild(request)) return task.shift() ?? { text: "done" };
+		const { last } = request;
+		if (typed(last)) return { tool: "chat", args: { action: "create", title: "demo", to: [name] } };
+		if (last.text.includes("Added task")) return { tool: "subagent", args: { action: "message", task: 1, agent: name, profile: "legacy", tier: "quick" } };
+		if (last.text.includes("Started subagent")) return { tool: "subagent", args: { action: "wait" } };
+		if (last.text.includes("completed by")) return { tool: "chat", args: { action: "read", id: 1 } };
+		return { text: "done" };
+	}, { rex: true, files: { "agent/guard.json": '{"yolo":true}', "agent/agents/legacy.md": "---\ndescription: test\nmax_turns: 1\n---\nCheck the task.", "ok.test.mjs": "" } });
+	try {
+		const events = await pi.run("start");
+		const read = toolResults(events, "chat").find(r => r.details?.observed);
+		assert.ok(read, JSON.stringify(toolResults(events, "chat")));
+		assert.equal(read.details.outcome, "succeeded");
+		assert.equal(read.details.preview, "n/a");
+		assert.deepEqual(read.details.observed.checks, [{ command: "node --test", exitCode: 1 }, { command: "node --test", exitCode: 0 }]);
+		assert.match(read.text, /Observed this run: node --test: exit 1; node --test: exit 0/);
+	} finally { await pi.close(); }
+});
+
 test("subagent: the profiles here load, and a reviewer gets no tool that edits", { skip: !hasRex }, async () => {
 	const seen = { description: "", tools: [], system: "" };
 	const pi = await startPi((request) => {
@@ -58,12 +86,12 @@ test("subagent: the profiles here load, and a reviewer gets no tool that edits",
 		const [started] = toolResults(await pi.run("go"), "subagent");
 		assert.equal(started.details.thinking, "high");
 		for (const name of ["reviewer", "tester", "writer", "scout", "researcher", "debugger", "frontend", "backend", "general"]) assert.match(seen.description, new RegExp(`${name} \\(`));
-		assert.match(seen.description, /Start them without being asked unless the user/);
+		assert.match(seen.description, /at least two independent parts to hand out.*or a risky change needs a fresh review/);
 		assert.match(seen.description, /Delegate whole problems/);
 		assert.match(seen.description, /verify the combined result/);
 		assert.match(seen.description, /phone layout\) with the Emil design skills\) \[pick a tier\]/);
 		assert.doesNotMatch(seen.description, /before it is built\) \[pick a tier\]/);
-		assert.deepEqual([...seen.tools].sort(), ["bash", "chat", "find", "grep", "ls", "read", "web_fetch", "web_search"]);
+		assert.deepEqual([...seen.tools].sort(), ["ast", "bash", "chat", "find", "ls", "read", "web_fetch", "web_search"]);
 		assert.match(seen.system, /prove it wrong/);
 	} finally {
 		await pi.close();

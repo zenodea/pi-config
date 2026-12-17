@@ -37,6 +37,7 @@ import { promisify } from "node:util";
 import { actConfirmed, announce, type ChatCall, wait } from "./chat-act.ts";
 import { type Asker, askerOf, change, Chat, isFor, nameOf, offerNext, ranForParent, readChat, readEvents, report, sizeOf, type Who } from "./chat.ts";
 import { agyAnswer, agyInput } from "./guest.ts";
+import { guestRun } from "./worker-evidence.ts";
 
 const HELP = `pi-chat: the project's chat, shared with the other agents working here.
 
@@ -231,16 +232,22 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 			return undefined;
 		}
 	};
+	const run = process.env.PI_CHAT_CWD ? guestRun(state, process.env.PI_CHAT_CWD) : undefined;
 	const setBusy = (on: boolean) => {
 		mkdirSync(state, { recursive: true });
-		if (on) writeFileSync(busy, "");
-		else rmSync(busy, { force: true });
+		if (on) {
+			if (!existsSync(busy) || kind === "prompt") run?.start();
+			writeFileSync(busy, "");
+		} else {
+			run?.clear();
+			rmSync(busy, { force: true });
+		}
 	};
 	const harness = process.env.PI_CHAT_HARNESS ?? "claude";
 	const agy = harness === "agy";
 	const session = join(state, "session");
-	// Claude Code's other hooks need nothing of what they are given.
-	const input = kind === "stop" || (harness !== "claude" && kind !== "watch-tab" && kind !== "end") ? stdin() : {};
+	const tool = kind === "post-tool" || kind === "failed-tool";
+	const input = kind === "stop" || (tool && run) || (harness !== "claude" && kind !== "watch-tab" && kind !== "end") ? stdin() : {};
 	const idle = (stopped: boolean) => change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name, ...(stopped ? { stopped: true } : {}) }));
 	/** Antigravity takes every answer as JSON, an empty one too. */
 	const steps = (text: string | undefined) => process.stdout.write(JSON.stringify(text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {}));
@@ -249,7 +256,7 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 	const nested = agy
 		? !!input.rootConversationId && input.rootConversationId !== current
 		: harness === "codex" && kind !== "start" && !!current && existsSync(session) && readFileSync(session, "utf8") !== current;
-	if (nested) {
+	if (nested || (harness === "claude" && input.agent_id)) {
 		if (agy) steps(undefined);
 		return 0;
 	}
@@ -258,7 +265,10 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		writeFileSync(session, current);
 	}
 	if (kind === "start") {
-		if (agy) steps(readFileSync(join(state, `${me.name}.md`), "utf8"));
+		if (agy) {
+			run?.start();
+			steps(readFileSync(join(state, `${me.name}.md`), "utf8"));
+		}
 		return 0;
 	}
 	if (kind === "invocation") {
@@ -270,6 +280,15 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		setBusy(false);
 		await idle(true);
 		return 0;
+	}
+	if (tool && run) {
+		if (["Bash", "shell", "exec_command", "shell_command"].includes(input.tool_name)) {
+			const response = input.tool_response;
+			const status = response?.exit_code ?? response?.exitCode;
+			// Codex can give plain output on both success and failure. Never infer status from it.
+			run.observe(input.tool_input?.command ?? input.tool_input?.cmd, status, kind === "failed-tool" || response?.interrupted === true);
+		}
+		if (kind === "failed-tool") return 0;
 	}
 	if (kind === "prompt" || kind === "post-tool") {
 		if (kind === "prompt") setBusy(true);
@@ -299,11 +318,12 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		rmSync(asked, { force: true });
 		// A run that only answered in the chat what was written to it there has nothing more for the parent.
 		// Nor has a run that ended with nothing said.
-		if (answer && ranForParent(readChat(file), me.name, need("PI_CHAT_PARENT"), askers)) await report(file, me, need("PI_CHAT_PARENT"), answer);
+		if (answer && ranForParent(readChat(file), me.name, need("PI_CHAT_PARENT"), askers)) await report(file, me, need("PI_CHAT_PARENT"), answer, run?.read());
 		else await idle(false);
 		// Free again: if a task was for me and nobody took it, I go on with it.
 		const next = await offerNext(file, me) ? await inbox(file, me, state) : [];
 		if (next.length) {
+			run?.start();
 			goOn(`You are free, and this task in the chat is for you:\n\n${next.join("\n\n")}`);
 			return 0;
 		}
@@ -391,6 +411,9 @@ async function main(): Promise<number> {
 	if (command === "hook") return hook(rest[0] ?? "", file, me, need("PI_CHAT_STATE"));
 	const { words, flags } = parse(rest);
 	const what = call(command, words, flags);
+	if (process.env.PI_CHAT_CWD && (what.action === "complete" || what.action === "fail")) {
+		what.evidence = guestRun(need("PI_CHAT_STATE"), process.env.PI_CHAT_CWD).read();
+	}
 	console.log(what.action === "wait" ? await wait(file, me, what, undefined) : await actConfirmed(file, me, false, what));
 	return 0;
 }

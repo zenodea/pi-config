@@ -16,8 +16,6 @@ const LIST_ROWS = 6;
 const MEANING_ROWS = 4;
 const BLOCK = /\s*<!--\s*vocab\b([\s\S]*?)(?:-->|$)/g;
 const CHAT_MARK = "•";
-// Protect terminal styling, links and image payloads while matching the visible text.
-const CONTROL = /(\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]_][^\x07\x1b]*(?:\x07|\x1b\\)))/g;
 const ORIGINAL_INLINE = Symbol.for("dotfiles.pi.vocab.inline");
 const ORIGINAL_TOKEN = Symbol.for("dotfiles.pi.vocab.token");
 const ORIGINAL_RENDER = Symbol.for("dotfiles.pi.vocab.original");
@@ -142,6 +140,7 @@ function know(entries: Entries): void {
 	indexed = entries;
 	linkSource = links;
 	byReply = new WeakMap();
+	const previous = definitions;
 	definitions = new Map(Object.entries(entries).map(pair => [normalize(pair[0]), pair]));
 	lessonLinks = {};
 	try {
@@ -154,8 +153,8 @@ function know(entries: Entries): void {
 		}
 		if (lessons && typeof lessons === "object") lessonLinks = lessons;
 	} catch { /* The personal dictionary also works on its own. */ }
-	// Append so links already laid out keep their IDs. A removal needs a fresh index.
-	if (!vocabulary.names.length || vocabulary.names.some(name => !definitions.has(name))) {
+	// Append to keep IDs stable. A removed or retargeted label changes which links are duplicates.
+	if (!vocabulary.names.length || vocabulary.names.some(name => previous.get(name)?.[0] !== definitions.get(name)?.[0])) {
 		vocabulary = indexTerms([...definitions.keys()]);
 		drawn = new WeakMap();
 	} else {
@@ -191,37 +190,76 @@ function squiggle(word: string): string {
 	return `\x1b[4:3m${colour}${word}\x1b[59m\x1b[24m`;
 }
 
-// Pi carries links across soft wraps, even halfway through a word. Use them as temporary
-// click targets during layout, then replace them with squiggles before the terminal sees them.
-function tagMentions(text: string, { known, mentions } = vocabulary, seen?: Set<string>): string {
-	if (!mentions) return text;
-	const runs = text.split(CONTROL);
-	const plain = runs.filter((_, i) => i % 2 === 0).join("");
-	const matches = [...mentions(plain, seen)];
-	if (!matches.length) return text;
-	let start = 0, i = 0, linked = false;
-	return runs.map((run, n) => {
-		if (n % 2) {
-			if (run.startsWith("\x1b]8;")) linked = !/^\x1b\]8;[^;]*;(?:\x07|\x1b\\)$/.test(run);
-			return run;
+interface Inline { type: string; text?: string; tokens?: Inline[] }
+
+// Match across emphasis, but never inside or across code, links, or other non-prose tokens.
+// Pi reuses the parsed tokens as a reply streams, so decorate copies only.
+function prose(tokens: Inline[], preserveEscapes: boolean, starts?: Set<string>): Inline[] {
+	const runs: { text: string }[] = [];
+	const bold = new Map<number, number>();
+	let length = 0;
+	function copy(node: Inline): Inline {
+		if (node.tokens?.length && ["text", "paragraph", "strong", "em"].includes(node.type)) {
+			const start = length;
+			const children = node.tokens.map(copy);
+			if (node.type === "strong") bold.set(start, length);
+			return { ...node, tokens: children };
 		}
-		const end = start + run.length;
+		if ((node.type === "text" || (node.type === "escape" && !preserveEscapes)) && node.text) {
+			const leaf = { ...node, text: node.text };
+			runs.push(leaf);
+			length += leaf.text.length;
+			return leaf;
+		}
+		runs.push({ text: "\0" }); // Boundary in the search text only.
+		length++;
+		return node;
+	}
+	const result = tokens.map(copy);
+	tagRuns(runs, vocabulary, { bold, starts });
+	return result;
+}
+
+// Pi carries temporary click targets across soft wraps. The dictionary itself keeps all
+// its cross-references; in chat, link a definition just once per paragraph or list item.
+function tagRuns(runs: { text: string }[], { known, mentions }: typeof vocabulary, chat?: { bold: Map<number, number>; starts?: Set<string> }): void {
+	if (!mentions) return;
+	const plain = runs.map(run => run.text).join("");
+	if (plain.includes("\x1b")) return; // Don't rewrite embedded terminal control sequences.
+	const linked = new Set<string>();
+	const matches = [...mentions(plain, chat?.starts)].filter(match => {
+		if (!chat) return true;
+		const name = normalize(match[0]);
+		if (!name.includes(" ") && chat.bold.get(match.index) !== match.index + match[0].length) return false;
+		const term = definitions.get(name)?.[0];
+		if (!term || linked.has(term)) return false;
+		linked.add(term);
+		return true;
+	});
+	let start = 0, i = 0;
+	for (const run of runs) {
+		if (i === matches.length) break;
+		const end = start + run.text.length;
 		let at = start, out = "";
 		while (i < matches.length && matches[i]!.index < end) {
 			const match = matches[i]!, from = Math.max(start, match.index), to = Math.min(end, match.index + match[0].length);
-			const part = run.slice(from - start, to - start);
+			const part = run.text.slice(from - start, to - start);
 			const id = known.get(normalize(match[0]));
-			out += run.slice(at - start, from - start);
-			// Keep spaces inside the same underline and click target, but never span a hard line break.
-			out += part.replace(/.+/g, phrase => linked || id === undefined ? squiggle(phrase) : hyperlink(phrase, `pi-vocab:${id}`));
+			out += run.text.slice(at - start, from - start);
+			out += part.replace(/.+/g, phrase => id === undefined ? phrase : hyperlink(phrase, `pi-vocab:${id}`));
 			at = to;
 			if (to < match.index + match[0].length) break;
 			i++;
 		}
-		out += run.slice(at - start);
+		run.text = out + run.text.slice(at - start);
 		start = end;
-		return out;
-	}).join("");
+	}
+}
+
+function tagMentions(text: string, index: typeof vocabulary): string {
+	const run = { text };
+	tagRuns([run], index);
+	return run.text;
 }
 
 // When a phrase fills the line and the next word is wider than a line, Pi can emit
@@ -236,20 +274,18 @@ function underlineKnownTerms(): void {
 	const inline = prototype[ORIGINAL_INLINE] ??= prototype.renderInlineTokens;
 	const token = prototype[ORIGINAL_TOKEN] ??= prototype.renderToken;
 	const render = prototype[ORIGINAL_RENDER] ??= prototype.render;
-	// Match the assembled phrase, not each nested bold/italic token independently.
 	let depth = 0, collecting: Set<string> | undefined;
-	const tag = (text: string) => tagMentions(text, vocabulary, collecting);
-	prototype.renderInlineTokens = function (...args: unknown[]) {
+	prototype.renderInlineTokens = function (tokens: Inline[], ...args: unknown[]) {
 		depth++;
 		try {
-			const text = inline.apply(this, args);
-			return depth === 1 ? tag(text) : text;
+			return inline.call(this, depth === 1 && vocabulary.mentions ? prose(tokens, this.options?.preserveBackslashEscapes, collecting) : tokens, ...args);
 		} finally { depth--; }
 	};
 	prototype.renderToken = function (node: { type: string }, ...args: unknown[]) {
-		const rows: string[] = token.call(this, node, ...args);
-		// These blocks bypass inline rendering.
-		return ["code", "html", "latexBlock"].includes(node.type) ? rows.map(tag) : rows;
+		// Headings already have their own emphasis and, at level one, an underline.
+		if (node.type !== "heading") return token.call(this, node, ...args);
+		depth++;
+		try { return token.call(this, node, ...args); } finally { depth--; }
 	};
 	prototype.render = function (this: Markdown, width: number): string[] {
 		// Pi reuses completed blocks as a message streams. Keep their possible phrase

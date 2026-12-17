@@ -124,6 +124,42 @@ test("antigravity: role prompt at the start, told before a model call, its repor
 	assert.equal(agyAnswer(`${readFileSync(transcriptPath, "utf8")}${step("USER_EXPLICIT", "USER_INPUT", "y")}`), "", "an answer to an earlier prompt is not this one's");
 });
 
+test("guest observations reach reports and pi-chat task completions without command arguments or output", async t => {
+	for (const harness of ["claude", "codex"]) {
+		const { base, files, hook, events } = child(t, harness);
+		const git = (...args) => execFileSync("git", ["-C", base, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+		git("init", "-q");
+		git("commit", "--allow-empty", "-qm", "base");
+		await hook("prompt");
+		const args = { tool_name: "Bash", tool_input: { command: "npm test -- --token private" } };
+		if (harness === "claude") await hook("failed-tool", { ...args, error: "Exit code 1\nprivate" });
+		else await hook("post-tool", { ...args, tool_response: "private: exit 0" });
+		await hook("post-tool", { ...args, tool_input: { command: "node --test" }, tool_response: harness === "claude" ? { stdout: "private", interrupted: false } : "private" });
+		writeFileSync(join(base, "fixed.ts"), "ok");
+		git("add", "fixed.ts");
+		git("commit", "-qm", "fixed");
+		const cli = (...args) => execFileSync(join(files, "pi-chat"), args, { cwd: files });
+		cli("task", "demo");
+		cli("claim", "1");
+		cli("complete", "1", "Result: implemented\nChecks: manually\nOpen: none", "--outcome", "succeeded");
+		const task = events().find(e => e.type === "settle");
+		assert.equal(task.worker.result, "implemented");
+		assert.equal(task.worker.outcome, "succeeded");
+		assert.deepEqual(task.worker.observed.git.files, ["fixed.ts"]);
+		assert.deepEqual(task.worker.observed.checks, [{ command: "npm test", exitCode: null, ...(harness === "claude" ? { failed: true } : {}) }, { command: "node --test", exitCode: null }]);
+		await hook("stop", { last_assistant_message: "Outcome: failed\nResult: partial" });
+		const report = events().at(-1);
+		assert.deepEqual(report.worker.observed, task.worker.observed);
+		assert.equal(report.worker.outcome, "failed");
+		assert.match(report.text, harness === "claude" ? /npm test: tool failed \(exit unknown\)/ : /npm test: exit unknown/);
+		assert.match(report.text, /node --test: exit unknown/);
+		assert.doesNotMatch(JSON.stringify(events()), /private/);
+		await hook("prompt");
+		await hook("stop", { last_assistant_message: "nothing new" });
+		assert.equal(events().at(-1).worker.observed, undefined);
+	}
+});
+
 test("antigravity is typed to only while its input line is empty", () => {
 	const rule = "─".repeat(40);
 	const screen = (before, input) => `${before}\n${rule}\n${input}\n${rule}\n? for shortcuts    auto`;

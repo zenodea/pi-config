@@ -1,0 +1,180 @@
+/** Prepare one native Pi summary ahead of time. Only Pi decides when to replace history. */
+import { getCurrentSystemMessage, PI_ATTRIBUTION } from "@earendil-works/pi-ai";
+import {
+	buildSessionProjection, compact, estimateTokens, findCutPoint, getLatestCompactionEntry, SettingsManager, VERSION,
+	type CompactionResult, type ExtensionAPI, type ExtensionContext, type FileOperations,
+	type SessionBeforeCompactEvent, type SessionEntry,
+} from "@earendil-works/pi-coding-agent";
+
+type Preparation = SessionBeforeCompactEvent["preparation"];
+type Model = NonNullable<ExtensionContext["model"]>;
+const START = 0.9; // Fraction of the effective auto-compaction threshold, not the full window.
+
+function enabled(config: ReturnType<ExtensionAPI["getSettings"]>) {
+	return (config as { backgroundCompaction?: boolean }).backgroundCompaction !== false && config.compaction?.enabled !== false;
+}
+
+// Pi exports the cut-point and summary functions, but not prepareCompaction. Use the
+// projected messages, never the raw text of omitted/replaced entries. Keep tool pairs intact.
+function prepare(branch: SessionEntry[], model: Model, settings: Preparation["settings"], tokensBefore: number): Preparation | undefined {
+	const projection = buildSessionProjection(branch);
+	const last = projection.messages.findLast(m => m.role === "assistant");
+	if (!last || last.provider !== model.provider || last.model !== model.id || last.api !== model.api ||
+		(last.stopReason !== "stop" && last.stopReason !== "toolUse")) return;
+	const previous = projection.entries[0]?.sourceEntry;
+	const entries = projection.entries.flatMap(({ sourceEntry, messages }) =>
+		sourceEntry.type === "compaction" ? [] : messages.filter(m => m.role !== "system").map(message => ({
+			type: "message" as const, id: sourceEntry.id, parentId: sourceEntry.parentId, timestamp: sourceEntry.timestamp, message,
+		})));
+	const { firstKeptEntryIndex: cut, isSplitTurn, turnStartIndex } = findCutPoint(entries, 0, entries.length, settings.keepRecentTokens);
+	if (!cut || !entries[cut]) return;
+	const messages = entries.slice(0, cut).map(e => e.message);
+	const fileOps: FileOperations = { read: new Set(), edited: new Set(), written: new Set() };
+	if (previous?.type === "compaction") {
+		const details = previous.details as { readFiles?: string[]; modifiedFiles?: string[]; background?: boolean } | undefined;
+		if (!previous.fromHook || details?.background) {
+			for (const path of details?.readFiles ?? []) fileOps.read.add(path);
+			for (const path of details?.modifiedFiles ?? []) fileOps.edited.add(path);
+		}
+	}
+	for (const message of messages) {
+		const calls = message.role === "toolResult" ? message.nestedCalls?.calls :
+			message.role === "assistant" ? message.content.filter(b => b.type === "toolCall") : [];
+		for (const call of calls ?? []) {
+			const path = call.arguments?.path;
+			if (typeof path !== "string") continue;
+			if (call.name === "read") fileOps.read.add(path);
+			if (call.name === "write") fileOps.written.add(path);
+			if (call.name === "edit") fileOps.edited.add(path);
+		}
+	}
+	return {
+		settings, tokensBefore, firstKeptEntryId: entries[cut].id, isSplitTurn, fileOps,
+		previousSummary: previous?.type === "compaction" ? previous.summary : undefined,
+		messagesToSummarize: isSplitTurn ? messages.slice(0, turnStartIndex) : messages,
+		turnPrefixMessages: isSplitTurn ? messages.slice(turnStartIndex) : [],
+	};
+}
+
+// Include the live system prompt and tools, including changes made since the draft began.
+function fits(branch: SessionEntry[], result: CompactionResult, live: Preparation, window: number) {
+	const { entries, messages } = buildSessionProjection(branch);
+	const cut = entries.findIndex(e => e.sourceEntry.id === result.firstKeptEntryId);
+	if (cut < 0 || cut > entries.findIndex(e => e.sourceEntry.id === live.firstKeptEntryId)) return false;
+	const system = getCurrentSystemMessage(messages);
+	let size = Math.ceil(result.summary.length / 4) + (system ? estimateTokens(system) : 0);
+	for (const entry of entries.slice(cut)) {
+		for (const message of entry.messages) if (message.role !== "system") size += estimateTokens(message);
+	}
+	return size < (window - live.settings.reserveTokens) * START;
+}
+
+export default function (pi: ExtensionAPI) {
+	function start(ctx: ExtensionContext, model: Model, settings: SettingsManager, preparation: Preparation, branch: SessionEntry[]) {
+		const session = ctx.sessionManager.getSessionId();
+		const registry = ctx.modelRegistry;
+		const thinking = pi.getThinkingLevel();
+		const depth = branch.length;
+		const anchor = branch[depth - 1].id;
+		const controller = new AbortController();
+		const { signal } = controller;
+		const usage: NonNullable<CompactionResult["usage"]>[] = [];
+		const retry = settings.getProviderRetrySettings();
+		const idle = settings.getHttpIdleTimeoutMs();
+		const valid = (current: ExtensionContext, entries: SessionEntry[]) => {
+			const selected = current.model;
+			return !signal.aborted && current.sessionManager.getSessionId() === session &&
+				selected?.provider === model.provider && selected.id === model.id && selected.api === model.api &&
+				selected.baseUrl === model.baseUrl && selected.contextWindow === model.contextWindow && pi.getThinkingLevel() === thinking &&
+				entries[depth - 1]?.id === anchor && !entries.slice(depth).some(e => e.type === "context_edit" || e.type === "compaction");
+		};
+		const result = compact(preparation, model, undefined, undefined, undefined, signal, thinking, (m, context, options) => {
+			if (!valid(ctx, ctx.sessionManager.getBranch())) throw new Error("Obsolete compaction draft");
+			const stream = registry.streamSimple(m, context, {
+				...options, ...retry, timeoutMs: retry.timeoutMs ?? (idle === 0 ? 2147483647 : idle),
+				websocketConnectTimeoutMs: settings.getWebSocketConnectTimeoutMs(),
+				identity: { userAgent: "detailed", version: VERSION, attribution: PI_ATTRIBUTION },
+			});
+			// A split summary can have two responses. Neither may be blank or incomplete.
+			void stream.result().then(reply => {
+				if (reply.usage) usage.push(reply.usage);
+				if (reply.stopReason !== "stop" || !reply.content.some(b => b.type === "text" && b.text.trim())) controller.abort();
+			}).catch(() => controller.abort());
+			return stream;
+		}).catch(() => undefined); // One speculative attempt; Pi owns foreground retries.
+		return { session, model, valid, controller, result, settings: preparation.settings, usage, ctx, offered: undefined as CompactionResult | undefined };
+	}
+
+	let draft: ReturnType<typeof start> | undefined;
+	function discard() {
+		const job = draft;
+		draft = undefined;
+		if (!job) return;
+		job.controller.abort();
+		// Pi records adopted summaries. Only log completed, unused work here (Pi 1.10+).
+		if (job.usage.length && "appendUsage" in pi && typeof pi.appendUsage === "function" &&
+			job.ctx.sessionManager.getSessionId() === job.session) {
+			for (const usage of job.usage) pi.appendUsage({ kind: "unused_compaction", provider: job.model.provider, model: job.model.id, usage });
+		}
+	}
+	pi.on("session_shutdown", discard);
+	pi.on("session_tree", discard);
+	pi.on("model_select", discard);
+	pi.on("thinking_level_select", discard);
+	pi.on("session_compact", ({ fromExtension }, ctx) => {
+		// Later hooks can replace the offer. Pi's event can name an older entry with
+		// identical summary text, so check what was actually saved on this branch.
+		const offered = draft?.offered;
+		const entry = offered && getLatestCompactionEntry(ctx.sessionManager.getBranch());
+		if (entry && fromExtension && entry.firstKeptEntryId === offered.firstKeptEntryId && entry.usage === offered.usage) draft = undefined;
+		else discard();
+	});
+	pi.on("session_compact_failed", discard);
+
+	// Both boundaries run *after* all turn_end edits have been committed. Never await
+	// the provider here, or write a checkpoint just because a draft finished.
+	function maybeStart(ctx: ExtensionContext) {
+		const { model } = ctx;
+		// A virtual router can select a different provider when given the summary prompt.
+		if (!model || !Number.isFinite(model.contextWindow) || model.api === "pi-virtual" || ctx.signal?.aborted) return;
+		const config = pi.getSettings();
+		if (!enabled(config)) return discard();
+		if (draft) return;
+		const settings = SettingsManager.inMemory(config);
+		const budget = settings.getCompactionSettings(model);
+		const threshold = model.contextWindow - budget.reserveTokens;
+		const tokens = ctx.getContextUsage()?.tokens;
+		if (!tokens || tokens < threshold * START || tokens > threshold) return;
+		const branch = ctx.sessionManager.getBranch();
+		const preparation = prepare(branch, model, budget, tokens);
+		if (preparation) draft = start(ctx, model, settings, preparation, branch);
+	}
+	pi.on("turn_start", (_, ctx) => maybeStart(ctx));
+	pi.on("agent_settled", ({ aborted }, ctx) => aborted ? discard() : maybeStart(ctx));
+
+	pi.on("session_before_compact", async (event, ctx) => {
+		const job = draft;
+		if (!job) return;
+		const { signal, preparation, branchEntries } = event;
+		if (event.reason !== "threshold" || event.customInstructions !== undefined || signal.aborted || !enabled(pi.getSettings()) ||
+			!job.valid(ctx, branchEntries) || preparation.settings.keepRecentTokens !== job.settings.keepRecentTokens ||
+			preparation.settings.reserveTokens !== job.settings.reserveTokens) return discard();
+		// Let the running request finish rather than starting a second one. Esc must
+		// also release this hook if the provider doesn't acknowledge cancellation.
+		const aborted = new Promise<undefined>(resolve => job.controller.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
+		const cancel = () => job.controller.abort();
+		signal.addEventListener("abort", cancel, { once: true });
+		try {
+			const result = await Promise.race([job.result, aborted]);
+			if (!result || draft !== job || !enabled(pi.getSettings())) return;
+			const branch = ctx.sessionManager.getBranch();
+			if (!job.valid(ctx, branch) || !fits(branch, result, preparation, job.model.contextWindow)) return;
+			// Keep the snapshot's boundary, NOT the newer one. Everything since it survives verbatim.
+			job.offered = { ...result, tokensBefore: preparation.tokensBefore, details: { ...result.details as object, background: true } };
+			return { compaction: job.offered };
+		} finally {
+			signal.removeEventListener("abort", cancel);
+			if (draft === job && !job.offered) discard();
+		}
+	});
+}

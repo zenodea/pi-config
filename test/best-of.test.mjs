@@ -43,7 +43,8 @@ test("best-of: every attempt gets its own worktree, and the user is asked before
 		assert.match(asked, /they want 2 separate attempts/);
 		assert.match(asked, /Task: tidy the page\n/);
 		assert.match(asked, /same acceptance check for everyone/);
-		assert.match(asked, /each worker .*Result \(.*Checks \(.*Open \(.*Preview \(/);
+		assert.match(asked, /each worker .*Result: .*Checks: .*Open: .*Preview: /);
+		assert.match(asked, /automatic Observed line.*not proof/);
 		assert.match(asked, /Merge nothing before they answer/);
 		assert.match(asked, /verify the integrated result/);
 		const results = toolResults(events, "subagent");

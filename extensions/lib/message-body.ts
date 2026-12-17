@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, type MarkdownOptions, type MarkdownTheme, Spacer, type TuiMouseEvent, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { noteInk, parseSent } from "./notes.ts";
-import { BODY_MARK, CODE_MARK } from "./reader.ts";
+import { BODY_MARK, CODE_MARK, SKIP_MARK } from "./reader.ts";
 
 export interface Paint extends Partial<Pick<Theme, "colors" | "getColorMode">> {
 	fg(color: any, text: string): string;
@@ -17,6 +17,18 @@ const initials = new Intl.Segmenter();
 export function authorLine(theme: Paint, name: string, color: string, at?: number | string): string {
 	const time = at ? new Date(at).toTimeString().slice(0, 5) : "";
 	return `${badge(theme, color, initials.segment(name).containing(0)?.segment.toUpperCase() ?? "")} ${theme.bold(inked(theme, color, name))}${time ? `  ${theme.fg("dim", time)}` : ""}`;
+}
+
+/** Transcript headers don't need a new timestamp, initial and width calculation on every keystroke. */
+export function authorHeader(theme: Paint, name: string, color: string, at?: number | string, mark = "") {
+	let cached: { width: number; lines: string[] } | undefined;
+	return {
+		render(width: number) {
+			if (cached?.width !== width) cached = { width, lines: [mark + SKIP_MARK + truncateToWidth(authorLine(theme, name, color, at), width, "…")] };
+			return cached.lines;
+		},
+		invalidate() { cached = undefined; },
+	};
 }
 
 /** Draw just the visible strip of an inline Kitty image in a scrolling column. */

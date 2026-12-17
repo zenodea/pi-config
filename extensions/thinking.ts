@@ -1,7 +1,6 @@
 import { AssistantMessageComponent, type ExtensionAPI, type Theme as PiTheme } from "@earendil-works/pi-coding-agent";
-import { MouseRegion, truncateToWidth } from "@earendil-works/pi-tui";
-import { authorLine, MessageBody } from "./lib/message-body.ts";
-import { SKIP_MARK } from "./lib/reader.ts";
+import { MouseRegion } from "@earendil-works/pi-tui";
+import { authorHeader, MessageBody } from "./lib/message-body.ts";
 import { copyTranscriptText, liveTheme } from "./lib/live.ts";
 import { noteThinking, THOUGHT_MARK, thinkingRuns, thoughtLabel, thoughtMs, type ThoughtRun } from "./lib/thoughts.ts";
 
@@ -106,7 +105,7 @@ function decorateText(component: any, theme: PiTheme, timestamp?: number): void 
 		if (headed) continue;
 		headed = true;
 		const name = process.env.PI_SUBAGENT || process.env.PI_CHAT_NAME || "pi";
-		children.splice(index, 0, { invalidate() {}, render: (width: number) => [SKIP_MARK + truncateToWidth(authorLine(theme, name, "accent", timestamp), width, "…")] });
+		children.splice(index, 0, authorHeader(theme, name, "accent", timestamp));
 	}
 }
 

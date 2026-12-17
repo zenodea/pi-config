@@ -48,7 +48,7 @@ test("chat: plan, claim in order of needs, complete, and what becomes ready", as
 	}
 });
 
-test("chat: a block offers options, only the author decides, three failures end reopening, and messages take replies", async () => {
+test("chat: a block offers options, only the author decides, three failures still allow reopening, and messages take replies", async () => {
 	const calls = [
 		{ action: "create", title: "pick a parser" },
 		{ action: "claim", id: 1 },
@@ -71,9 +71,9 @@ test("chat: a block offers options, only the author decides, three failures end 
 		assert.match(results[5].text, /Decided: pest \(asked: Which library\?\)/);
 		assert.equal(results[8].text, "#1 is ready.");
 		assert.equal(results[11].text, "#1 is ready.");
-		assert.match(results[14].text, /#1 has failed 3 times\. Rewrite it as a new task/);
+		assert.equal(results[14].text, "#1 is ready.");
 		assert.equal(results[15].text, "Said #2. Nobody is told: tag who must see it now (@name or @everyone).");
-		assert.match(results[17].text, /^\(1 finished tasks hidden; state "all" shows them\)\n#2 main@.{4}: hello all · 1 replies$/);
+		assert.match(results[17].text, /^#1 \[ready\] pick a parser\n#2 main@.{4}: hello all · 1 replies$/);
 		assert.match(results[18].text, /^#2 message by main@.{4}\n\nhello all\n\nmain@.{4}: seen$/);
 	} finally {
 		await pi.close();

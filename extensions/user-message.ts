@@ -1,10 +1,8 @@
 /** Prompts in the conversation use the same author line and message body as /chat. */
 import { type ExtensionAPI, getAgentDir, UserMessageComponent } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
 import { readDisplayName } from "./lib/display-name.ts";
 import { copyTranscriptText, liveTheme, USER_HEAD } from "./lib/live.ts";
-import { authorLine, MessageBody } from "./lib/message-body.ts";
-import { SKIP_MARK } from "./lib/reader.ts";
+import { authorHeader, MessageBody } from "./lib/message-body.ts";
 
 const REBUILD = Symbol.for("pi-config.user-message.rebuild");
 const SHOWN_AT = Symbol.for("pi-config.user-message.shown-at");
@@ -25,7 +23,7 @@ export default function (_pi: ExtensionAPI) {
 		if (!theme || !native?.options) return;
 		this.clear();
 		const at = this.timestamp ?? (this[SHOWN_AT] ??= Date.now());
-		this.addChild({ render: (width: number) => [USER_HEAD + SKIP_MARK + truncateToWidth(authorLine(theme, name, "syntaxKeyword", at), width, "…")], invalidate() {} });
+		this.addChild(authorHeader(theme, name, "syntaxKeyword", at, USER_HEAD));
 		this.addChild(new MessageBody(this.text, theme, this.markdownTheme, undefined, copyTranscriptText, native.options, true));
 	};
 }

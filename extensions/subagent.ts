@@ -44,7 +44,7 @@
  *                     "claude": { "model": "haiku", "thinking": "low" } } }
  *   profile         a preset from <agent dir>/agents/*.md (and .pi/agents/ in a
  *                   trusted project): front matter name, description, harness,
- *                   model, effort (or thinking), skills, tools, max_turns; the body
+ *                   model, effort (or thinking), skills, tools; the body
  *                   is extra instructions. With skills the child sees only those
  *                   (lib/worker-skills.ts). Every new child is given one, as long as
  *                   there are any
@@ -69,6 +69,7 @@ import { copyChanges, onlyCopied } from "./lib/worktree.ts";
 import { due } from "./lib/worktree-clean.ts";
 import { findSkills, type Skill, skillList } from "./lib/worker-skills.ts";
 import { CHECK_DRAFTS } from "./lib/draft-box.ts";
+import { type Check, observedCheck, REQUEST_EVIDENCE, revision, snapshot } from "./lib/worker-evidence.ts";
 import { GUESTS, type Guest, guestCommand, guestEffort, isGuest } from "./lib/guest.ts";
 import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
@@ -76,14 +77,11 @@ import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor
 const KEEP_MS = 30_000;
 const FINISHED_IDLE_MS = 5 * 60_000;
 const SLEPT_MS = 60_000;
-const NAME = /^[a-z0-9_-]{1,64}$/;
-/** The longest name a new child may take: what fits beside its profile in the chat's sidebar. */
-const NAME_MAX = 16;
+const NAME = /^[a-z0-9_-]+$/;
 /** The child's name in the project chat. */
 const CHILD_ENV = "PI_SUBAGENT";
-/** Set in a child's environment: the name of the agent its reports go to, and its profile's turn limit. */
+/** Set in a child's environment: the name of the agent its reports go to. */
 const PARENT_ENV = "PI_CHAT_PARENT";
-const TURNS_ENV = "PI_SUBAGENT_MAX_TURNS";
 /** Set in a child's environment: the folder that holds its role prompt, which it removes when it quits. */
 const FILES_ENV = "PI_SUBAGENT_FILES";
 /** The exit code of a rex command whose target does not exist. */
@@ -129,7 +127,6 @@ interface Profile {
 	tools?: string[];
 	/** The only skills it may see, by name. */
 	skills?: string[];
-	maxTurns?: number;
 	prompt: string;
 }
 
@@ -154,7 +151,6 @@ function loadProfiles(ctx: ExtensionContext, broken: string[]): Map<string, Prof
 					const value = frontmatter[key];
 					return Array.isArray(value) ? value.map(String) : typeof value === "string" ? value.split(",").map((one) => one.trim()).filter(Boolean) : undefined;
 				};
-				const turns = Number(frontmatter.max_turns);
 				const name = text("name") ?? basename(file, ".md");
 				profiles.set(name, {
 					name,
@@ -164,7 +160,6 @@ function loadProfiles(ctx: ExtensionContext, broken: string[]): Map<string, Prof
 					thinking: text("effort") ?? text("thinking"),
 					tools: list("tools"),
 					skills: list("skills"),
-					maxTurns: Number.isInteger(turns) && turns > 0 ? turns : undefined,
 					prompt: body.trim(),
 				});
 			} catch (error) {
@@ -212,23 +207,15 @@ async function createWorktree(pi: ExtensionAPI, cwd: string, name: string, proje
 	return count ? { worktree: { ...found, copied }, note: ` It starts with your ${count} uncommitted file${count === 1 ? "" : "s"} copied in, uncommitted; the child is told to leave them out of its commits.` } : { worktree: found, note: "" };
 }
 
-/** Closing a tab automatically must not strand work. Never remove its checkout or branch. */
-async function safeCheckout(pi: ExtensionAPI, cwd: string, tree: Worktree | undefined): Promise<boolean> {
-	// A shared non-Git folder has no branch or checkout to strand.
-	if (!tree) {
-		let dir = cwd;
-		while (!existsSync(join(dir, ".git"))) {
-			if (dirname(dir) === dir) return true;
-			dir = dirname(dir);
-		}
-	} else {
-		const branch = await git(pi, tree.path, "symbolic-ref", "--short", "HEAD");
-		if (!branch.ok || branch.out !== tree.branch) return false;
-		if (!(await git(pi, tree.root, "merge-base", "--is-ancestor", `refs/heads/${tree.branch}`, "HEAD")).ok) return false;
-	}
-	const status = await git(pi, tree?.path ?? cwd, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none");
+/** Closing a tab can't strand edits in the parent's checkout. Only check a worker's own worktree. */
+async function safeCheckout(pi: ExtensionAPI, tree: Worktree | undefined): Promise<boolean> {
+	if (!tree) return true;
+	const branch = await git(pi, tree.path, "symbolic-ref", "--short", "HEAD");
+	if (!branch.ok || branch.out !== tree.branch) return false;
+	if (!(await git(pi, tree.root, "merge-base", "--is-ancestor", `refs/heads/${tree.branch}`, "HEAD")).ok) return false;
+	const status = await git(pi, tree.path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none");
 	// Only the unchanged, unstaged files inherited at startup are exempt.
-	return status.ok && (!status.out || (!!tree && onlyCopied(tree)));
+	return status.ok && (!status.out || onlyCopied(tree));
 }
 
 /** Remove the worktree when it has nothing uncommitted, and then its branch when that is merged into the main checkout. */
@@ -279,7 +266,7 @@ Use chat while working, not your final answer. Keep updates in the task thread. 
 Report once when done or unable to proceed:
 - For a chat task, complete it with the full result and outcome, then end with one line. Otherwise your final answer goes to ${parent} automatically; start it with "Outcome: succeeded" or "Outcome: failed". Do not send a second copy or an acknowledgement.
 - Failed means the assignment was not achieved; finding a bug is a successful review. Never bury a failure in prose.
-- Keep it short: Result (what changed or what you found, files and commit if relevant), Checks (what you actually ran and observed, including any review), Open (risks, skipped checks or decisions left). Include the requested deliverable.
+- Keep it short, one labelled line each: Result (what changed or what you found, files and commit if relevant), Checks (what you actually ran and observed, including any review), Open (risks, skipped checks or decisions left). Use a colon after each label. Include the requested deliverable.
 </subagent_role>
 `;
 }
@@ -314,12 +301,21 @@ const firstLine = (text: string, max = 80) => {
  */
 function asChild(pi: ExtensionAPI, name: string): void {
 	const parent = process.env[PARENT_ENV] || "main";
-	const maxTurns = Number(process.env[TURNS_ENV]) || 0;
 	let lastText = "";
 	let failure: string | undefined;
-	// Set when the profile's turn limit ended the run; it outranks the abort that ended it.
-	let limit: string | undefined;
-	let turns = 0;
+	let base: string | undefined;
+	const checks: Check[] = [];
+	pi.on("tool_result", event => {
+		if (event.toolName !== "bash") return;
+		const status = (event.structuredContent as { exit_code?: number } | undefined)?.exit_code;
+		const check = observedCheck(event.input.command, status, event.isError);
+		if (check) checks.push(check);
+	});
+	// Task completions go through chat.ts, before this agent settles. No disk IPC for Pi.
+	pi.events.on(REQUEST_EVIDENCE, data => {
+		const request = data as { cwd: string; evidence?: ReturnType<typeof snapshot> };
+		request.evidence = snapshot(request.cwd, base, checks);
+	});
 	// Who wrote to me in the chat during this run.
 	const askers: Asker[] = [];
 	pi.events.on(TOLD, (asker) => askers.push(asker as Asker));
@@ -331,7 +327,7 @@ function asChild(pi: ExtensionAPI, name: string): void {
 	let waiting = false;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let unlisten: (() => void) | undefined;
-	const activity = (ctx: ExtensionContext, event: { type: "run" | "prompt"; waiting?: boolean }) => {
+	const activity = (ctx: ExtensionContext, event: { type: "run"; delivery?: number } | { type: "prompt"; waiting: boolean }) => {
 		return change(chatFile(getAgentDir(), projectOf(ctx)), (chat, add, now) => {
 			if (chat.agents.get(name)?.block === process.env.REX_BLOCK) add({ ...event, by: whoAmI(ctx).id, at: now, name });
 		});
@@ -340,9 +336,11 @@ function asChild(pi: ExtensionAPI, name: string): void {
 	pi.on("ui_prompt_end", (_event, ctx) => { waiting = false; touched = Date.now(); return activity(ctx, { type: "prompt", waiting }); });
 	// A user-started shell command need not run the agent or report its end. Wait for another settled run.
 	pi.on("user_bash", () => { settledAt = 0; });
-	pi.on("before_agent_start", (_event, ctx) => {
+	pi.on("before_agent_start", (event, ctx) => {
 		settledAt = 0;
-		return activity(ctx, { type: "run" });
+		base ??= revision(ctx.cwd);
+		const chat = event.messageType === "custom" && event.message.customType === "chat" ? event.message.details as { seq?: number } | undefined : undefined;
+		return activity(ctx, { type: "run", delivery: chat?.seq });
 	});
 	pi.on("session_start", (event, ctx) => {
 		const block = process.env.REX_BLOCK;
@@ -374,7 +372,7 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		const check = async () => {
 			if (!idle()) return;
 			const agent = eligible(readChat(file), Date.now());
-			if (!agent || !(await safeCheckout(pi, ctx.cwd, agent.worktree))) return;
+			if (!agent || !(await safeCheckout(pi, agent.worktree))) return;
 			// Recheck after git, under the lock: a new assignment or Keep open wins up to this point.
 			if (await change(file, (chat, add, now) => {
 				if (!idle() || !eligible(chat, now) || !existsSync(ctx.sessionManager.getSessionFile() ?? "")) return false;
@@ -393,32 +391,25 @@ function asChild(pi: ExtensionAPI, name: string): void {
 		if (text.trim()) lastText = text.trim();
 		failure = message.stopReason === "error" ? String(message.errorMessage ?? "The request failed.") : undefined;
 	});
-	pi.on("turn_end", (_event, ctx) => {
-		turns++;
-		if (maxTurns && turns >= maxTurns && !limit) {
-			limit = `stopped after ${maxTurns} turns, the limit of its profile`;
-			ctx.abort();
-		}
-	});
 	pi.on("agent_settled", async (event, ctx) => {
 		const file = chatFile(getAgentDir(), projectOf(ctx));
 		const me = whoAmI(ctx);
-		const failed = limit ?? failure;
+		const failed = failure;
 		// A run that was stopped (by its parent, or by me pressing Escape in its tab) has nothing to report. Neither
 		// has one that only answered in the chat what was written to it there: the answer is there already.
 		// And one that ended with nothing said has nothing to say to its parent either.
-		const quiet = (event.aborted && !limit) || (!failed && (!lastText || !ranForParent(readChat(file), name, parent, askers)));
+		const quiet = event.aborted || (!failed && (!lastText || !ranForParent(readChat(file), name, parent, askers)));
 		// Stopped, the tasks it holds are paused, not left to run out.
-		const stopped = event.aborted && !limit;
+		const stopped = event.aborted;
 		const saved = quiet
 			? change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name, ...(stopped ? { stopped: true } : {}) }))
-			: report(file, me, parent, failed ? `Failed: ${failed}` : lastText);
+			: report(file, me, parent, failed ? `Failed: ${failed}` : lastText, snapshot(ctx.cwd, base, checks));
 		for (const asker of askers) handled = Math.max(handled, asker.seq);
 		askers.length = 0;
 		lastText = "";
 		failure = undefined;
-		limit = undefined;
-		turns = 0;
+		base = undefined;
+		checks.length = 0;
 		settledAt = event.aborted ? 0 : Date.now();
 		if (saved instanceof Promise) await saved;
 		// Free again: if a task was for me and nobody took it, I am told of it now.
@@ -548,7 +539,7 @@ export default function (pi: ExtensionAPI) {
 		} else {
 			const untold = skillList(options.skills?.filter((skill) => skill.hidden || skill.broken) ?? []);
 			writeFileSync(promptFile, rolePrompt(name, me.name, options.profile, options.instructions, options.worktree) + untold, { mode: 0o600 });
-			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file), options.profile?.maxTurns), ...piCommand(["--session-dir", sessionDir(file), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : []), ...(options.skills ? ["--no-skills", ...options.skills.flatMap((skill) => (skill.broken ? [] : ["--skill", skill.dir]))] : [])])];
+			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file)), ...piCommand(["--session-dir", sessionDir(file), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : []), ...(options.skills ? ["--no-skills", ...options.skills.flatMap((skill) => (skill.broken ? [] : ["--skill", skill.dir]))] : [])])];
 		}
 		// In the session that holds the first agent's pane, not the one this agent's own tab may have been moved to.
 		const opened = await rex("window", "new", name, "-s", rootBlock(), "-c", cwd, "--focus=false", "--json", "--", ...command);
@@ -593,7 +584,7 @@ export default function (pi: ExtensionAPI) {
 	const rootBlock = () => process.env[ROOT_ENV] || process.env.REX_BLOCK || "";
 
 	/** What a pi child must know, as NAME=value words: Rex starts the tab from my login shell's environment, so it goes in the command. */
-	const piEnv = (ctx: ExtensionContext, me: Who, name: string, files: string, from: number, maxTurns: number | undefined): string[] => {
+	const piEnv = (ctx: ExtensionContext, me: Who, name: string, files: string, from: number): string[] => {
 		const env: Record<string, string> = {};
 		// My own name is mine: the child takes the one it is given.
 		for (const [key, value] of Object.entries(process.env)) if (key.startsWith("PI_") && key !== "PI_CHAT_NAME" && value !== undefined) env[key] = value;
@@ -605,7 +596,6 @@ export default function (pi: ExtensionAPI) {
 		// The child reads the chat from here on, so it gets the message written after its tab opens.
 		env.PI_CHAT_FROM = String(from);
 		env[FILES_ENV] = files;
-		if (maxTurns) env[TURNS_ENV] = String(maxTurns);
 		return Object.entries(env).map(([key, value]) => `${key}=${value}`);
 	};
 
@@ -657,7 +647,8 @@ export default function (pi: ExtensionAPI) {
 		const listed = [...profiles.values()].map((profile) => `${profile.name}${profile.description ? ` (${profile.description})` : ""}${profile.thinking ? "" : " [pick a tier]"}`).join("; ");
 		return (
 			"Run named subagents alongside you, each a pi (or, with harness, a Claude Code, Codex or Antigravity) in its own terminal tab that the user can watch and type into. " +
-			"Start them without being asked unless the user wants a different split. Delegate whole problems, not steps. Keep quick work and decisions that need this conversation. " +
+			"Start them without being asked in two cases: a job splits into at least two independent parts to hand out, each more than a minute or two of work, or a risky change needs a fresh review. Also start them when the user or a skill asks, and follow the split the user wants. " +
+			"Do the rest yourself, small jobs included: a single worker rarely saves time. Delegate whole problems, not steps. Keep decisions that need this conversation. " +
 			"Let each worker choose how to solve, test and fix its part, consult peers and arrange review. Do not duplicate its work. " +
 			"For access, secrets, money, personal data, production or a tricky change, make sure a fresh reviewer who did not write it tries to prove it wrong before merge or deployment.\n" +
 			"message starts the named child, or says something to one that is running, and returns immediately. " +
@@ -665,7 +656,7 @@ export default function (pi: ExtensionAPI) {
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
-			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes if safe. Unmerged work, new edits or Keep open in /agents prevent automatic closure. Workers of another harness need manual close. " +
+			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes unless pinned via /agents. Unmerged commits or edits in its own worktree keep it open; shared checkout edits do not. Workers of another harness need manual close. " +
 			"You can start your own subagents for independent parts or a fresh review, even when you are a worker. You can stop or close your descendants; closing one also closes its descendants. " +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own project-scoped git worktree and branch, so children working at the same time never edit the same checkout; ' +
@@ -674,7 +665,7 @@ export default function (pi: ExtensionAPI) {
 			'Give concurrent editors separate files and worktree "new". ' +
 			"Use the worker's evidence rather than routinely repeating its checks. Investigate missing or conflicting evidence, failures, risks and decisions across tasks. " +
 			"Merge worktree branches yourself when authorized and verify the combined result, especially where parts meet. " +
-			"After a child fails the same task three times, rewrite the task (smaller, or with what the failures taught) instead of sending it again.\n" +
+			"Use what failed to improve the next attempt rather than retrying blindly.\n" +
 			`Pick a new child's tier by the task, rather than a model: ${TIER_SUMMARY}. When unsure, deep.` +
 			(listed ? `\nEvery new child needs a profile, its role. Choose the one whose work it is, not the nearest name: ${listed}. Those marked [pick a tier] take their thinking from the tier; the others bring their own, so leave tier out.` : "")
 		);
@@ -689,14 +680,14 @@ export default function (pi: ExtensionAPI) {
 			executionMode: "sequential",
 			parameters: Type.Object({
 				action: StringEnum(["message", "wait", "status", "stop", "close"] as const),
-				agent: Type.Optional(Type.String({ description: `Child name: lowercase letters, digits, - or _, at most ${NAME_MAX} for a new one. One short word the user will remember, two at most, for what it works on: "login", "sun-path". Not its role, which its profile says ("login-reviewer"), not a number ("worker-2"), not an abbreviation only you know. Required except for wait and status.` })),
+				agent: Type.Optional(Type.String({ description: `Child name: lowercase letters, digits, - or _. Prefer a short memorable name for what it works on: "login", "sun-path". Not its role, which its profile says ("login-reviewer"), not a number ("worker-2"), not an abbreviation only you know. Required except for wait and status.` })),
 				message: Type.Optional(Type.String({ description: "The task or follow-up to send with action message. Optional with task." })),
 				task: Type.Optional(Type.Number({ description: "With action message: the id of a task in the chat to start the child on, or to hand to a running one." })),
 				instructions: Type.Optional(Type.String({ description: "Extra system instructions for a new child." })),
 				model: Type.Optional(Type.String({ description: 'Model override for a new child, as its harness names it: pi "openai/gpt-6-luna", claude "haiku", codex "gpt-6-luna", agy a name from `agy models`.' })),
 				effort: Type.Optional(Type.String({ description: "Thinking level override for a new child, in any harness: low, medium, high, xhigh or max." })),
 				profile: Type.Optional(Type.String({ description: "The role of a new child, by its profile's name. Required to start one; not for a message to a running child." })),
-				harness: Type.Optional(StringEnum(HARNESSES, { description: 'The program a new child is. "pi" (default) runs on your own models; "claude" is Claude Code, "codex" is Codex and "agy" is Antigravity, each on the user\'s login there. Pick another than pi when the user or a profile asks for it. tier, model and effort apply to all; a profile\'s tools and max_turns only to pi.' })),
+				harness: Type.Optional(StringEnum(HARNESSES, { description: 'The program a new child is. "pi" (default) runs on your own models; "claude" is Claude Code, "codex" is Codex and "agy" is Antigravity, each on the user\'s login there. Pick another than pi when the user or a profile asks for it. tier, model and effort apply to all; a profile\'s tool list only to pi.' })),
 				worktree: Type.Optional(StringEnum(["new"] as const, { description: '"new": start a new child in its own git worktree and branch.' })),
 				tier: Type.Optional(StringEnum(["quick", "standard", "deep", "ultra"] as const, { description: "How hard the task is: sets a new child's thinking (and model, if settings map the tier)." })),
 			}),
@@ -704,7 +695,7 @@ export default function (pi: ExtensionAPI) {
 			async execute(_id, params, signal, _onUpdate, ctx) {
 				const ok = (text: string, details: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text }], details });
 				const name = params.agent;
-				if (name !== undefined && !NAME.test(name)) throw new Error("Use 1–64 lowercase letters, digits, - or _ as the name.");
+				if (name !== undefined && !NAME.test(name)) throw new Error("Use a nonempty name with lowercase letters, digits, - or _.");
 				if (name !== undefined && (RESERVED.includes(name) || LEAD_NAME.test(name))) throw new Error(`'${name}' means something else in the chat. Pick another name.`);
 				if (name === undefined && params.action !== "wait" && params.action !== "status") throw new Error("Name the child in 'agent'.");
 				if (!process.env.REX_BLOCK) throw new Error("A subagent runs in a Rex tab, and this pi is not running inside Rex.");
@@ -726,7 +717,6 @@ export default function (pi: ExtensionAPI) {
 							return ok(existing.parent === me.name ? `Sent a message to subagent '${name}'. It is working alongside you; its report will arrive separately.` : `Sent a message to '${name}', a subagent of ${existing.parent}: its report goes there, so ask it to answer you in the chat if you need an answer.`);
 						}
 						if (chat.channels.has(name!)) throw new Error(`'${name}' is a channel's name. Pick another name.`);
-						if (name!.length > NAME_MAX) throw new Error(`'${name}' is too long to remember. Name a new subagent in at most ${NAME_MAX} characters: one short word, or two, for what it works on.`);
 						const profile = params.profile ? profiles.get(params.profile) : undefined;
 						if (params.profile && !profile) throw new Error(`No profile is named '${params.profile}'.${profiles.size ? ` There are: ${[...profiles.keys()].join(", ")}.` : ""}`);
 						if (!profile && profiles.size) throw new Error(`A new subagent needs a profile. Start '${name}' again with one of: ${[...profiles.values()].map((one) => `${one.name}${one.description ? ` (${one.description})` : ""}`).join("; ")}.`);

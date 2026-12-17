@@ -21,6 +21,6 @@
     }
   },
   "subagentSkillFolders": ["~/Work/internal/.pi/skills"],
-  "defaultTools": ["+grep", "+find"],
+  "defaultTools": ["+find"],
   "retry": { "maxRetries": 14, "baseDelayMs": 2000, "maxAgentDelayMs": 60000 }
 }

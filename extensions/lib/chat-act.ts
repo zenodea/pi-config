@@ -3,7 +3,8 @@
 // that an agent in another harness runs in its shell (chat-cli.ts). Nothing here
 // needs pi, so the command can run it with plain node.
 
-import { change, type Chat, type ChatEvent, EVERYONE, isFor, isMember, isOpen, LEASE_MS, MAIN, membersOf, nameOf, orderedTasks, readChat, RETRY_LIMIT, type State, tagsIn, type Thread, type Who } from "./chat.ts";
+import { change, type Chat, type ChatEvent, EVERYONE, isFor, isMember, isOpen, LEASE_MS, MAIN, membersOf, nameOf, orderedTasks, readChat, type State, tagsIn, type Thread, type Who } from "./chat.ts";
+import { type WorkerEvidence, workerResult } from "./worker-evidence.ts";
 
 /** How many messages a listing shows per channel; tasks are all shown. */
 const RECENT = 20;
@@ -29,6 +30,8 @@ export interface ChatCall {
 	tasks?: { key: string; title: string; text?: string; needs?: (string | number)[]; to?: string[] }[];
 	state?: string;
 	timeout_seconds?: number;
+	/** Collected by the worker, not an argument exposed to the model. */
+	evidence?: WorkerEvidence;
 }
 
 /** What was said in a call, for its receipts: the place in the chat, and who it tells. */
@@ -143,7 +146,7 @@ export function describe(chat: Chat, thread: Thread, now: number): string {
 		}
 		if (thread.outcome && (state === "completed" || state === "failed")) out += `\n${state === "completed" ? "Result" : "Reason"}: ${thread.outcome}`;
 		if (thread.choice) out += `\nDecided: ${thread.choice} (asked: ${thread.outcome})`;
-		if (thread.failures > 0) out += `\nFailed ${thread.failures} time${thread.failures === 1 ? "" : "s"}${thread.failures >= RETRY_LIMIT ? "; rewrite it rather than reopen it" : ""}`;
+		if (thread.failures > 0) out += `\nFailed ${thread.failures} time${thread.failures === 1 ? "" : "s"}`;
 	}
 	if (thread.text) out += `\n\n${thread.text}`;
 	return out + replies;
@@ -324,7 +327,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 				}
 				case "channel": {
 					const name = channelName(params.channel ?? params.title);
-					if (!/^[a-z0-9_-]{1,64}$/.test(name)) throw new Error("channel is required: its name, 1-64 lowercase letters, digits, - or _");
+					if (!/^[a-z0-9_-]+$/.test(name)) throw new Error("channel is required: its name, lowercase letters, digits, - or _");
 					if (name === MAIN) throw new Error("Everyone is in #main already.");
 					const adding = names(params.to);
 					const existing = chat.channels.get(name);
@@ -434,8 +437,9 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 						options.push(trimmed);
 					}
 					if (options.length && to !== "blocked") throw new Error("options go with block");
-					if (options.length === 1 || options.length > 9) throw new Error("A decision offers 2 to 9 options");
-					record("settle", { task: found.id, epoch: found.epoch, state: to, ...(text ? { text } : {}), ...(options.length ? { options } : {}) });
+					if (options.length === 1) throw new Error("A decision offers at least two options");
+					const result = to === "completed" || to === "failed" ? workerResult(text, params.evidence, failed ? "failed" : "succeeded") : text ? { text } : {};
+					record("settle", { task: found.id, epoch: found.epoch, state: to, ...result, ...(options.length ? { options } : {}) });
 					const ready =
 						found.base === "completed"
 							? chat.threads.filter((other) => other.task && other.needs.includes(found.id) && chat.state(other, now) === "ready").map((other) => ` #${other.id}`)
@@ -450,9 +454,6 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 					const state = chat.state(found, now);
 					const allowed = action === "unblock" ? state === "blocked" : action === "reopen" ? !isOpen(state) : state !== "completed" && state !== "canceled";
 					if (!allowed) throw new Error(`#${found.id} is ${state}, so it cannot be ${action === "cancel" ? "cancel" : action}ed`);
-					if (action === "reopen" && !person && found.failures >= RETRY_LIMIT) {
-						throw new Error(`#${found.id} has failed ${found.failures} times. Rewrite it as a new task (smaller, or using what the failures taught) and cancel this one.`);
-					}
 					if (action === "unblock" && found.options.length) {
 						const choice = pick(found.options, text);
 						if (!choice) throw new Error(`#${found.id} asks for a decision: put one of its options in text (${found.options.join(" / ")})`);
@@ -503,7 +504,7 @@ export async function actConfirmed(file: string, me: Who, person: boolean, param
 
 /** Look at the chat each second until the wait is over, the time is up, or the run is stopped. */
 export async function wait(file: string, me: Who, params: ChatCall, signal: AbortSignal | undefined): Promise<string> {
-	const seconds = Math.min(1800, Math.max(1, params.timeout_seconds ?? 300));
+	const seconds = Math.max(1, params.timeout_seconds ?? 300);
 	const started = Date.now();
 	let seenReplies: number | undefined;
 	let seenState: State | undefined;

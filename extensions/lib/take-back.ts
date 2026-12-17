@@ -46,7 +46,9 @@ export function takeBackOnEscape(pi: ExtensionAPI, captureDraft?: (prompt: strin
 			if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText() !== "") return;
 			// Only leave this submission and its empty aborted reply, never a previous identical prompt.
 			for (const entry of ctx.sessionManager.getBranch().reverse()) {
-				if (entry.id === sent.previous || entry.type !== "message") return;
+				if (entry.id === sent.previous) return;
+				if (entry.type === "usage") continue; // Cancelling a background draft can record usage while we wait.
+				if (entry.type !== "message") return;
 				const m = entry.message;
 				if (m.role === "assistant" && m.stopReason === "aborted" && !hasOutput(m)) continue;
 				if (m.role === "user" && (typeof m.content === "string" ? m.content === sent.text : m.content.length === 1 && m.content[0]?.type === "text" && m.content[0].text === sent.text)) {

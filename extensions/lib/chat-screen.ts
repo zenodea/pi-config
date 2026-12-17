@@ -23,7 +23,7 @@
 //   ctrl+h          back out: thread, messages, channels
 //   enter           say what is typed: in the open channel, or as a reply in the open thread.
 //                   With nothing typed: in, like ctrl+l, or approve the task that waits for it
-//   1-9             with nothing typed, in the thread of a task that asks for a decision: decide it
+//   1-9             decide a blocked task; with more than nine choices, type /pick N and Enter
 //   ctrl+x, ctrl+r  in a task's thread: cancel it, reopen it
 //   escape          back out like ctrl+h, and from the channels, close
 //   shift+enter     a new line in what is being written (alt+enter too)
@@ -286,10 +286,26 @@ export class ChatScreen implements Component, Focusable {
 		return this.places[this.at] ?? { channel: MAIN };
 	}
 
+	// A draft edit changes neither the channel history nor its badges. Refresh on chat events and read marks.
+	private readonly channels = new Map<string, { posts: Thread[]; newest: number; waiting: number; unread: number }>();
+	private channel(name: string) {
+		const cached = this.channels.get(name);
+		if (cached) return cached;
+		const posts = this.chat.threads.filter(thread => !thread.dm && thread.channel === name);
+		const summary = { posts, newest: 0, waiting: 0, unread: 0 };
+		for (const post of posts) {
+			summary.newest = Math.max(summary.newest, post.seq, post.settled);
+			if (post.task && post.base === "blocked") summary.waiting++;
+			summary.unread += this.unread(post);
+		}
+		this.channels.set(name, summary);
+		return summary;
+	}
+
 	/** The open channel's messages and tasks, oldest first. */
 	private stream(): Thread[] {
 		const place = this.place;
-		return "channel" in place ? this.chat.threads.filter((thread) => !thread.dm && thread.channel === place.channel) : [];
+		return "channel" in place ? this.channel(place.channel).posts : [];
 	}
 
 	/** The thread that is open: a direct message, or the message opened in a channel. What is typed goes there. */
@@ -306,8 +322,9 @@ export class ChatScreen implements Component, Focusable {
 	/** Take the chat as it is now, keeping what is open. */
 	refresh(): void {
 		const was = this.place;
-		const picked = this.stream()[this.message]?.id;
+		const picked = this.message < 0 ? undefined : this.stream()[this.message]?.id;
 		this.chat = this.actions.read();
+		this.channels.clear();
 		// Direct messages with me come first; what agents say to each other directly is theirs, and stays folded.
 		const dms = this.chat.threads.filter((thread) => thread.dm);
 		const mine = dms.filter((thread) => membersOf(thread).includes("you"));
@@ -407,12 +424,13 @@ export class ChatScreen implements Component, Focusable {
 			}
 			newest = Math.max(thread.replies.at(-1)?.seq ?? thread.seq, thread.settled);
 		} else {
-			const posts = this.stream();
-			if (entering) this.firstNew = posts.find(post => this.newPost(post) || this.newResult(post))?.seq;
-			newest = posts.reduce((last, post) => Math.max(last, post.seq, post.settled), 0);
+			const summary = this.channel(channel);
+			if (entering) this.firstNew = summary.posts.find(post => this.newPost(post) || this.newResult(post))?.seq;
+			newest = summary.newest;
 		}
 		if (newest > mark) {
 			this.marks[key] = newest;
+			this.channels.delete(channel);
 			this.actions.mark(this.marks);
 		}
 	}
@@ -539,9 +557,10 @@ export class ChatScreen implements Component, Focusable {
 		const [mark, color] = MARK[state];
 		const ended = theme.fg(state === "failed" ? "error" : "dim", state);
 		const holder = thread.holder && nameOf(thread.holder);
+		const many = state === "blocked" && thread.options.length > 9;
 		const stands =
 			state === "blocked"
-				? theme.fg("warning", "waits for you") + (thread.options.length ? theme.fg("dim", `  ${thread.options.map((option, i) => `${i + 1} ${option}`).join("   ")}`) : "")
+				? theme.fg("warning", "waits for you") + (many ? theme.fg("dim", "  /pick number") : thread.options.length ? theme.fg("dim", `  ${thread.options.map((option, i) => `${i + 1} ${option}`).join("   ")}`) : "")
 				: state === "claimed" || state === "paused"
 					? `${holder ? this.inLine(holder) : theme.fg("dim", "someone")}${theme.fg("dim", state === "paused" ? " is paused" : " is on it")}`
 					: state === "completed" || state === "failed"
@@ -549,6 +568,7 @@ export class ChatScreen implements Component, Focusable {
 						: thread.to.length ? theme.fg("dim", "for ") + thread.to.map((name) => this.inLine(nameOf(name))).join(theme.fg("dim", ", ")) : theme.fg("dim", "open");
 		const lines = [this.who(thread.by, thread.at), `    ${badge(theme, color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `        ${stands}`];
 		if (this.hasResult(thread)) lines.push(...this.body(thread.outcome, width - 4, 4));
+		if (many) thread.options.forEach((option, i) => lines.push(`        ${theme.fg("dim", `${i + 1} ${option}`)}`));
 		if (thread.choice) lines.push(`        ${theme.fg("dim", `decided: ${thread.choice}`)}`);
 		return lines;
 	}
@@ -904,9 +924,7 @@ export class ChatScreen implements Component, Focusable {
 				const names = membersOf(row.dm).filter((name) => name !== "you").map((name) => this.named(name)).join(", ");
 				line = counted(`  ${names}`, unread, this.drafts.has(`@${row.dm.id}`) ? theme.fg("dim", "  ✎") : "");
 			} else {
-				const threads = this.chat.threads.filter(one => one.channel === row.channel);
-				const waiting = threads.filter(one => one.task && this.chat.state(one, now) === "blocked").length;
-				const unread = threads.reduce((total, one) => total + this.unread(one), 0);
+				const { waiting, unread } = this.channel(row.channel);
 				const suffix = (waiting ? theme.fg("warning", `  ⚑ ${waiting}`) : "") + (this.drafts.has(`#${row.channel}`) ? theme.fg("dim", "  ✎") : "");
 				line = counted(`  ${theme.fg("dim", "#")} ${row.channel}`, unread, suffix);
 			}
@@ -1276,6 +1294,12 @@ export class ChatScreen implements Component, Focusable {
 			if (this.side === "channels" && this.draft && !this.input.getExpandedText().trim()) {
 				this.draft = undefined;
 				this.refresh();
+			}
+		} else if (thread && state === "blocked" && confirm && !into && /^\/pick [1-9]\d*$/.test(typed)) {
+			const option = thread.options[Number(typed.slice(6)) - 1];
+			if (option) {
+				this.input.setText("");
+				this.run(() => this.actions.unblock(thread.id, option));
 			}
 		} else if (confirm && (typed || (this.side !== "channels" && notes.ready.length)) && !into) {
 			this.send();

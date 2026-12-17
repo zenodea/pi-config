@@ -32,6 +32,15 @@ test("after any actual output, tool start, or normal completion Escape belongs t
 	}
 });
 
+test("an unused background draft's usage does not strand an unanswered prompt on Escape", async () => {
+	const f = fixture();
+	f.rows.push(user("current"));
+	assert.ok(f.esc());
+	f.rows.push({ id: "empty", type: "message", message: assistant() }, { id: "draft", type: "usage", kind: "unused_compaction" });
+	await f.settle();
+	assert.deepEqual(f.jumps, ["current"]);
+});
+
 test("a late reply, a new draft, session changes or a missing submission cannot rewind history", async () => {
 	for (const race of [f => f.events.message_update({ message: assistant([{ type: "text", text: "Late" }]) }),
 		f => f.draft("new draft"), f => f.events.session_tree(), f => f.rows.pop()]) {

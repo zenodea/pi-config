@@ -1,0 +1,533 @@
+diff --git a/build.zig b/build.zig
+index 51d87ce..dfe6b61 100644
+--- a/build.zig
++++ b/build.zig
+@@ -17,6 +17,7 @@ pub fn build(b: *std.Build) void {
+     const options = b.addOptions();
+     options.addOption([]const u8, "version", @import("build.zig.zon").version);
+     options.addOption(bool, "dev", dev);
++    options.addOption([]const u8, "cursor_smear", @embedFile("data/shaders/cursor-smear.glsl"));
+     mod.addOptions("build_options", options);
+ 
+     const gobject = b.dependency("gobject", .{ .target = target, .optimize = optimize });
+diff --git a/src/terminal/shader.zig b/src/terminal/shader.zig
+index 939ba9a..17192a0 100644
+--- a/src/terminal/shader.zig
++++ b/src/terminal/shader.zig
+@@ -58,6 +58,7 @@ pub const Program = struct {
+     uses_time: bool = false,
+     /// Its time is only measured from the cursor's last move or from focus coming, so it settles.
+     follows_changes: bool = false,
++    smear: ?Smear = null,
+ 
+     pub fn setting(prog: *const Program) []const u8 {
+         return switch (prog.kind) {
+@@ -102,6 +103,7 @@ pub const Program = struct {
+         if (hash == prog.hash) return prog.id != 0;
+         prog.hash = hash;
+         prog.unloadProgram();
++        prog.smear = if (prog.kind == .cursor and std.mem.eql(u8, s, "cursor-smear")) Smear.fromSource(raw, source) else null;
+         prog.build(source);
+         return prog.id != 0;
+     }
+@@ -121,6 +123,7 @@ pub const Program = struct {
+     /// asking for frames once that has passed rather than drawing the same picture again.
+     pub fn wantsFrames(prog: *const Program, p: *const Pane) bool {
+         if (!prog.animated()) return false;
++        if (prog.smear) |smear| return p.smear_drawn and clock() - p.cursor_changed_at < smear.duration;
+         if (!prog.follows_changes) return true;
+         return clock() - @max(p.cursor_changed_at, p.focused_at) < settle_s;
+     }
+@@ -231,6 +234,7 @@ pub const Pane = struct {
+     current_style: i32 = 0,
+     previous_style: i32 = 0,
+     cursor_changed_at: f32 = 0,
++    smear_drawn: bool = false,
+     focused: bool = false,
+     focused_at: f32 = 0,
+     /// Where the shader leaves the pane's glass, for the desktop's blur to follow.
+@@ -589,13 +593,13 @@ pub fn paneWantsFrames(p: *const Pane) bool {
+ /// Runs the cursor shader over the pane's picture into `with_cursor`, and says which picture
+ /// the pane's shader is to take: that one, or the picture as it is when there's nothing to draw.
+ fn drawCursorInto(p: *Pane, look: *const Look, focused: bool) c_uint {
+-    if (!focused or cursor.id == 0 or !cursorInPanes()) return p.input;
++    if (!focused or cursor.id == 0 or !cursorInPanes() or !drawsCursor(p, look)) return p.input;
+     const pw = p.input_w;
+     const ph = p.input_h;
+     gl.epoxy_glUseProgram.?(cursor.id);
+     // The pane's shader is told the time since its own last frame, not since this one.
+     const last = p.last_us;
+-    setUniforms(&cursor, p, pw, ph, p.scale, look, focused);
++    setUniforms(&cursor, p, pw, ph, look, focused);
+     p.last_us = last;
+     if (p.with_cursor == 0) {
+         gl.epoxy_glGenTextures.?(1, &p.with_cursor);
+@@ -623,10 +627,12 @@ fn drawCursorInto(p: *Pane, look: *const Look, focused: bool) c_uint {
+ /// Runs the shader over the pane's last picture and draws what it makes into `sn`. Cheap: no
+ /// picture is drawn or read back, so a shader that moves with time costs little per frame.
+ pub fn drawOutput(p: *Pane, look: *const Look, focused: bool, sn: *gtk.Snapshot) bool {
++    p.smear_drawn = false;
+     if (pane.id == 0 or p.input == 0) return false;
+     const ctx = context orelse return false;
+     const pw = p.input_w;
+     const ph = p.input_h;
++    trackCursor(p, ph, p.scale, look);
+     ctx.makeCurrent();
+     defer gdk.GLContext.clearCurrent();
+     const source = drawCursorInto(p, look, focused);
+@@ -643,7 +649,7 @@ pub fn drawOutput(p: *Pane, look: *const Look, focused: bool, sn: *gtk.Snapshot)
+     gl.epoxy_glViewport.?(0, 0, pw, ph);
+     gl.epoxy_glDisable.?(gl.GL_BLEND);
+     gl.epoxy_glUseProgram.?(pane.id);
+-    setUniforms(&pane, p, pw, ph, p.scale, look, focused);
++    setUniforms(&pane, p, pw, ph, look, focused);
+     // What the shader leaves see-through stays so: around a CRT's curved glass is the desktop,
+     // and the blur behind the card follows the curve too (`measureShape`).
+     gl.epoxy_glUniform4f.?(pane.loc.renux_background, 0, 0, 0, 0);
+@@ -734,7 +740,8 @@ pub fn measureShape(p: *Pane) ?*const Shape {
+     // A copy takes the uniforms, so the pane's own clock and cursor are as they were.
+     var scratch = p.*;
+     const step_f: f32 = @floatFromInt(shape_step);
+-    setUniforms(&pane, &scratch, sw, sh, p.scale / step_f, &.{}, false);
++    trackCursor(&scratch, sh, p.scale / step_f, &.{});
++    setUniforms(&pane, &scratch, sw, sh, &.{}, false);
+     gl.epoxy_glUniform4f.?(pane.loc.renux_background, 0, 0, 0, 0);
+     gl.epoxy_glUniform2f.?(pane.loc.renux_origin, 0, 0);
+     gl.epoxy_glActiveTexture.?(gl.GL_TEXTURE0);
+@@ -790,11 +797,14 @@ const Held = struct {
+ /// cursor, where it is and where it was, is drawn, so this costs little. A shader that follows
+ /// the cursor's moves is still drawn once it has settled: some, such as a lantern's light, stay.
+ pub fn drawCursor(s: *Pane, width: f32, height: f32, scale: f32, look: *const Look, sn: *gtk.Snapshot) void {
++    s.smear_drawn = false;
+     if (cursor.id == 0) return;
+     const ctx = context orelse return;
+     const pw: c_int = @intFromFloat(@round(width * scale));
+     const ph: c_int = @intFromFloat(@round(height * scale));
+     if (pw < 1 or ph < 1) return;
++    trackCursor(s, ph, scale, look);
++    if (!drawsCursor(s, look)) return;
+     ctx.makeCurrent();
+     defer gdk.GLContext.clearCurrent();
+     if (s.fbo == 0) gl.epoxy_glGenFramebuffers.?(1, &s.fbo);
+@@ -807,7 +817,7 @@ pub fn drawCursor(s: *Pane, width: f32, height: f32, scale: f32, look: *const Lo
+         gl.epoxy_glTexImage2D.?(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA8, 1, 1, 0, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, &clear);
+     }
+     gl.epoxy_glUseProgram.?(cursor.id);
+-    setUniforms(&cursor, s, pw, ph, scale, look, true);
++    setUniforms(&cursor, s, pw, ph, look, true);
+ 
+     // Where it is and where it was, with room around for what's drawn beside it.
+     const cur = s.current_cursor;
+@@ -977,7 +987,62 @@ fn withOverrides(setting: []const u8, source: []const u8) ?[]u8 {
+     return out.toOwnedSlice(gpa) catch null;
+ }
+ 
+-fn setUniforms(prog: *const Program, p: *Pane, pw: c_int, ph: c_int, scale: f32, look: *const Look, focused: bool) void {
++/// Mirror the bundled smear's early exits, but not a user's replacement shader.
++const Smear = struct {
++    duration: f32,
++    min_jump: f32,
++    opacity: f32,
++
++    fn fromSource(raw: []const u8, source: []const u8) ?Smear {
++        if (!std.mem.eql(u8, raw, @import("build_options").cursor_smear)) return null;
++        var duration: ?f32 = null;
++        var min_jump: ?f32 = null;
++        var opacity: ?f32 = null;
++        var lines = std.mem.splitScalar(u8, source, '\n');
++        while (lines.next()) |line| {
++            const param = parseParam(line) orelse continue;
++            if (std.mem.eql(u8, param.name, "DURATION")) duration = param.value;
++            if (std.mem.eql(u8, param.name, "MIN_JUMP")) min_jump = param.value;
++            if (std.mem.eql(u8, param.name, "OPACITY")) opacity = param.value;
++        }
++        return .{ .duration = duration orelse return null, .min_jump = min_jump orelse return null, .opacity = opacity orelse return null };
++    }
++
++    fn visible(smear: Smear, p: *const Pane, elapsed: f32) bool {
++        const cur = p.current_cursor;
++        const prev = p.previous_cursor;
++        if (elapsed >= smear.duration or smear.opacity == 0 or cur[3] <= 0 or prev[3] <= 0) return false;
++        const dx = (cur[0] + cur[2] * 0.5) - (prev[0] + prev[2] * 0.5);
++        const dy = (cur[1] - cur[3] * 0.5) - (prev[1] - prev[3] * 0.5);
++        return @sqrt(dx * dx + dy * dy) >= cur[3] * smear.min_jump;
++    }
++};
++
++fn drawsCursor(p: *Pane, look: *const Look) bool {
++    const smear = cursor.smear orelse return true;
++    p.smear_drawn = look.cursor_visible and smear.visible(p, clock() - p.cursor_changed_at);
++    return p.smear_drawn;
++}
++
++/// Even an invisible move is the starting point for the next jump. Keep the two
++/// cursor boxes in the shader's bottom-up pixel coordinates before deciding to draw.
++fn trackCursor(p: *Pane, ph: c_int, scale: f32, look: *const Look) void {
++    const fh: f32 = @floatFromInt(ph);
++    const c = look.cursor;
++    const box: [4]f32 = .{ c[0] * scale, fh - c[1] * scale, c[2] * scale, c[3] * scale };
++    const color = rgba(look.cursor_color, 1);
++    if (!std.meta.eql(box, p.current_cursor) or !std.meta.eql(color, p.current_color)) {
++        p.previous_cursor = p.current_cursor;
++        p.previous_color = p.current_color;
++        p.previous_style = p.current_style;
++        p.current_cursor = box;
++        p.current_color = color;
++        p.cursor_changed_at = clock();
++    }
++    p.current_style = look.cursor_style;
++}
++
++fn setUniforms(prog: *const Program, p: *Pane, pw: c_int, ph: c_int, look: *const Look, focused: bool) void {
+     const loc = &prog.loc;
+     const now = glib.getMonotonicTime();
+     const fw: f32 = @floatFromInt(pw);
+@@ -1000,21 +1065,7 @@ fn setUniforms(prog: *const Program, p: *Pane, pw: c_int, ph: c_int, scale: f32,
+     gl.epoxy_glUniform1i.?(loc.focus, @intFromBool(focused));
+     gl.epoxy_glUniform1f.?(loc.time_focus, p.focused_at);
+ 
+-    // The cursor as Ghostty gives it: its left edge and its top edge counted up from the
+-    // bottom, then its size, in the picture's pixels. A move or a new color keeps the last
+-    // place as the previous one and notes the time, which is what trails are drawn from.
+-    const c = look.cursor;
+-    const box: [4]f32 = .{ c[0] * scale, fh - c[1] * scale, c[2] * scale, c[3] * scale };
+-    const color = rgba(look.cursor_color, 1);
+-    if (!std.meta.eql(box, p.current_cursor) or !std.meta.eql(color, p.current_color)) {
+-        p.previous_cursor = p.current_cursor;
+-        p.previous_color = p.current_color;
+-        p.previous_style = p.current_style;
+-        p.current_cursor = box;
+-        p.current_color = color;
+-        p.cursor_changed_at = time;
+-    }
+-    p.current_style = look.cursor_style;
++    const color = p.current_color;
+     gl.epoxy_glUniform4fv.?(loc.current_cursor, 1, &p.current_cursor);
+     gl.epoxy_glUniform4fv.?(loc.previous_cursor, 1, &p.previous_cursor);
+     gl.epoxy_glUniform4fv.?(loc.current_cursor_color, 1, &p.current_color);
+@@ -1048,6 +1099,37 @@ fn rgba(color: u32, alpha: f32) [4]f32 {
+     };
+ }
+ 
++test "smear measures each move from the last box, including skipped moves" {
++    const expect = std.testing.expect;
++    var p: Pane = .{};
++    var look: Look = .{ .cursor = .{ 0, 12, 8, 20 }, .cursor_visible = true };
++    var smear: Smear = .{ .min_jump = 1, .duration = 0.12, .opacity = 0.85 };
++    trackCursor(&p, 900, 1.5, &look);
++    try expect(!smear.visible(&p, 0)); // No previous cursor.
++    for (1..6) |i| {
++        look.cursor[0] = @floatFromInt(i * 8);
++        trackCursor(&p, 900, 1.5, &look);
++        try expect(!smear.visible(&p, 0));
++    }
++    look.cursor[1] += 20; // Exactly one cursor height, even at fractional scale.
++    trackCursor(&p, 900, 1.5, &look);
++    try expect(smear.visible(&p, 0));
++    try expect(!smear.visible(&p, 0.12));
++    smear.duration = 0.25;
++    try expect(smear.visible(&p, 0.12));
++    look.cursor[0] += 8; // Interrupt the jump.
++    trackCursor(&p, 900, 1.5, &look);
++    try expect(!smear.visible(&p, 0));
++    smear.min_jump = 0;
++    try expect(smear.visible(&p, 0));
++    smear.opacity = 0;
++    try expect(!smear.visible(&p, 0));
++    const bundled = @import("build_options").cursor_smear;
++    const defaults = Smear.fromSource(bundled, bundled) orelse return error.NoDefaults;
++    try expect(defaults.min_jump == 0 and defaults.duration > 0 and defaults.opacity > 0);
++    try expect(Smear.fromSource("edited", bundled) == null);
++}
++
+ test "a shader's adjustable numbers are read from its marked constants" {
+     const p = parseParam("const float CURVE = 0.10;      // 0 to 0.4: how much the glass bulges").?;
+     try std.testing.expectEqualStrings("CURVE", p.name);
+diff --git a/src/terminal/term.zig b/src/terminal/term.zig
+index bc0e2eb..da4fd56 100644
+--- a/src/terminal/term.zig
++++ b/src/terminal/term.zig
+@@ -557,6 +557,24 @@ pub const Term = struct {
+         return n;
+     }
+ 
++    /// Mouse routing and the multi-line paste warning must not wait for a paint.
++    pub fn readModes(self: *Term) void {
++        _ = c.ghostty_terminal_get(self.term, c.GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &self.frame.mouse);
++        var screen: c.GhosttyTerminalScreen = c.GHOSTTY_TERMINAL_SCREEN_PRIMARY;
++        _ = c.ghostty_terminal_get(self.term, c.GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen);
++        self.frame.alt_screen = screen != c.GHOSTTY_TERMINAL_SCREEN_PRIMARY;
++        var bracket: c.GhosttyTerminalModeConfig = std.mem.zeroes(c.GhosttyTerminalModeConfig);
++        bracket.mode = c.GHOSTTY_MODE_BRACKETED_PASTE;
++        _ = c.ghostty_terminal_get(self.term, c.GHOSTTY_TERMINAL_DATA_MODE, &bracket);
++        self.frame.bracketed_paste = bracket.value;
++    }
++
++    /// Restore the whole grid next time, including cells a drawing effect temporarily erased.
++    pub fn invalidateFrame(self: *Term) void {
++        const full: c.GhosttyRenderStateDirty = c.GHOSTTY_RENDER_STATE_DIRTY_FULL;
++        _ = c.ghostty_render_state_set(self.rs, c.GHOSTTY_RENDER_STATE_OPTION_DIRTY, &full);
++    }
++
+     /// Copies the screen into `frame`. False when nothing changed since last time.
+     pub fn render(self: *Term, force: bool) bool {
+         if (!self.holding() and c.ghostty_render_state_update(self.rs, self.term) != c.GHOSTTY_SUCCESS) return false;
+@@ -570,6 +588,12 @@ pub const Term = struct {
+         var rows: u16 = 0;
+         _ = c.ghostty_render_state_get(self.rs, c.GHOSTTY_RENDER_STATE_DATA_COLS, &cols);
+         _ = c.ghostty_render_state_get(self.rs, c.GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
++        // Keep the last complete frame if either allocation fails on resize.
++        const count = @as(usize, cols) * rows;
++        f.cells.ensureTotalCapacity(gpa, count) catch return false;
++        f.wraps.ensureTotalCapacity(gpa, rows) catch return false;
++        f.cells.items.len = count;
++        f.wraps.items.len = rows;
+         f.cols = cols;
+         f.rows = rows;
+ 
+@@ -594,27 +618,22 @@ pub const Term = struct {
+         f.scroll_offset = sb.offset;
+         f.scroll_len = sb.len;
+ 
+-        var mouse = false;
+-        _ = c.ghostty_terminal_get(self.term, c.GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &mouse);
+-        f.mouse = mouse;
+-        var screen: c.GhosttyTerminalScreen = c.GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+-        _ = c.ghostty_terminal_get(self.term, c.GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen);
+-        f.alt_screen = screen != c.GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+-        var bracket: c.GhosttyTerminalModeConfig = std.mem.zeroes(c.GhosttyTerminalModeConfig);
+-        bracket.mode = c.GHOSTTY_MODE_BRACKETED_PASTE;
+-        _ = c.ghostty_terminal_get(self.term, c.GHOSTTY_TERMINAL_DATA_MODE, &bracket);
+-        f.bracketed_paste = bracket.value;
++        self.readModes();
+ 
+-        const count = @as(usize, cols) * rows;
+-        f.cells.resize(gpa, count) catch return false;
+-        @memset(f.cells.items, .{});
+-        f.extras.clearRetainingCapacity();
+-        f.wraps.resize(gpa, rows) catch return false;
+-        @memset(f.wraps.items, false);
++        // Clean rows still point into extras. Reclaim old graphemes on a full redraw or
++        // once partial edits have left more than a screenful of codepoints there.
++        if (dirty == c.GHOSTTY_RENDER_STATE_DIRTY_PARTIAL and f.extras.items.len > count) {
++            self.invalidateFrame();
++            dirty = c.GHOSTTY_RENDER_STATE_DIRTY_FULL;
++        }
++        if (dirty == c.GHOSTTY_RENDER_STATE_DIRTY_FULL) f.extras.clearRetainingCapacity();
+ 
+         _ = c.ghostty_render_state_get(self.rs, c.GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, @ptrCast(&self.rows));
+-        var y: usize = 0;
+-        while (y < rows and c.ghostty_render_state_row_iterator_next(self.rows)) : (y += 1) {
++        var row: u16 = 0;
++        while (c.ghostty_render_state_row_iterator_next_dirty(self.rows, &row)) {
++            const y: usize = row;
++            @memset(f.cells.items[y * cols ..][0..cols], .{});
++            f.wraps.items[y] = false;
+             var sel: c.GhosttyRenderStateRowSelection = std.mem.zeroes(c.GhosttyRenderStateRowSelection);
+             sel.size = @sizeOf(c.GhosttyRenderStateRowSelection);
+             const has_sel = c.ghostty_render_state_row_get(self.rows, c.GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == c.GHOSTTY_SUCCESS;
+@@ -636,8 +655,9 @@ pub const Term = struct {
+                     out.cp = buf[0];
+                     if (glen > 1) {
+                         out.extra = @intCast(f.extras.items.len);
+-                        out.extra_len = @intCast(glen);
+-                        f.extras.appendSlice(gpa, buf[0..glen]) catch {};
++                        if (f.extras.appendSlice(gpa, buf[0..glen])) |_| {
++                            out.extra_len = @intCast(glen);
++                        } else |_| {}
+                     }
+                 }
+                 var col: c.GhosttyColorRgb = undefined;
+@@ -767,6 +787,55 @@ test "a terminal takes output and renders it" {
+     try std.testing.expect(t.frame.cell(3, 0).flags.bold);
+ }
+ 
++test "one changed row keeps other graphemes, clears old styles and restores lifted cells" {
++    const t = Term.create(12, 3) orelse return error.NoTerminal;
++    defer t.destroy();
++    t.write("e\xcc\x81\r\n\x1b[1m界\x1b[0m");
++    try std.testing.expect(t.render(true));
++    const f = &t.frame;
++    try std.testing.expect(f.cell(0, 1).flags.bold);
++    try std.testing.expect(f.cell(1, 1).flags.spacer);
++    for (0..100) |i| {
++        t.write("\r\x1b[2Kx\xcc\x81");
++        try std.testing.expect(t.render(true));
++        if (i == 1) try std.testing.expect(f.extras.items.len > 4); // Not rebuilt every frame.
++        try std.testing.expectEqualSlices(u32, &.{ 'e', 0x301 }, f.grapheme(f.cell(0, 0)));
++        try std.testing.expectEqualSlices(u32, &.{ 'x', 0x301 }, f.grapheme(f.cell(0, 1)));
++        try std.testing.expect(!f.cell(0, 1).flags.bold and !f.cell(1, 1).flags.spacer);
++    }
++    try std.testing.expect(f.extras.items.len <= 40);
++    f.cells.items[0] = .{};
++    t.invalidateFrame();
++    try std.testing.expect(t.render(true));
++    try std.testing.expectEqualSlices(u32, &.{ 'e', 0x301 }, f.grapheme(f.cell(0, 0)));
++}
++
++test "selection, cursor and synchronized output survive incremental updates" {
++    const t = Term.create(12, 3) orelse return error.NoTerminal;
++    defer t.destroy();
++    t.honor_hold = true;
++    t.write("first\r\nsecond");
++    try std.testing.expect(t.render(true));
++    t.selectRange(0, 0, 2, 0);
++    try std.testing.expect(t.render(true));
++    try std.testing.expect(t.frame.cell(1, 0).flags.selected);
++    t.clearSelection();
++    t.write("\x1b[?25l\x1b[?2004h");
++    try std.testing.expect(t.render(true));
++    try std.testing.expect(!t.frame.cell(1, 0).flags.selected);
++    try std.testing.expect(!t.frame.cursor_visible and t.frame.bracketed_paste);
++    t.write("\x1b[?2004l\x1b[?1000h");
++    t.readModes(); // Another pane may be typing, so no paint yet.
++    try std.testing.expect(!t.frame.bracketed_paste and t.frame.mouse);
++    t.write("\r\nA\x1b[?2026hB");
++    try std.testing.expect(t.render(true));
++    try std.testing.expectEqual(@as(u32, 'A'), t.frame.cell(0, 2).cp);
++    try std.testing.expectEqual(@as(u32, 0), t.frame.cell(1, 2).cp);
++    t.write("\x1b[?2026l");
++    try std.testing.expect(t.render(true));
++    try std.testing.expectEqual(@as(u32, 'B'), t.frame.cell(1, 2).cp);
++}
++
+ test "a frame says which rows wrapped onto the next" {
+     const t = Term.create(10, 5) orelse return error.NoTerminal;
+     defer t.destroy();
+diff --git a/src/terminal/termview.zig b/src/terminal/termview.zig
+index 907372a..d8e23cf 100644
+--- a/src/terminal/termview.zig
++++ b/src/terminal/termview.zig
+@@ -431,6 +431,7 @@ const Canvas = extern struct {
+         defer if (v.shader_view) |sv| sv.as(gtk.Widget).queueDraw();
+         // The window's cursor layer follows the cursor this drew, if this pane has it.
+         defer if (on_drawn) |f| f(v);
++        v.forgetPendingDraw();
+         snapshotTermImpl(v, sn);
+     }
+ 
+@@ -594,7 +595,9 @@ const ShaderView = extern struct {
+         _ = shader.drawOutput(&v.shader_pane, &look, focused, sn);
+         // A shader that moves with time draws the pane with the keyboard again every frame, as
+         // Ghostty does; the others keep their last frame until the pane changes.
+-        if (focused and v.shader_tick == 0 and shader.paneWantsFrames(&v.shader_pane)) v.shader_tick = self.as(gtk.Widget).addTickCallback(&shaderTick, v, null);
++        if (focused and v.shader_tick == 0 and (v.shader_pane.smear_drawn or shader.paneWantsFrames(&v.shader_pane))) {
++            v.shader_tick = self.as(gtk.Widget).addTickCallback(&shaderTick, v, null);
++        }
+     }
+ 
+     fn shaderTick(widget: *gtk.Widget, _: *gdk.FrameClock, data: ?*anyopaque) callconv(.c) c_int {
+@@ -745,6 +748,27 @@ pub fn blinkReset() void {
+     blink_on = true;
+ }
+ 
++// The panes share a frame clock. While typing, show other panes' output with the
++// next echo when possible, rather than starting a frame just before it arrives.
++const typing_gap_us = 100 * std.time.us_per_ms;
++var last_press: i64 = 0;
++var typing_until: i64 = 0;
++var waiting_panes: std.ArrayList(*TermView) = .empty;
++var waiting_timer: c_uint = 0;
++
++fn flushPendingDraws() void {
++    if (waiting_timer == 0) return;
++    _ = glib.Source.remove(waiting_timer);
++    _ = paintWaiting(null);
++}
++
++fn paintWaiting(_: ?*anyopaque) callconv(.c) c_int {
++    waiting_timer = 0;
++    for (waiting_panes.items) |pane| pane.widget().queueDraw();
++    waiting_panes.clearRetainingCapacity();
++    return 0;
++}
++
+ pub const TermView = struct {
+     canvas: *Canvas,
+     /// Row drawings by position in the view; the last slot is the partly shown row above it.
+@@ -1022,10 +1046,28 @@ pub const TermView = struct {
+     fn changed(ctx: *anyopaque) void {
+         const v: *TermView = @ptrCast(@alignCast(ctx));
+         if (perf_log and key_at != 0 and echo_at == 0) echo_at = glib.getMonotonicTime();
+-        if (v.copy_mode == null) v.widget().queueDraw();
++        if (v.copy_mode == null) v.queueOutput();
+         v.updateTitle();
+     }
+ 
++    fn queueOutput(v: *TermView) void {
++        const w = v.widget();
++        if (v.active_pane or w.hasFocus() != 0 or glib.getMonotonicTime() >= typing_until) {
++            flushPendingDraws();
++            return w.queueDraw();
++        }
++        // Only delay drawing, never input modes or VT processing. If the next key has
++        // no echo (e.g. a password prompt), flush after at most one fast typing interval.
++        if (v.term()) |t| t.readModes();
++        if (std.mem.indexOfScalar(*TermView, waiting_panes.items, v) != null) return;
++        waiting_panes.append(gpa, v) catch return w.queueDraw();
++        if (waiting_timer == 0) waiting_timer = glib.timeoutAdd(80, &paintWaiting, null);
++    }
++
++    fn forgetPendingDraw(v: *TermView) void {
++        if (std.mem.indexOfScalar(*TermView, waiting_panes.items, v)) |i| _ = waiting_panes.swapRemove(i);
++    }
++
+     pub fn setTitleLabel(v: *TermView, label: *gtk.Label) void {
+         // Held until the pane goes: the card can be taken apart before this view is, and a
+         // title arriving in between would otherwise be written into a freed label.
+@@ -1120,6 +1162,7 @@ pub const TermView = struct {
+         v.title_label = null;
+         v.canvas.view = null;
+         if (blink_view == v) blink_view = null;
++        v.forgetPendingDraw();
+         if (v.own_font) |*f| f.deinit();
+         if (v.preedit) |p| gpa.free(p);
+         v.dropRows();
+@@ -1273,6 +1316,9 @@ pub const TermView = struct {
+     /// Sends a key press to the program, remembering which key on the keyboard it came from
+     /// (0 when unknown). A key already held is sent as a repeat.
+     pub fn sendPress(v: *TermView, key: keys.Key, keycode: c_uint) void {
++        const now = glib.getMonotonicTime();
++        if (now - last_press <= typing_gap_us) typing_until = now + typing_gap_us;
++        last_press = now;
+         var out = key;
+         if (keycode != 0) {
+             if (v.heldIndex(keycode)) |i| {
+@@ -2840,6 +2886,9 @@ pub const TermView = struct {
+     }
+ 
+     fn onFocusIn(_: *gtk.EventControllerFocus, v: *TermView) callconv(.c) void {
++        last_press = 0;
++        typing_until = 0;
++        flushPendingDraws();
+         // The pane is being looked at, by a click, a key, its tab being picked or the window
+         // coming to the front: whatever finished or rang in it has been seen.
+         v.server.clearAttention(v.block_id);
+@@ -3788,6 +3837,7 @@ fn renderFrame(v: *TermView, t: *term_mod.Term) void {
+     // the picture, and not jumping about under or beside the text while it moves.
+     if (v.copy_spans.items.len > 0) t.frame.cursor_visible = false;
+     if (v.copy_node == null) return;
++    t.invalidateFrame();
+     const f = &t.frame;
+     for (v.copy_spans.items) |s| {
+         if (s.row >= f.rows) continue;
+diff --git a/src/ui/cursor_layer.zig b/src/ui/cursor_layer.zig
+index 0422f10..089d859 100644
+--- a/src/ui/cursor_layer.zig
++++ b/src/ui/cursor_layer.zig
+@@ -57,7 +57,14 @@ pub const CursorLayer = extern struct {
+         const native = w.getNative() orelse return;
+         const scale: f32 = if (native.getSurface()) |s| @floatCast(s.getScale()) else 1;
+         shader.drawCursor(&state, @floatFromInt(w.getWidth()), @floatFromInt(w.getHeight()), scale, &look, sn);
+-        if (tick == 0 and shader.cursor.wantsFrames(&state)) tick = w.addTickCallback(&ticked, null, null);
++        // A rendered smear needs a clearing snapshot even if drawing took its whole lifetime.
++        if (state.smear_drawn or shader.cursor.wantsFrames(&state)) {
++            if (tick == 0) tick = w.addTickCallback(&ticked, null, null);
++        } else if (tick != 0) {
++            // A short move already cleared the old trail with this empty snapshot.
++            w.removeTickCallback(tick);
++            tick = 0;
++        }
+     }
+ 
+     fn ticked(widget: *gtk.Widget, _: *gdk.FrameClock, _: ?*anyopaque) callconv(.c) c_int {

@@ -38,6 +38,7 @@ import { membersOf, TYPING_MS } from "./lib/chat.ts";
 import { acknowledge, askerOf, change, Chat, type ChatEvent, chatFile, EVERYONE, isFor, leaveLeadName, MAIN, nameOf, POLL, projectOf, readChat, readEvents, renameLead, sizeOf, takeLeadName, TOLD, whoAmI, YOU } from "./lib/chat.ts";
 import { ChatScreen, nameColor } from "./lib/chat-screen.ts";
 import { CHECK_DRAFTS } from "./lib/draft-box.ts";
+import { REQUEST_EVIDENCE, type WorkerEvidence } from "./lib/worker-evidence.ts";
 import { copyTranscriptText } from "./lib/live.ts";
 import { inked, MessageBody } from "./lib/message-body.ts";
 import { OPEN_VOCAB, shortcut } from "./lib/shortcuts.ts";
@@ -75,9 +76,8 @@ Actions:
 - dm (to, text): a direct message. Only you and that agent find it in the chat and only the two of you can write in it; all you say to each other is one thread, and its answer reaches you by itself. To several names it is one direct message each.
 - channel (channel: its name; to: members to add): make a channel, add members to one you are in, or with no to, join it. leave (channel).
 - create (title, text, needs, to, channel) or plan (tasks: [{key, title, text, needs: [earlier keys or task ids], to}], channel): add tasks.
-- claim (id, or none for the next task ready for you), then complete (id, outcome: succeeded or failed, text: the result, or why it failed; fail is short for outcome failed), release (id: give it back), or block (id, text: what a person must do or decide; options: 2-9 choices when it is a decision).
+- claim (id, or none for the next task ready for you), then complete (id, outcome: succeeded or failed, text: the result, or why it failed; fail is short for outcome failed), release (id: give it back), or block (id, text: what a person must do or decide; options: two or more choices when it is a decision).
 - unblock (id; text: the option picked, when it offered options), reopen, cancel (id): tasks you created. A decided task carries the choice; read it before you go on.
-- A task that failed 3 times cannot be reopened by an agent: rewrite it as a new task, smaller or with what the failures taught, and cancel the old one.
 - wait (id, timeout_seconds): until that task is settled or gets a reply; without id, until a task is ready for you. An answer reaches you anyway once your turn ends, so wait only when you cannot go on without it.`;
 
 const PARAMETERS = Type.Object({
@@ -103,7 +103,7 @@ const PARAMETERS = Type.Object({
 		),
 	),
 	state: Type.Optional(Type.String({ description: 'read: "all" to include finished tasks' })),
-	timeout_seconds: Type.Optional(Type.Integer({ description: "wait: at most this long (default 300, up to 1800)" })),
+	timeout_seconds: Type.Optional(Type.Integer({ description: "wait: at most this many seconds (default 300)" })),
 });
 
 interface Details {
@@ -366,10 +366,16 @@ export default function (pi: ExtensionAPI) {
 				mkdirSync(figuresDir(), { recursive: true });
 				writeFileSync(join(figuresDir(), figure), Buffer.from(png, "base64"));
 			}
-			const call = { ...params, figure };
+			const call: ChatCall = { ...params, figure };
+			if (params.action === "complete" || params.action === "fail") {
+				const request: { cwd: string; evidence?: WorkerEvidence } = { cwd: ctx.cwd };
+				pi.events.emit(REQUEST_EVIDENCE, request);
+				call.evidence = request.evidence;
+			}
 			const text = params.action === "wait" ? await wait(file(ctx), whoAmI(ctx), call, signal) : await actConfirmed(file(ctx), whoAmI(ctx), false, call);
 			poll();
-			return { content: [{ type: "text", text }], details: undefined };
+			const worker = params.action === "read" && params.id !== undefined ? readChat(file(ctx)).find(params.id)?.worker : undefined;
+			return { content: [{ type: "text", text }], details: worker };
 		},
 		renderCall(args, theme) {
 			return new Text(theme.fg("toolTitle", theme.bold("chat ")) + theme.fg("muted", label(args)), 0, 0);

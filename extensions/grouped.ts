@@ -68,6 +68,7 @@ function routeGroupedImages(): void {
 
 /** What is known about one tool call's row. */
 interface Entry {
+	revision: number;
 	name: string;
 	args: any;
 	result?: { content?: { type: string; text?: string }[]; details?: unknown };
@@ -197,18 +198,14 @@ export default function (pi: ExtensionAPI) {
 		if (!theme || !context) return [];
 		const lines: string[] = [];
 		try {
-			if (inner?.renderCall) {
-				entry.innerCall = inner.renderCall(entry.args, theme, { ...context, expanded, lastComponent: entry.innerCall });
-				lines.push(...entry.innerCall.render(width));
-			}
-			if (entry.result) {
-				if (inner?.renderResult) {
-					entry.innerResult = inner.renderResult(entry.result as any, { expanded, isPartial: entry.partial }, theme, { ...context, expanded, lastComponent: entry.innerResult });
-					lines.push(...entry.innerResult.render(width));
-				} else {
-					const text = (entry.result.content ?? []).flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
-					lines.push(...wrapTextWithAnsi(theme.fg("toolOutput", text.trimEnd()), width));
-				}
+			// Pi's edit result fills in the diff on the call component. Build both before drawing either.
+			entry.innerCall = inner?.renderCall?.(entry.args, theme, { ...context, expanded, lastComponent: entry.innerCall });
+			entry.innerResult = entry.result && inner?.renderResult?.(entry.result as any, { expanded, isPartial: entry.partial }, theme, { ...context, expanded, lastComponent: entry.innerResult });
+			if (entry.innerCall) lines.push(...entry.innerCall.render(width));
+			if (entry.innerResult) lines.push(...entry.innerResult.render(width));
+			else if (entry.result) {
+				const text = (entry.result.content ?? []).flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
+				lines.push(...wrapTextWithAnsi(theme.fg("toolOutput", text.trimEnd()), width));
 			}
 		} catch {
 			// A renderer that throws leaves the entry with its one line.
@@ -219,19 +216,32 @@ export default function (pi: ExtensionAPI) {
 		return rows;
 	};
 
+	// Pi visits every tool on each keystroke. Only the head draws, but any member can change its output.
+	let revision = 0;
+
 	/** The row of one tool call: the whole tree when it is the first call of its group, nothing otherwise. */
 	class GroupRow implements Component {
 		private rows: Row[] = [];
-		constructor(
-			private readonly id: string,
-			private readonly theme: Theme,
-		) {}
+		private cached?: { width: number; items: Item[]; thoughtsInTree: boolean; revision: number; lines: string[] };
+		private readonly id: string;
+		private readonly theme: Theme;
+		constructor(id: string, theme: Theme) {
+			this.id = id;
+			this.theme = theme;
+		}
 
 		render(width: number): string[] {
-			this.rows = [];
 			const { byTool, thoughtHeads } = grouping();
 			const group = byTool.get(this.id) ?? thoughtHeads.get(this.id) ?? [{ id: this.id, tool: entries.get(this.id)?.name }];
-			if ((group.find((item) => item.tool) ?? group[0])?.id !== this.id) return [];
+			if ((group.find((item) => item.tool) ?? group[0])?.id !== this.id) {
+				this.cached = undefined;
+				return this.rows = [];
+			}
+			// Regrouping a streaming tail makes new arrays, but keeps the finished items themselves.
+			const cached = this.cached;
+			if (cached?.width === width && cached.thoughtsInTree === thoughtsInTree && cached.items.length === group.length &&
+				group.every((item, i) => item === cached.items[i] && (entries.get(item.id)?.revision ?? 0) <= cached.revision)) return cached.lines;
+			this.cached = undefined;
 			const expanded = entries.get(this.id)?.context?.expanded === true;
 			const calls: Call[] = [];
 			for (const item of group) {
@@ -264,7 +274,9 @@ export default function (pi: ExtensionAPI) {
 			// Colour only: the theme's italics for dim text stay out of the tree.
 			const paint = { fg: (color: Parameters<Theme["fg"]>[0], text: string) => this.theme.fg(color, text).replace(/\x1b\[2?3m/g, ""), bold: (text: string) => this.theme.bold(text) };
 			this.rows = draw(paint, calls, width, SPINNER[Math.floor(Date.now() / 120) % SPINNER.length]!);
-			return this.rows.map((row) => (row.body ? row.text : SKIP_MARK + row.text));
+			const lines = this.rows.map((row) => (row.body ? row.text : SKIP_MARK + row.text));
+			if (calls.every(call => call.done)) this.cached = { width, items: group, thoughtsInTree, revision, lines };
+			return lines;
 		}
 
 		handleMouse(event: TuiMouseEvent) {
@@ -280,11 +292,15 @@ export default function (pi: ExtensionAPI) {
 				else if (open) openThoughts.add(id);
 				else openThoughts.delete(id);
 			}
+			this.invalidate();
 			groups = undefined;
 			return { handled: true, render: true };
 		}
 
-		invalidate(): void {}
+		invalidate(): void {
+			const entry = entries.get(this.id);
+			if (entry) entry.revision = ++revision;
+		}
 	}
 
 	pi.registerToolRenderer((toolName, next) => {
@@ -293,11 +309,11 @@ export default function (pi: ExtensionAPI) {
 		const note = (id: string, args: any, theme: Theme, context: any): Entry => {
 			let entry = entries.get(id);
 			if (!entry) {
-				entry = { name: toolName, args, partial: false, isError: false, open: false };
+				entry = { revision: 0, name: toolName, args, partial: false, isError: false, open: false };
 				entries.set(id, entry);
 				groups = undefined;
 			}
-			Object.assign(entry, { args, inner, theme, context });
+			Object.assign(entry, { args, inner, theme, context, revision: ++revision });
 			if (context.executionStarted && entry.startedAt === undefined) entry.startedAt = Date.now();
 			return entry;
 		};
