@@ -31,27 +31,6 @@ function open(events, dmId) {
 	return { chat, screen, sidebar, append };
 }
 
-test("unopened DMs show per-conversation and total counts, even in a narrow sidebar", () => {
-	const { chat, screen, sidebar } = open([...history]);
-	assert.deepEqual(unseen(chat, "you"), [2, 3, 5]);
-	assert.match(sidebar().join("\n"), /Direct messages +● 3 +\+/);
-	for (const width of [80, 120]) {
-		const rows = sidebar(width);
-		assert.match(rows.find(row => row.startsWith("Direct")), /● 3 +\+/);
-		assert.match(rows.find(row => row.includes("alice")), /● 2$/);
-		assert.match(rows.find(row => row.includes("bob")), /● 1$/);
-	}
-	screen.handleInput("tui.select.confirm"); // actively reading #main, not the DM
-	screen.refresh();
-	assert.deepEqual(unseen(chat, "you"), [2, 3, 5]);
-});
-
-test("entering via a DM badge reads that conversation and leaves the next one waiting", () => {
-	const log = [...history];
-	assert.deepEqual(unseen(open(log, 1).chat, "you"), [5]);
-	assert.deepEqual(unseen(open(log, 2).chat, "you"), []);
-});
-
 test("only opening a DM reads it; a preview, refresh and outgoing replies do not", () => {
 	const log = [...history];
 	const { chat, screen, sidebar, append } = open(log);

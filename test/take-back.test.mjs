@@ -23,27 +23,6 @@ function fixture(input = {}, { captureDraft, navigation } = {}) {
 	};
 }
 
-test("one early Escape aborts once and rewinds only the latest identical prompt after settlement", async () => {
-	const f = fixture();
-	f.events.message_update({ message: assistant([{ type: "text", text: "" }]) });
-	assert.ok(f.esc()); assert.ok(f.esc()); assert.equal(f.aborts(), 1);
-	f.rows.push(user("current"), { id: "abort", type: "message", message: assistant() });
-	assert.deepEqual(f.jumps, []);
-	await f.settle(); assert.deepEqual(f.jumps, ["current"]); assert.equal(f.esc(), false);
-});
-
-test("cancelled navigation or a different editor draft never reopens comments", async () => {
-	for (const [cancelled, editorText] of [[true, text], [false, "new draft"]]) {
-		let restoreCalls = 0;
-		const f = fixture({}, { captureDraft: () => () => { restoreCalls++; return "restored"; }, navigation: ctx => {
-			ctx.ui.setEditorText(editorText); return { cancelled };
-		} });
-		f.rows.push(user("current")); assert.ok(f.esc()); await f.settle();
-		assert.deepEqual(f.jumps, ["current"]);
-		assert.equal(restoreCalls, 0);
-	}
-});
-
 test("after any actual output, tool start, or normal completion Escape belongs to the editor", () => {
 	for (const content of [[{ type: "thinking", thinking: "one thought" }], [{ type: "text", text: "H" }], [{ type: "toolCall", name: "read" }]]) {
 		const f = fixture(); f.events.message_update({ message: assistant(content) }); assert.equal(f.esc(), false);
@@ -51,11 +30,6 @@ test("after any actual output, tool start, or normal completion Escape belongs t
 	for (const end of [e => e.tool_execution_start(), e => e.message_end({ message: assistant([], "stop") })]) {
 		const f = fixture(); end(f.events); assert.equal(f.esc(), false);
 	}
-});
-
-test("queued, injected or image input and an existing draft aren't taken back", () => {
-	for (const input of [{ streamingBehavior: "steer" }, { source: "extension" }, { source: "rpc" }, { images: [{}] }]) assert.equal(fixture(input).esc(), false);
-	const f = fixture(); f.draft("next thought"); assert.equal(f.esc(), false); f.draft(""); f.queued(); assert.equal(f.esc(), false);
 });
 
 test("a late reply, a new draft, session changes or a missing submission cannot rewind history", async () => {

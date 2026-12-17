@@ -33,6 +33,8 @@ test("subagent: a child runs in its own Rex tab and its report comes back throug
 		assert.ok(seen.childTools.includes("chat"), "a child is a member of the chat");
 		assert.ok(seen.childTools.includes("subagent"), "a child can start children of its own");
 		assert.match(seen.childSystem, /<subagent_instructions>\nbe brief/);
+		assert.match(seen.childSystem, /Unless the user asks otherwise, own the whole assignment/);
+		assert.match(seen.childSystem, /Result \(.*Checks \(.*Open \(/);
 	} finally {
 		await pi.close();
 	}
@@ -56,7 +58,9 @@ test("subagent: the profiles here load, and a reviewer gets no tool that edits",
 		const [started] = toolResults(await pi.run("go"), "subagent");
 		assert.equal(started.details.thinking, "high");
 		for (const name of ["reviewer", "tester", "writer", "scout", "researcher", "debugger", "frontend", "backend", "general"]) assert.match(seen.description, new RegExp(`${name} \\(`));
-		assert.match(seen.description, /Start them without being asked/);
+		assert.match(seen.description, /Start them without being asked unless the user/);
+		assert.match(seen.description, /Delegate whole problems/);
+		assert.match(seen.description, /verify the combined result/);
 		assert.match(seen.description, /phone layout\) with the Emil design skills\) \[pick a tier\]/);
 		assert.doesNotMatch(seen.description, /before it is built\) \[pick a tier\]/);
 		assert.deepEqual([...seen.tools].sort(), ["bash", "chat", "find", "grep", "ls", "read", "web_fetch", "web_search"]);
@@ -66,25 +70,32 @@ test("subagent: the profiles here load, and a reviewer gets no tool that edits",
 	}
 });
 
-test("subagent: a new child without a profile is refused and told which there are", { skip: !hasRex }, async () => {
-	const pi = await startPi(({ last }) => (typed(last) ? { tool: "subagent", args: { action: "message", agent: "w", message: "go" } } : { text: "done" }), { ...inRex, files: { "agent/agents/odd.md": "---\ndescription: does: this\n---\nx" } });
+test("subagent: a profile's skills are the only ones its child sees, and a missing one is named", { skip: !hasRex }, async () => {
+	const skill = (name, more = "") => ({ [`agent/skills/${name}/SKILL.md`]: `---\nname: ${name}\ndescription: about ${name}\n${more}---\nx` });
+	const asked = "disable-model-invocation: true\n";
+	const seen = {};
+	let told = "";
+	const names = (system) => [...system.matchAll(/<name>(.*?)<\/name>/g)].map((match) => match[1]).filter((name) => /^(ui|db)-/.test(name)).sort();
+	const pi = await startPi((request) => {
+		if (isChild(request)) {
+			told ||= /<profile_skills>[\s\S]*<\/profile_skills>/.exec(request.system)?.[0] ?? "";
+			seen[/You are the subagent "(\w+)"/.exec(request.system)[1]] = names(request.system);
+			return { text: "Outcome: succeeded" };
+		}
+		const { last } = request;
+		if (typed(last)) return { tool: "subagent", args: { action: "message", agent: last.text, message: "go", profile: last.text } };
+		if (last.text.includes("Started subagent")) return { tool: "subagent", args: { action: "wait" } };
+		return { text: "done" };
+	}, { ...inRex, files: { ...skill("ui-color"), ...skill("ui-type"), ...skill("db-index"), ...skill("ui-ask", asked), ...skill("ui-person", asked), "agent/agents/looks.md": "---\ndescription: d\nskills: ui-ask, ui-*, gone\n---\nx", "agent/agents/all.md": "---\ndescription: d\n---\nx", "agent/agents/bare.md": "---\ndescription: d\nskills: []\n---\nx" } });
 	try {
-		const warned = await pi.until((event) => event.type === "extension_ui_request" && event.method === "notify" && /left out/.test(event.message), { what: "the warning" });
-		assert.match(warned.message, /odd\.md/);
-		const [result] = toolResults(await pi.run("go"), "subagent");
-		assert.equal(result.isError, true);
-		assert.match(result.text, /needs a profile.*frontend \(.*general \(/);
-	} finally {
-		await pi.close();
-	}
-});
-
-test("subagent: outside Rex the tool says so instead of starting anything", async () => {
-	const pi = await startPi((request) => (request.last.role === "user" ? { tool: "subagent", args: { action: "message", agent: "w", message: "go" } } : { text: "done" }));
-	try {
-		const [result] = toolResults(await pi.run("go"), "subagent");
-		assert.equal(result.isError, true);
-		assert.match(result.text, /this pi is not running inside Rex/);
+		const [looks] = toolResults(await pi.run("looks"), "subagent");
+		assert.match(looks.text, /without these skills of its profile, which were not found: gone\./);
+		assert.ok(pi.events.some((event) => event.method === "notify" && /looks profile names skills.*: gone\./.test(event.message)));
+		assert.match(told, /- ui-ask: about ui-ask\n/, "one that pi offers nobody, but the profile names");
+		assert.doesNotMatch(told, /ui-person|ui-color/);
+		await pi.run("all");
+		await pi.run("bare");
+		assert.deepEqual(seen, { looks: ["ui-color", "ui-type"], all: ["db-index", "ui-color", "ui-type"], bare: [] });
 	} finally {
 		await pi.close();
 	}

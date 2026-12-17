@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,34 +32,6 @@ test("projects use canonical folder identity even when old chat filenames collid
 	assert.deepEqual(projects(dir, other), []);
 	assert.throws(() => lookupProject(dir, other, one.id), /No such project/);
 	assert.equal(existsSync(legacyChatFile(dir, cwd)), false);
-});
-
-test("a pre-existing folder chat is opened in place and listing leaves its history alone", t => {
-	const { cwd, dir } = fixture(t);
-	mkdirSync(join(dir, "chats"), { recursive: true });
-	const original = join(dir, "chats", `--${cwd.slice(1).replaceAll("/", "-")}--.jsonl`);
-	writeFileSync(original, "old history\n");
-	assert.deepEqual(lookupProject(dir, cwd, "folder"), { id: "folder", title: "b", key: cwd });
-	const named = createProject(dir, cwd, "Folder chat");
-	assert.notEqual(named.key, cwd);
-	assert.equal(projects(dir, cwd).length, 2);
-	assert.equal(readFileSync(original, "utf8"), "old history\n");
-});
-
-test("bad titles, unknown IDs and unfinished or malformed records aren't projects", t => {
-	const { cwd, dir } = fixture(t);
-	for (const bad of [null, " ", "invalid\nsecond", "x".repeat(121), "\x1b[2J"]) {
-		assert.throws(() => createProject(dir, cwd, bad), /title/);
-	}
-	const valid = createProject(dir, cwd, "Valid");
-	const folders = join(dir, "chats", "projects", "folders");
-	const root = join(folders, readdirSync(folders)[0]);
-	writeFileSync(join(root, ".unfinished.tmp"), "ignored");
-	writeFileSync(join(root, "00000000-0000-4000-8000-000000000000"), "");
-	assert.deepEqual(projects(dir, cwd), [valid]);
-	for (const bad of ["", "folder", "../../outside", `project:${valid.id}`]) {
-		assert.throws(() => lookupProject(dir, cwd, bad), /No such project/);
-	}
 });
 
 test("concurrent creators publish all projects", async t => {

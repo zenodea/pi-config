@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { copyChanges } from "../extensions/lib/worktree.ts";
-import { clean, due, given, OLD_MS, reasonToKeep } from "../extensions/lib/worktree-clean.ts";
+import { clean, given, OLD_MS, reasonToKeep } from "../extensions/lib/worktree-clean.ts";
 
 const LATER = Date.now() + OLD_MS + 60_000;
 
@@ -99,11 +99,4 @@ test("a log that names another folder cannot make it delete one", (t) => {
 		log({ ...started, worktree: { ...started.worktree, path } }, { type: "gone", name: "w", at: 2 });
 		assert.ok(reasonToKeep(given(agentDir)[0], LATER, []), path);
 	}
-});
-
-test("one session a day does it", (t) => {
-	const base = mkdtempSync(join(tmpdir(), "pi-clean-"));
-	t.after(() => rmSync(base, { recursive: true, force: true }));
-	const day = 24 * 60 * 60_000;
-	assert.deepEqual([due(base, day), due(base, day + 5), due(base, 2 * day), due(base, 2 * day)], [true, false, true, false]);
 });

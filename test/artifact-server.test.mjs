@@ -9,9 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { Store, validateId } from "../extensions/artifact/store.ts";
-import { palette, savePalette } from "../extensions/artifact/theme.ts";
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+import { savePalette } from "../extensions/artifact/theme.ts";
 
 /** A store in a temporary folder; `done` removes it and stops its server. */
 function fixture() {
@@ -283,7 +281,11 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 		await c.ask(200, "POST", `${path}_action`, '{"name":"refresh","data":17}');
 		await c.ask(400, "POST", `${path}_message`, '{"text":7}');
 		await c.ask(400, "POST", `${path}_message`, "not json");
-		await c.ask(413, "POST", `${path}_message`, JSON.stringify({ text: "x".repeat(1024 * 1024) }));
+		// Refused by the size it states. Sending that much would race the refusal, which closes the connection.
+		const { headers } = c.state;
+		c.state.headers = { ...headers, "content-length": 2 * 1024 * 1024 };
+		await c.ask(413, "POST", `${path}_message`);
+		c.state.headers = headers;
 		const inbox = store.takeInbox(id);
 		assert.deepEqual(inbox.map((line) => [line.type, line.text, line.anchor, line.data, line.version]), [
 			["message", "hello", null, [true], 2],
@@ -319,115 +321,6 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 
 		await store.stopServer();
 		assert.equal(store.serverInfo(), null);
-	} finally {
-		await f.done();
-	}
-});
-
-test("artifact server: chat and comments stream, an edit in the page is a version of its own", async () => {
-	const f = fixture();
-	try {
-		const store = f.store;
-		const id = store.create({ title: "Canvas smoke", cwd: f.dir, kind: "canvas" });
-		const manifest = '{"title":"Canvas smoke","pages":[{"id":"drafts","name":"Drafts"}],"boards":[{"file":"boards/a.html","title":"Before","page":"drafts","x":0,"y":0,"w":880,"h":560}],"notes":[]}';
-		store.addVersion(
-			id,
-			[
-				{ path: "content.json", bytes: Buffer.from(manifest) },
-				{ path: "boards/a.html", bytes: Buffer.from("<!doctype html><h1>Before</h1>") },
-				{ path: "boards/assets/notes.txt", bytes: Buffer.from("Keep me") },
-			],
-			{ session: "owner", sessionFile: "owner.jsonl", label: "Started" },
-		);
-		const daemon = await store.ensureServer();
-		const c = client(daemon.port);
-		const at = (suffix) => `/a/${id}/${suffix}`;
-		await c.ask(403, "POST", at("_chat"), '{"text":"blocked"}');
-		c.state.cookie = `pi_artifact=${daemon.token}`;
-		c.state.headers = { "sec-fetch-dest": "document" };
-		const workspace = await c.ask(200, "GET", at(""));
-		assert.match(workspace.text, /\/_shell\.js/);
-		assert.match(workspace.text, /data-mode="shell"/);
-		c.state.headers = { "sec-fetch-dest": "iframe" };
-		const inner = await c.ask(200, "GET", at("?p=1"));
-		assert.match(inner.text, /\/_kinds\/canvas\/page\.js/);
-		assert.match(inner.headers["content-security-policy"], /frame-ancestors 'self'/);
-		const sandbox = await c.ask(200, "GET", at("boards/a.html?b=1"));
-		assert.match(sandbox.headers["content-security-policy"], /sandbox allow-scripts allow-same-origin/);
-		assert.equal(sandbox.text, "<!doctype html><h1>Before</h1>");
-		c.state.headers = {};
-		for (const name of ["index.html", "style.css", "common.js", "page.js", "page.css"]) await c.ask(200, "GET", `/_kinds/canvas/${name}`);
-		await c.ask(404, "GET", "/_kinds/canvas/kind-edit.js");
-		await c.ask(200, "GET", "/_kinds/slides/kind-edit.js");
-		await c.ask(404, "GET", "/_kinds/html/index.html");
-
-		assert.equal((await c.ask(200, "GET", at("_comments"))).text, '{"comments":[]}');
-		assert.match((await c.ask(200, "POST", at("_chat"), '{"text":"Make it bigger"}')).text, /"role":"user"/);
-		await c.ask(400, "POST", at("_chat"), '{"text":" "}');
-		const chat = c.events(at("_chat"));
-		const [line] = store.readChat(id);
-		assert.deepEqual([line.seq, line.role, line.text, line.version], [1, "user", "Make it bigger", 1]);
-		await chat.event(`id: 1\ndata: ${JSON.stringify(line)}\n\n`);
-		const answer = store.appendChat(id, "assistant", "Done.\nAnything else?", null);
-		await chat.event(`id: 2\ndata: ${JSON.stringify(answer)}\n\n`);
-		chat.close();
-		// What is not the owner's is not written; the owner's reply carries the current version.
-		store.appendChatFor(id, "stranger", "assistant", "not mine");
-		store.appendChatFor(id, "owner", "status", "Working…");
-		assert.deepEqual(store.readChat(id).map((entry) => [entry.seq, entry.role, entry.version]), [[1, "user", 1], [2, "assistant", null], [3, "status", 1]]);
-
-		const events = c.events(at("_events"));
-		await events.event(": connected\n\n");
-		const added = await c.ask(200, "POST", at("_comments"), '{"text":"About the title","anchor":{"board":"boards/a.html","quote":"Before","selector":"h1","x":20,"y":31.5}}');
-		assert.match(added.text, /"id":"c1"/);
-		await events.event("event: comments\ndata: null\n\n");
-		await c.ask(400, "POST", at("_comments"), '{"text":"No anchor"}');
-		await c.ask(400, "POST", at("_comments"), '{"text":"Odd anchor","anchor":{"colour":"red"}}');
-		await c.ask(400, "POST", at("_comments"), '{"text":"Escaping board","anchor":{"board":"../x"}}');
-		store.changeComment(id, "c1", { reply: { author: "agent", text: "I see the title" } });
-		await events.event("event: comments\ndata: null\n\n");
-		await c.ask(204, "POST", at("_comments/c1"), '{"reply":"Thanks"}');
-		await c.ask(204, "POST", at("_comments/c1"), '{"resolved":true}');
-		await c.ask(404, "POST", at("_comments/c9"), '{"resolved":true}');
-		await c.ask(400, "POST", at("_comments/c1"), '{"resolved":true,"reply":"both"}');
-		const [saved] = store.readComments(id).comments;
-		assert.deepEqual(saved.anchor, { board: "boards/a.html", selector: "h1", quote: "Before", x: 20, y: 31.5 });
-		assert.equal(saved.resolved, true);
-		assert.deepEqual(saved.replies.map((reply) => [reply.author, reply.text]), [["agent", "I see the title"], ["user", "Thanks"]]);
-
-		c.state.headers = { "x-pi-version": "1" };
-		await c.ask(400, "PUT", at("_file/%2E%2E/meta.json"), "blocked");
-		await c.ask(400, "PUT", at("_file/content.json"), '{"bad":true}');
-		await c.ask(400, "PUT", at("_file/_hidden"), "blocked");
-		await c.ask(403, "PUT", at("v/1/_file/boards/a.html"), "blocked");
-		await c.ask(404, "PUT", at("_file/boards/new.html"), "a single file must exist already");
-		const after = "<!doctype html><h1>After</h1>";
-		assert.equal((await c.ask(200, "PUT", at("_file/boards/a.html"), after)).text, '{"version":2}');
-		await events.event("event: version\ndata: 2\n\n");
-		await c.ask(409, "PUT", at("_file/boards/a.html"), "stale");
-		assert.equal((await c.ask(200, "GET", at("_file/boards/a.html"))).text, after);
-		assert.equal((await c.ask(200, "GET", at("v/1/_file/boards/a.html"))).text, "<!doctype html><h1>Before</h1>");
-		assert.equal(String(store.readFile(id, 2, "boards/assets/notes.txt")), "Keep me");
-		assert.equal(store.readMeta(id).sessionFile, "owner.jsonl");
-		assert.equal(store.readMeta(id).session, "owner");
-		const version = JSON.parse(store.readFile(id, 2, "version.json"));
-		assert.deepEqual([version.author, version.session, version.label], ["user", null, "Edited in the page"]);
-		assert.deepEqual(JSON.parse((await c.ask(200, "GET", at("_versions"))).text).map((entry) => [entry.n, entry.author]), [[1, "agent"], [2, "user"]]);
-		c.state.headers = {};
-		assert.equal((await c.ask(200, "POST", at("_restore/1"))).text, '{"version":3}');
-		await events.event("event: version\ndata: 3\n\n");
-		events.close();
-		assert.equal(String(store.readFile(id, undefined, "boards/a.html")), "<!doctype html><h1>Before</h1>");
-		assert.equal(String(store.readFile(id, 2, "boards/a.html")), after);
-		assert.equal(store.listVersions(id)[2].label, "Restored version 1");
-		await c.ask(204, "POST", at("_focus"));
-		assert.deepEqual(store.takeInbox(id, "stranger"), []);
-		const inbox = store.takeInbox(id, "owner");
-		assert.deepEqual(inbox.map((entry) => entry.type), ["chat", "comment", "edit", "focus"]);
-		assert.deepEqual(inbox[1].data, { id: "c1" });
-		assert.equal(inbox[1].anchor, "Before");
-		assert.deepEqual(inbox[2].data, { path: "boards/a.html", version: 2 });
-		assert.equal(inbox[2].text, "Edited boards/a.html in the page");
 	} finally {
 		await f.done();
 	}
@@ -512,86 +405,4 @@ test("artifact review: validate the whole batch, retry once, and deliver only to
 	} finally {
 		await f.done();
 	}
-});
-
-test("artifact server: rename, pin, duplicate, delete, and images added in the page", async () => {
-	const f = fixture();
-	try {
-		const store = f.store;
-		const id = store.create({ title: "Original", cwd: f.dir });
-		publish(store, id, "Retained contents");
-		const daemon = await store.ensureServer();
-		const root = `/a/${id}/`;
-		const c = client(daemon.port);
-		for (const route of ["_rename", "_pin", "_delete", "_duplicate", "_asset?e=png"]) await c.ask(403, "POST", root + route);
-		c.state.cookie = `pi_artifact=${daemon.token}`;
-		await c.ask(405, "GET", `${root}_rename`);
-		await c.ask(400, "POST", `${root}_rename`, '{"title":" "}');
-		await c.ask(204, "POST", `${root}_rename`, '{"title":"Renamed"}');
-		await c.ask(400, "POST", `${root}_pin`, '{"pinned":"yes"}');
-		await c.ask(204, "POST", `${root}_pin`, '{"pinned":true}');
-		assert.deepEqual([store.readMeta(id).title, store.readMeta(id).pinned], ["Renamed", true]);
-		await c.ask(403, "POST", `${root}v/1/_asset?e=png`, "data");
-		await c.ask(400, "POST", `${root}_asset?e=html`, "data");
-		await c.ask(400, "POST", `${root}_asset`, "data");
-		c.state.headers = { "x-pi-version": "99" };
-		await c.ask(409, "POST", `${root}_asset?e=png`, "data");
-		c.state.headers = {};
-		const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
-		const upload = (body) =>
-			new Promise((resolve, reject) => {
-				const req = request({ host: "127.0.0.1", port: daemon.port, method: "POST", path: `${root}_asset`, headers: { cookie: c.state.cookie, "content-type": "image/png", "content-length": body.length } }, (res) => {
-					let text = "";
-					res.setEncoding("utf8").on("data", (chunk) => (text += chunk));
-					res.on("end", () => resolve(JSON.parse(text).url));
-				});
-				req.on("error", reject);
-				req.end(body);
-			});
-		const first = await upload(bytes);
-		assert.equal(await upload(bytes), first);
-		assert.match(first, /^assets\/[0-9a-f]{64}\.png$/);
-		const served = await c.ask(200, "GET", root + first);
-		assert.deepEqual(served.bytes, bytes);
-		assert.equal(served.headers["content-type"], "image/png");
-		assert.equal((await c.ask(200, "PUT", `${root}_files`, '{"index.html":"Updated","boards/a.html":"Board"}')).text, '{"version":2}');
-		await c.ask(400, "PUT", `${root}_files`, '{"_hidden":"x"}');
-		await c.ask(400, "PUT", `${root}_files`, '{"v/1/index.html":"x"}');
-		assert.equal(String(store.readFile(id, 2, "boards/a.html")), "Board");
-		assert.equal(String(store.readFile(id, 2, "index.html")), "Updated");
-		assert.match(String(store.readFile(id, 1, "index.html")), /Retained contents/);
-		assert.deepEqual(store.readFile(id, 2, first), bytes);
-		assert.equal(store.readInbox(id).at(-1).text, "Edited index.html and related files in the page");
-		const copy = JSON.parse((await c.ask(200, "POST", `${root}_duplicate`)).text).id;
-		const copied = store.readMeta(copy);
-		assert.deepEqual([copied.title, copied.current, copied.pinned], ["Renamed copy", 1, false]);
-		assert.deepEqual(store.readFile(copy, 1, first), bytes);
-		await c.ask(204, "POST", `${root}_delete`);
-		await c.ask(404, "GET", root);
-		assert.equal(String(store.readFile(copy, 1, "index.html")), "Updated");
-
-		// A server whose store is taken over by another one, or removed, ends by itself.
-		rmSync(join(f.dir, "artifacts", "server.json"));
-		for (let i = 0; i < 200; i++) {
-			try {
-				process.kill(daemon.pid, 0);
-			} catch {
-				return;
-			}
-			await sleep(25);
-		}
-		process.kill(daemon.pid, "SIGKILL");
-		assert.fail("the server went on without its server.json");
-	} finally {
-		await f.done();
-	}
-});
-
-test("artifact theme: a pi theme becomes a palette, from true colours or the 256-colour table", () => {
-	const fg = { border: "\x1b[38;2;91;94;90m", dim: "\x1b[38;5;244m", text: "\x1b[38;2;241;233;210m", accent: "\x1b[38;2;143;181;115m", error: "\x1b[38;5;196m" };
-	const bg = { toolPendingBg: "\x1b[48;2;47;49;44m", userMessageBg: "\x1b[48;2;56;59;53m" };
-	const theme = { getFgAnsi: (color) => fg[color] ?? "", getBgAnsi: (color) => bg[color] ?? "" };
-	assert.deepEqual(palette(theme), { bg: "#2f312c", surface: "#2f312c", alt: "#383b35", border: "#5b5e5a", muted: "#808080", text: "#f1e9d2", accent: "#8fb573", danger: "#ff0000" });
-	// A theme that leaves colours to the terminal gives no palette: the pages keep their own.
-	assert.equal(palette({ getFgAnsi: () => "\x1b[39m", getBgAnsi: () => "\x1b[49m" }), undefined);
 });

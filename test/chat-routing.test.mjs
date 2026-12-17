@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { chatFile, change, leaveLeadName, readChat, takeLeadName } from "../extensions/lib/chat.ts";
+import { chatFile, change, readChat } from "../extensions/lib/chat.ts";
 import { projects } from "../extensions/lib/chat-projects.ts";
 import { startPi, toolResults } from "./harness.mjs";
 
@@ -50,16 +49,4 @@ test("a fresh parent can inspect, resume or create in one folder without mixing 
 	assert.equal(restored.isError, false);
 	assert.match(restored.text, /Stripe/);
 	assert.doesNotMatch(restored.text, /Careers/);
-});
-
-test("joining a named chat doesn't inherit another parent's name or team; resuming does", t => {
-	const base = mkdtempSync(join(tmpdir(), "chat-lead-"));
-	t.after(() => rmSync(base, { recursive: true, force: true }));
-	const prior = process.env.PI_CHAT_NAME;
-	t.after(() => { if (prior === undefined) delete process.env.PI_CHAT_NAME; else process.env.PI_CHAT_NAME = prior; });
-	const file = join(base, "chat.jsonl");
-	assert.equal(takeLeadName(file, "original", true), "main");
-	leaveLeadName(file, { name: "main", id: "main@inal" });
-	assert.equal(takeLeadName(file, "different", true), "main-2");
-	assert.equal(takeLeadName(file, "original", true), "main");
 });

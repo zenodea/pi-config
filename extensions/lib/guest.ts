@@ -12,13 +12,19 @@
  *   agy      loads hooks from a workspace folder's .agents/, so the child's own folder is added as one.
  *            It is woken by typing into its tab, only while its input line is empty
  *
+ * A child whose profile names its skills sees only those. Each program's own list is switched off, for
+ * this child only, and the profile's is written into the role prompt: claude is denied its Skill tool
+ * (what the user types after / still works), codex leaves its list out, and agy, which has no such
+ * switch, is given the names of the skills to leave out.
+ *
  * Nothing is written into the user's own settings of any of them.
  */
 
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { copySkills, type Skill, skillList } from "./worker-skills.ts";
 
 export const GUESTS = ["claude", "codex", "agy"] as const;
 export type Guest = (typeof GUESTS)[number];
@@ -51,6 +57,25 @@ function commitDirs(worktree: string): string[] {
 	}
 }
 
+/** The skills Antigravity would find by itself. It hides one by the name of its folder. */
+function agySkills(cwd: string): string[] {
+	const above: string[] = [];
+	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+		above.push(dir);
+		if (dir === dirname(dir)) break;
+	}
+	const own = join(homedir(), ".gemini");
+	const folders = [join(own, "antigravity-cli", "builtin", "skills"), join(own, "config", "skills"), join(homedir(), ".agents", "skills"), ...above.flatMap((dir) => [join(dir, ".agents", "skills"), join(dir, ".agent", "skills")])];
+	const names = folders.flatMap((folder) => {
+		try {
+			return readdirSync(folder);
+		} catch {
+			return [];
+		}
+	});
+	return [...new Set(names)].sort();
+}
+
 export interface GuestStart {
 	harness: Guest;
 	/** The child's own folder, removed when it is gone. */
@@ -63,13 +88,17 @@ export interface GuestStart {
 	effort?: string;
 	/** Whether the user trusts this project in pi: then the child does not ask again. */
 	trusted: boolean;
+	/** The only skills it may see. Left out, it has those the user has in that program. */
+	skills?: Skill[];
 	/** The child's worktree and the main checkout it belongs to, where codex looks for trust. */
 	worktree?: { path: string; root: string };
 }
 
 /** Writes what the child needs into its folder, and returns the command for its tab. */
 export function guestCommand(start: GuestStart): string[] {
-	const { harness, files, promptFile, chat, model, effort } = start;
+	const { harness, files, promptFile, chat, model, effort, skills } = start;
+	const skillsDir = join(files, "skills");
+	if (skills) appendFileSync(promptFile, skillList(copySkills(skills, skillsDir)));
 	const launcher = join(files, "pi-chat");
 	const node = /^node(\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : "node";
 	const env = { PI_CHAT_FILE: chat.file, PI_CHAT_ID: chat.id, PI_CHAT_PARENT: chat.parent, PI_CHAT_STATE: files, PI_CHAT_FROM: String(chat.from), PI_CHAT_HARNESS: harness };
@@ -91,6 +120,7 @@ export function guestCommand(start: GuestStart): string[] {
 		writeFileSync(
 			settings,
 			JSON.stringify({
+				...(skills ? { permissions: { deny: ["Skill"], allow: [`Read(/${skillsDir}/**)`] } } : {}),
 				hooks: {
 					// The watcher wakes it for a message that arrives while it is idle. One is started wherever a run
 					// can be seen to go on, because a run that is interrupted ends without the stop that would start one.
@@ -121,6 +151,7 @@ export function guestCommand(start: GuestStart): string[] {
 // Its update question would wait for an answer in a tab nobody looks at.
 			"-c",
 			"check_for_update_on_startup=false",
+			...(skills ? ["-c", "skills.include_instructions=false"] : []),
 			// As a table: -c takes a quoted path in the key itself for something else.
 			...(start.trusted ? ["-c", `projects={${[start.cwd, ...(start.worktree ? [start.worktree.root] : [])].map((dir) => `${toml(dir)}={trust_level="trusted"}`).join(",")}}`] : []),
 			...hook("SessionStart", "start"),
@@ -139,6 +170,7 @@ export function guestCommand(start: GuestStart): string[] {
 	const run = (kind: string) => [{ type: "command", command: command(kind) }];
 	mkdirSync(join(files, ".agents"), { recursive: true });
 	writeFileSync(join(files, ".agents", "hooks.json"), JSON.stringify({ "pi-chat": { SessionStart: run("start"), PreInvocation: run("invocation"), Stop: run("stop") } }));
+	if (skills) writeFileSync(join(files, ".agents", "skills.json"), JSON.stringify({ exclude: agySkills(start.cwd) }));
 	// --settings replaces a key for this session, so it starts from what the user has there.
 	let own: { trustedWorkspaces?: string[]; permissions?: { allow?: string[] } } = {};
 	try {

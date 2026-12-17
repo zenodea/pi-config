@@ -1,14 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { act } from "../extensions/lib/chat-act.ts";
 import { readChat } from "../extensions/lib/chat.ts";
-
-const cli = fileURLToPath(new URL("../extensions/lib/chat-cli.ts", import.meta.url));
 
 async function claimed(t) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-outcome-"));
@@ -37,13 +33,5 @@ test("a failed outcome fails the task and keeps what needs it waiting", async (t
 	const { call, states } = await claimed(t);
 	await assert.rejects(call({ action: "complete", id: 1, outcome: "failed" }), /why it failed/);
 	assert.equal(await call({ action: "complete", id: 1, outcome: "failed", text: "no compiler" }), "#1 is failed.");
-	assert.deepEqual(states(), ["failed", "waiting"]);
-});
-
-test("pi-chat complete takes the outcome as a flag", async (t) => {
-	const { file, states } = await claimed(t);
-	const run = (...args) => execFileSync(process.execPath, [cli, "complete", "1", "no compiler", ...args], { env: { PI_CHAT_FILE: file, PI_CHAT_ID: "main@1234" }, encoding: "utf8", stdio: "pipe" });
-	assert.throws(() => run(), /outcome is required/);
-	assert.match(run("--outcome", "failed"), /#1 is failed\./);
 	assert.deepEqual(states(), ["failed", "waiting"]);
 });

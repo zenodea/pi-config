@@ -31,13 +31,14 @@ Tools the agent gets:
 | Extension | What it adds |
 |---|---|
 | `subagent.ts` | Named child agents, each a pi in its own Rex tab that I can watch and type into: message, wait, status, stop, close. Optional git worktree per child, model tiers, profiles from `agents/*.md`. A child can start children of its own, and closing one closes those it started. `/agents` lists them and goes to one's tab. With `harness: "claude"`, `"codex"` or `"agy"` the child is Claude Code, Codex or Antigravity on my login there instead of pi: it gets a `pi-chat` command and hooks that tie it into the chat, so it hears what it is told, reports, and is woken while idle, the same as a pi child. Model and effort can be chosen for all four. The first Codex child asks in its tab to review hooks: choose **Trust all** once. Needs Rex. |
-| `best-of.ts` | `/best-of 3 <task>` has several subagents (two to eight, three without a number) try the same task, each in its own worktree and branch. pi runs the same check on all of them, puts screenshots side by side when there is something to see, says which it would pick and asks me. It merges only the one I choose; the other branches stay. To compare programs, say so in the task: "one each on pi, claude and codex". Needs Rex and a git repository. |
+| `best-of.ts` | `/best-of 3 <task>` has several subagents (two or more, three without a number) try the same task, each in its own worktree and branch. Each worker runs the same agreed check and reports its approach, commit, results, tradeoffs and how to try it. Pi compares them, puts matching screenshots side by side, and asks which to keep. It merges only the one I choose and checks the combined result; the other branches stay. To compare programs, say so in the task: "one each on pi, claude and codex". Needs Rex and a git repository. |
 | `chat.ts` | The chat every session and subagent in a project shares, one file per project. It has channels: everyone is in `#main`, a subagent that starts its own subagents shares a team channel with them, and agents make more. Say something in a channel, where the tags in the text decide who is told now (`@name`, `@everyone` for the channel's members, `@children`, `@siblings`, `@parent`) and a message without a tag tells nobody; the answer says who has it and who has not confirmed yet. Send a direct message that only the two of you find and write in, reply, and plan, claim, complete or block tasks, which only a channel's members change. What a session is told arrives in its conversation by itself. What agents tell each other shows in my transcript as one dim line each (ctrl+o opens it). `/chat` is my side of it, a screen of its own inside pi laid out like Slack: channels and direct messages on the left, the open channel's messages on the right, and a message's thread when I open it. `/chat @name text` says something without opening it. |
 | `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. Every quickstart asks the designer (including a delegated worker) to read and apply the best-fitting Emil skill in `~/Work/internal/.pi/skills/`. It includes a fallback layout brief when those authoring references aren’t installed. A free page gets pi's stylesheet (`/_base.css`), a small change is a few `edits` instead of a rewrite, and what fails in a page in my browser is told to the session. `/artifacts` lists them. |
 | `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
 | `web.ts` | `web_search` and `web_fetch`. |
 | `bash-output.ts` | Wraps Pi’s `bash` tool. Over 30,000 characters, the agent gets the first and last 1,000 characters and a private temporary file containing the full output. `maxChars` sets a different inline budget for one call. `!` and `!!` are unchanged. |
 | `figure.ts` | Draws HTML as a picture in the transcript, in the theme’s colors. It needs Chromium or Chrome and ImageMagick (`magick`). A model that takes images is sent a half-size copy with every request while the figure is in the context, so it can correct what it drew. A figure in a chat message (`chat.ts`) is for me: other agents get the text and a note that there is a picture. |
+| `go-on.ts` | When a reply stops at a colon with nothing after it, asks the agent once to carry on. |
 | `graph.ts` | A graph board in the artifact workspace where I draw how I think something works. pi answers YES or NO, marks what is wrong on the board and adds what is missing; the line at the bottom talks to the session. `/graph <topic>`, `/graph check` |
 | `todo.ts` | The agent's task list, in a panel above the prompt. `/todos` |
 | `ask.ts` | Lets the agent ask me a question with options. |
@@ -98,10 +99,15 @@ In normal mode, `[`, `]`, `{`, or `}` enters reading mode even with an unfinishe
 
 ## Chat projects and workers
 
+By default, a worker gets a whole problem, its scope and a way to check the result. It chooses how to do the work, talks to peers, tests and fixes its part, and can ask for a fresh review. A Pi worker with the `subagent` tool can start its own team; a worker without it can ask in chat. There is no configured ceiling on project workers or on how many workers they can start. Each uses a terminal tab, memory and model quota.
+
+The parent uses the worker’s report (result, checks, open issues) rather than repeating each step. It resolves decisions across tasks, investigates missing or conflicting evidence, makes sure tricky or sensitive changes get independent review, and checks that the parts work together. These are instructions, not new permissions or enforced steps. Say “do this yourself” or “run each check again yourself” to change the workflow for a task.
+
 Pi sessions in the same folder need not share a chat. When a parent first needs chat or workers, it can list local projects, resume one by ID when the request matches its unfinished work, or create a new named project. It should ask rather than guess between plausible matches. A resumed Pi session remembers its choice; children inherit it, including from another checkout. Joining a project does not claim any tasks or revive closed tabs. Old folder chats remain available in place.
 
-- `/chat` (Alt+C) lists open tasks under their channel. Click a task or press Enter on it to open its thread. `▶` means work is in progress. Finished tasks stay listed until you read them, and return if someone replies later.
-- A channel’s `●` count includes its threads. Opening the channel reads its posts, not its tasks or replies. Open each thread or DM to clear its own count. Previewing or scrolling doesn’t mark anything read.
+- `/chat` (Alt+C) shows a channel’s tasks among its messages. Click one, or press Enter on it, to open its thread. `▶` means work is in progress.
+- A worker’s name is in its own color wherever it stands, also under the task it has (`omp is on it`). The **Agents** list in the sidebar shows each worker’s profile after its name, unless the two are the same.
+- A channel’s `●` count is its new posts, tasks and results, plus replies in threads where you wrote or were named. Opening the channel clears all but those replies; open the thread or DM to clear them. Previewing or scrolling doesn’t mark anything read.
 - `/project list` shows this folder's projects. Previewing one does not join it. Use the picker or `/project join <id>` to switch, or `/project new <name>` to create one. A parent with open tasks or workers stays in its project; start another Pi session for unrelated work.
 - `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. Active work, pending input, unsent drafts, open tasks, live descendants, unmerged commits or local changes keep the tab open. Unchanged copies of the parent's edits don't count as worker changes. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code, Codex and Antigravity tabs still need manual closure because Pi can't reliably inspect their editor state.
 - Once a day a Pi session removes worker checkouts that nobody used for 7 days. It keeps one when its tab is open, a process works in it, its last commit is on no branch, or it has an edit or an ignored file (such as `.env`) that exists nowhere else. Branches are never deleted. `<agentDir>/worktree-clean/last.json` says what went and why the rest stayed. To only look: `node extensions/lib/worktree-clean.ts ~/.pi/agent --dry-run`.
@@ -167,6 +173,21 @@ in a trusted project):
 Everything but the description may be left out. `harness` is `pi` unless it says
 `claude`, `codex` or `agy`; `model` and `effort` (`thinking` means the same)
 apply to all four, `tools` and `max_turns` only to pi.
+
+`skills: emil-ui-review, db-*` gives a worker its own skills: it sees these and
+no others, in every program. Name a skill by its folder, by a start with `*`, or
+by a path; `skills: []` means none. A start with `*` leaves out skills marked
+`disable-model-invocation`, so name those in full. Without the line it sees the skills any
+session there sees. Pi looks in the project's `.pi/skills` and `.agents/skills`
+(when it is trusted), in `~/.pi/agent/skills`, in `~/.agents/skills`, and then in
+the folders of `subagentSkillFolders` in `settings.json`. It says so when one is
+not found, and starts the worker without it. Claude Code, Codex and Antigravity
+get copies and a list in their instructions, with their own skill list switched
+off for that worker. Skills inside an Antigravity plugin stay visible.
+
+In this repo `frontend` has the Emil design skills, `reviewer` `emil-ui-review`,
+`writer` `emil-unslop-writing` and `debugger` `emil-performance`. The skills
+themselves are not in the repo.
 
 ## Check and test
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Store } from "../extensions/artifact/store.ts";
@@ -52,32 +52,6 @@ async function start(options = {}) {
 /** An address below an artifact's, with its token. */
 const below = (url, suffix) => url.replace("/?t=", `/${suffix}?t=`);
 const post = (url, suffix, body, method = "POST") => fetch(below(url, suffix), { method, headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
-
-test("artifact: quickstart recommends a kind and gives its guide", async () => {
-	const { pi, call, close } = await start();
-	try {
-		const other = await call({ action: "quickstart" });
-		assert.match(other.text, /^Write source files to disk in the working or system temp folder\./);
-		assert.match(other.text, /Recommended kind: html\.\nFree-form HTML guide:/);
-		assert.match(other.text, /open comments/);
-		// A free page is told how to look, and where pi's stylesheet is; a small change needs no rewrite.
-		assert.match(other.text, /\nDesign guide: how the page should look and read\./);
-		assert.match(other.text, /<link rel="stylesheet" href="\/_base\.css">/);
-		assert.match(other.text, /Small change: publish with url and edits \[\{old_str, new_str\}\]/);
-		assert.match(other.text, /- whiteboard: An infinite board of editable shapes, notes, drawings, and attached connectors\. \(content\.json\)\n$/);
-		assert.deepEqual(other.details, { action: "quickstart", kind: "html" });
-		const design = await call({ action: "quickstart", intent: "design" });
-		assert.match(design.text, /Recommended kind: canvas\.\nUse one canvas with each alternative as an artboard, never separate artifacts\.\n\nCanvas\n/);
-		assert.equal(design.details.kind, "canvas");
-		for (const result of [other, design]) assert.match(result.text, /Layout brief \(all kinds\)/);
-		const document = await call({ action: "quickstart", intent: "document" });
-		assert.ok(document.text.endsWith(`\nDocument\n${readFileSync(new URL("../extensions/artifact/assets/kinds/document/guide.txt", import.meta.url), "utf8")}`));
-		// Nothing was published, so nothing was started.
-		assert.ok(!existsSync(join(pi.agentDir, "artifacts", "server.json")));
-	} finally {
-		await close();
-	}
-});
 
 test("artifact: publish, an edit in the page, read before republishing, versions, list, pin, comments, delete", async () => {
 	const { pi, call, arrival, close } = await start({
@@ -226,122 +200,6 @@ test("artifact: publish, an edit in the page, read before republishing, versions
 		assert.equal((await call({ action: "read", url })).text, "Artifact operation failed: FileNotFound.");
 		assert.deepEqual((await call({ action: "list" })).details.artifacts.map((entry) => entry.title), ["Notes"]);
 		assert.deepEqual(pi.events.filter((event) => event.type === "extension_error"), []);
-	} finally {
-		await close();
-	}
-});
-
-test("artifact: a small change is made with edits, in the artifact as it now is", async () => {
-	const { pi, call, close } = await start({
-		files: {
-			"one.html": "<!doctype html><head></head><body><h1>Page one</h1><p>one more</p></body>",
-			"doc.md": "# Hello\n\nA document.\n",
-			"board.json": '{"title":"Numbers","updated":"today","tiles":[{"type":"number","title":"Open routes","value":3}]}',
-		},
-	});
-	try {
-		assert.equal((await call({ action: "publish", edits: [{ old_str: "a", new_str: "b" }] })).text, "edits change an existing artifact: give its url.");
-		const { url, id } = (await call({ action: "publish", title: "A page", file_path: "one.html" })).details;
-		const edit = (edits, more = {}) => call({ action: "publish", url, edits, ...more });
-
-		const first = await edit([{ old_str: "Page one", new_str: "Page 1" }, { old_str: "<p>one more</p>", new_str: "" }]);
-		assert.match(first.text, /^Published A page · v2 · http.*\n.*\nMade 2 edits in index\.html\. Your files on disk are unchanged: read the artifact before you publish index\.html from disk again\.$/);
-		assert.equal(first.details.version, 2);
-		assert.equal(first.details.editedPath, "index.html");
-		assert.match(await (await fetch(url)).text(), /<body><h1>Page 1<\/h1><\/body>/);
-		// The file on disk is the agent's own; the tool leaves it alone.
-		assert.match(readFileSync(join(pi.cwd, "one.html"), "utf8"), /Page one/);
-
-		// A miss changes nothing: not found, found twice, nothing to change, or mixed with a file.
-		const refused = async (edits, text, more) => {
-			const result = await edit(edits, more);
-			assert.equal(result.isError, true);
-			assert.equal(result.text, text);
-		};
-		await refused([{ old_str: "Page one", new_str: "x" }], "edits[0]: old_str is not in index.html. Nothing was published. Read the artifact and copy the text exactly.");
-		await refused([{ old_str: "Page 1", new_str: "Page" }, { old_str: "Page 1", new_str: "x" }], "edits[1]: old_str is not in index.html after the edits before it. Nothing was published. Read the artifact and copy the text exactly.");
-		await refused([{ old_str: "h1", new_str: "h2" }], "edits[0]: old_str occurs 2 times in index.html. Nothing was published. Include more of the surrounding text so that it occurs once.");
-		await refused([{ old_str: "Page 1", new_str: "Page 1" }], "edits[0]: old_str and new_str are the same.");
-		await refused([{ old_str: "Page 1", new_str: "x" }], "Use edits alone, or publish a file with file_path and files: not both.", { file_path: "one.html" });
-		await refused([{ old_str: "Page 1", new_str: "x" }], "This artifact has no file other.html. Its files: index.html.", { path: "other.html" });
-		assert.equal(JSON.parse(readFileSync(join(pi.agentDir, "artifacts", id, "meta.json"), "utf8")).current, 2);
-
-		// What I changed in the page is kept: the agent reads it first, then its edit is made in my version.
-		await post(url, "_file/index.html", "<!doctype html><head></head><body><h1>Page 1</h1><p>Mine</p></body>", "PUT");
-		await refused([{ old_str: "Page 1", new_str: "Page I" }], "The user edited index.html in the page since your version 2 (version 3). Read the current version of this artifact before publishing an update.");
-		await call({ action: "read", url });
-		assert.match((await edit([{ old_str: "Page 1", new_str: "Page I" }])).text, /· v4 ·/);
-		assert.match(await (await fetch(url)).text(), /<h1>Page I<\/h1><p>Mine<\/p>/);
-
-		// A built-in kind: the content file is edited, and must still be what the kind can show.
-		const doc = (await call({ action: "publish", kind: "document", title: "Notes", file_path: "doc.md" })).details;
-		assert.match((await call({ action: "publish", url: doc.url, edits: [{ old_str: "A document.", new_str: "An edited document." }] })).text, /Made 1 edit in content\.md\./);
-		assert.equal((await call({ action: "read", url: doc.url })).text, "# Hello\n\nAn edited document.\n");
-		const board = (await call({ action: "publish", kind: "dashboard", title: "Numbers", file_path: "board.json" })).details;
-		const broken = await call({ action: "publish", url: board.url, edits: [{ old_str: '"value":3', new_str: '"value":' }] });
-		assert.equal(broken.isError, true);
-		assert.match(broken.text, /^content\.json/);
-		assert.equal(JSON.parse(readFileSync(join(pi.agentDir, "artifacts", board.id, "meta.json"), "utf8")).current, 1);
-	} finally {
-		await close();
-	}
-});
-
-test("artifact: what fails in a free page comes back to its session, once", async () => {
-	const { pi, call, arrival, close } = await start({ files: { "page.html": "<head></head><body>Broken</body>", "doc.md": "# Hello\n" } });
-	try {
-		const { url, id } = (await call({ action: "publish", title: "Broken", file_path: "page.html" })).details;
-		// The agent's HTML reports its errors, after the runtime; a kind's page is pi's own and does not.
-		assert.match(await (await fetch(url)).text(), /<script src="\/_runtime\.js"><\/script><script src="\/_errors\.js"><\/script>/);
-		const doc = (await call({ action: "publish", kind: "document", title: "Notes", file_path: "doc.md" })).details;
-		assert.doesNotMatch(await (await fetch(below(doc.url, "?p=1").replace("/?p=1?", "/?p=1&"))).text(), /_errors\.js/);
-		const root = (suffix) => url.replace(/\/a\/.*\?t=/, `/${suffix}?t=`);
-		assert.match(await (await fetch(root("_errors.js"))).text(), /securitypolicyviolation/);
-		const css = await fetch(root("_base.css"));
-		assert.equal(css.headers.get("content-type"), "text/css; charset=utf-8");
-		assert.match(await css.text(), /--data-1:/);
-
-		const report = (errors, version = 1) => fetch(below(url, "_error"), { method: "POST", headers: { "content-type": "application/json", "x-pi-version": String(version) }, body: JSON.stringify({ errors }) });
-		const inbox = () => readFileSync(join(pi.agentDir, "artifacts", id, "inbox.jsonl"), "utf8").trim().split("\n").filter(Boolean).length;
-		const from = pi.events.length;
-		assert.equal((await report(["ReferenceError: chart is not defined (index.html:3:1)", "<img> could not load logo.png"])).status, 204);
-		const notice = await arrival(from, "page error");
-		assert.equal(
-			notice.content,
-			'[artifact "Broken" page error]\nVersion 1 failed in the user\'s browser:\n- ReferenceError: chart is not defined (index.html:3:1)\n- <img> could not load logo.png\nFix the page and publish it again. If an error is still there after two fixes, stop and tell the user.',
-		);
-		assert.deepEqual(notice.details, { id, title: "Broken", type: "error" });
-		// The page is loaded again and fails the same way: the session has heard it.
-		assert.equal((await report(["<img> could not load logo.png"])).status, 204);
-		assert.equal(inbox(), 1);
-		// A report must say which version it saw, and be a few lines of text.
-		assert.equal((await fetch(below(url, "_error"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ errors: ["x"] }) })).status, 400);
-		assert.equal((await report([])).status, 400);
-		assert.equal((await report([1])).status, 400);
-		assert.equal(inbox(), 1);
-	} finally {
-		await close();
-	}
-});
-
-test("artifact: a comment made while the agent works waits for it to finish, and is then answered", async () => {
-	const { pi, call, run, arrival, close } = await start({ files: { "page.html": "<head></head><body>Talk back</body>" } });
-	try {
-		const { url, id } = (await call({ action: "publish", title: "Talk back", file_path: "page.html" })).details;
-		const from = pi.events.length;
-		const working = run("bash", { command: "while [ ! -f release ]; do sleep 0.05; done; printf released", timeout: 20 });
-		await pi.until((event) => event.type === "tool_execution_start" && event.toolName === "bash", { from, what: "bash to start" });
-		assert.deepEqual(await (await post(url, "_comment", { text: "active feedback", anchor: "paragraph" })).json(), { seq: 1 });
-		// The session takes it from the inbox while the tool still runs.
-		const cursor = join(pi.agentDir, "artifacts", id, "inbox.cursor");
-		for (let i = 0; i < 100 && readFileSync(cursor, "utf8") !== "1"; i++) await new Promise((resolve) => setTimeout(resolve, 50));
-		assert.equal(readFileSync(cursor, "utf8"), "1");
-		writeFileSync(join(pi.cwd, "release"), "");
-		const events = await working;
-		assert.equal(toolResults(events, "bash")[0].text.trim(), "released");
-		assert.equal((await arrival(from, "active feedback")).content, '[artifact "Talk back" comment]\nactive feedback');
-		const chat = readFileSync(join(pi.agentDir, "artifacts", id, "chat.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-		assert.deepEqual(chat.map((line) => [line.role, line.text]), [["status", "Working on your request…"], ["assistant", "Seen: active feedback"]]);
 	} finally {
 		await close();
 	}

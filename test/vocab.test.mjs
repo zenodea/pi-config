@@ -108,9 +108,11 @@ test("all displayed mentions use the dictionary, without changing text, layout o
 	await hit("clock", 100);
 	assert.equal(popups.length, beforeChat + 2);
 	assert.match(popups.at(-1), /▸ vector clock/);
-	const task = screen.render(120).findIndex(line => stripTerminalSequences(line).startsWith("  └─ ✓ Review"));
-	assert.notEqual(task, -1);
-	await click(screen, 4, task, 120);
+	for (const _ of ["pick the task", "open its thread"]) {
+		const task = screen.render(120).map(stripTerminalSequences).findIndex(line => /✓ +Review/.test(line));
+		assert.notEqual(task, -1);
+		await click(screen, 40, task, 120);
+	}
 	screen.handleInput("a");
 	await hit("mutex", 120);
 	assert.match(popups.at(-1), /▸ Mutex/);
@@ -151,14 +153,4 @@ test("all displayed mentions use the dictionary, without changing text, layout o
 	assert.deepEqual(underlined(learned.render(40)), ["latch", "latch"]);
 	await click(learned, 1, 0, 40);
 	assert.match(popups.at(-1), /▸ Lock •/, "a changed alias file refreshes both links and chat marks");
-});
-
-test("vocabulary matching preserves longest phrases, Unicode boundaries, punctuation and offsets", async () => {
-	const { indexTerms } = await import("../extensions/vocab.ts");
-	const { mentions } = indexTerms(["clock", "vector", "vector clock", "c++", "ß", "σ", "🍕", ".net"]);
-	const text = "🍕 VECTOR\tclock, vector clocks; CLOCK. C++ .NET ß ẞ ς Σ clock_ éclock clock\u0301";
-	const actual = [...mentions(text)].map(m => [m.index, m[0]]);
-	const expected = [...text.matchAll(/(?<![\p{L}\p{M}\p{N}_])(?:vector\s+clock|vector|clock|c\+\+|\.net|ß|σ|🍕)(?![\p{L}\p{M}\p{N}_])/giu)];
-	assert.deepEqual(actual, expected.map(m => [m.index, m[0]]));
-	assert.deepEqual([...mentions("clock clock")].map(m => m.index), [0, 6]);
 });

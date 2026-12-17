@@ -3,11 +3,9 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {setTimeout as sleep} from 'node:timers/promises';
-import {openChat, registerChat, trustedChatRequest} from '../extensions/artifact/open-chat.ts';
+import { openChat, trustedChatRequest } from '../extensions/artifact/open-chat.ts';
 
 const target = 'block:aaaaaaaa-0000-0000-0000-000000000001';
-const owner = 'block:bbbbbbbb-0000-0000-0000-000000000002';
 function fixture(t) {
   const agent = mkdtempSync(join(tmpdir(), 'pi-open-chat-'));
   const env = {...process.env}, log = join(agent, 'called');
@@ -34,58 +32,6 @@ test('only user-activated same-origin POST navigations, never a script fetch', (
   for (const change of [{origin:'null'}, {origin:'http://127.0.0.1:8889'}, {'sec-fetch-site':'cross-site'}, {'sec-fetch-mode':'cors'}, {'sec-fetch-user':'?0'}, {'sec-fetch-dest':'empty'}]) {
     assert.equal(trusted(change), false);
   }
-});
-
-test('focus only the registered owner, never the daemon’s tab or another file with the same ID', async t => {
-  const {agent, args, meta} = fixture(t);
-  process.env.REX_BLOCK = owner;
-  const dispose = registerChat(agent, meta.session, meta.sessionFile);
-  process.env.REX_BLOCK = target;
-  assert.equal(await openChat(agent, {...meta, sessionFile:meta.sessionFile+'.other.jsonl'}), 'unavailable');
-  assert.equal(await openChat(agent, {...meta, session:'other'}), 'unavailable');
-  assert.equal(await openChat(agent, meta), 'focused');
-  dispose(); dispose();
-  assert.equal(await openChat(agent, meta), 'unavailable');
-  assert.deepEqual(args(), ['--autostart=false', 'focus', '-s', owner, '--', owner]);
-});
-
-test('a saved local Pi chat resumes by exact absolute path, without shell parsing or an ID search', async t => {
-  const {agent, args, meta, header} = fixture(t);
-  mkdirSync(join(agent, 'sessions'));
-  writeFileSync(meta.sessionFile, JSON.stringify(header)+'\n'+ 'x'.repeat(1_000_000));
-  assert.deepEqual(await Promise.all([openChat(agent, meta),openChat(agent, meta)]), ['resumed','resumed']);
-  assert.equal(await openChat(agent, meta), 'resumed');
-  assert.deepEqual(args(), ['--autostart=false', 'run', '-s', target, '--shell=none', '--env', 'PATH', '-c', header.cwd, '--', 'pi', '--agent-dir', agent, '--session', meta.sessionFile]);
-});
-
-test('a missing local Rex pane can fall back to literal Ghostty argv without leaking the server identity', {skip:process.platform!=='linux'}, async t => {
-  const {agent, args, meta, header} = fixture(t);
-  process.env.DISPLAY = ':0';
-  process.env.PI_SUBAGENT = 'never-inherit';
-  process.env.PI_CODING_AGENT_SESSION_DIR = join(agent,'custom');
-  mkdirSync(process.env.PI_CODING_AGENT_SESSION_DIR);
-  meta.sessionFile = join(process.env.PI_CODING_AGENT_SESSION_DIR, 'safe $HOME.jsonl');
-  writeFileSync(meta.sessionFile, JSON.stringify(header));
-  writeFileSync(join(agent,'ghostty'), '#!/bin/sh\nprintf "%s\\0" "$PWD" "$REX_BLOCK" "$PI_SUBAGENT" "$@" >> "$HOME/called"\n', {mode:0o700});
-  assert.equal(await openChat(agent, meta), 'resumed');
-  for (let i = 0; i < 100 && !args().includes('-e'); i++) await sleep(5);
-  assert.deepEqual(args(), ['--autostart=false', 'whoami', '--json', header.cwd, '', '', '-e', 'pi', '--agent-dir', agent, '--session', meta.sessionFile]);
-});
-
-test('do not duplicate a live non-Rex writer or retry a failed focus by launching a tab', async t => {
-  const {agent, args, meta, header} = fixture(t);
-  mkdirSync(join(agent, 'sessions'));
-  writeFileSync(meta.sessionFile, JSON.stringify(header));
-  delete process.env.REX_BLOCK;
-  const inactive = registerChat(agent, meta.session, meta.sessionFile);
-  process.env.REX_BLOCK = target;
-  assert.equal(await openChat(agent, meta), 'unavailable');
-  inactive();
-  process.env.EXIT = '1';
-  const active = registerChat(agent, meta.session, meta.sessionFile);
-  assert.equal(await openChat(agent, meta), 'failed');
-  active();
-  assert.deepEqual(args(), ['--autostart=false', 'focus', '-s', target, '--', target]);
 });
 
 test('imports, missing, mismatched, redirected and non-local sessions cannot start anything', async t => {

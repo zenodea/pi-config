@@ -363,7 +363,6 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 				case "plan": {
 					const items = params.tasks ?? [];
 					if (!items.length) throw new Error("tasks is required");
-					if (items.length > 100) throw new Error("A plan holds at most 100 tasks");
 					const where = channel();
 					if (!inChannel(where)) throw new Error(`Only the members of #${where} can add tasks to it.`);
 					const keys = new Map<string, number>();

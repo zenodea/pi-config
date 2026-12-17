@@ -1,7 +1,7 @@
 // The chat as a screen of its own in pi, laid out the way Slack is. chat.ts opens it for
 // /chat over the whole terminal.
 //
-//   left     the channels with their open or unread tasks, then my direct messages, then
+//   left     the channels, then my direct messages, then
 //            a folded row for what agents say to each other directly, which opens when I go into it
 //   middle   the open channel: each message a block, with who said it in their colour, when,
 //            and all of what they said, as Markdown, with its picture under it when it has one;
@@ -17,7 +17,7 @@
 //   ctrl+j, ctrl+k  another channel; in a channel, another message; in a thread, another reply.
 //                   Nothing is picked to begin with, and the newest is in view: up picks the
 //                   newest and goes back from there, and down past the newest picks nothing again
-//   ctrl+l          in: the channel's messages, then the picked message's thread. A task row goes straight in
+//   ctrl+l          in: the channel's messages, then the picked message's thread
 //   ctrl+enter      the same, for what is picked: into the channel, the thread, the fold. Unlike
 //                   enter, it never sends what is typed
 //   ctrl+h          back out: thread, messages, channels
@@ -142,10 +142,10 @@ const VOCAB = shortcut("vocab", "alt+w");
 const BODY_ROW = /\x1b_chat:row:(\d+)\x07/g;
 
 /**
- * A row of the left column: a heading, a channel or one of its tasks, a direct message, or the fold that holds the direct
+ * A row of the left column: a heading, a channel, a direct message, or the fold that holds the direct
  * messages between agents, with how many there are. Headings are passed over.
  */
-type Place = { head: string; makes?: "channel" | "dm" } | { channel: string; task?: Thread } | { dm: Thread } | { fold: number } | { draft: string };
+type Place = { head: string; makes?: "channel" | "dm" } | { channel: string } | { dm: Thread } | { fold: number } | { draft: string };
 /** One thing said: a message, or a reply in its thread. */
 interface Said {
 	by: string;
@@ -225,8 +225,6 @@ export class ChatScreen implements Component, Focusable {
 	private readonly marks: Record<string, number>;
 	/** Keep the "new" divider where it was on entry, even after saving the read mark. */
 	private firstNew: number | undefined;
-	/** Backing out of a sidebar shortcut must not silently read its parent channel. */
-	private shortcutThread = false;
 	/** Where what is in the box was typed. */
 	private writing: string | undefined;
 	private closed = false;
@@ -301,8 +299,8 @@ export class ChatScreen implements Component, Focusable {
 		return this.side === "thread" ? this.stream()[this.message] : undefined;
 	}
 
-	private channelIndex(channel: string, taskId?: number): number {
-		return this.places.findIndex(row => "channel" in row && row.channel === channel && row.task?.id === taskId);
+	private channelIndex(channel: string): number {
+		return this.places.findIndex(row => "channel" in row && row.channel === channel);
 	}
 
 	/** Take the chat as it is now, keeping what is open. */
@@ -316,27 +314,18 @@ export class ChatScreen implements Component, Focusable {
 		const theirs = dms.filter((thread) => !membersOf(thread).includes("you"));
 		// A conversation that exists now is no draft any more.
 		if (this.draft && mine.some((thread) => membersOf(thread).includes(this.draft!))) this.draft = undefined;
-		const now = Date.now();
-		const channels: Place[] = [];
-		for (const channel of [MAIN, ...this.chat.channels.keys()]) {
-			channels.push({ channel });
-			for (const thread of this.chat.threads) {
-				if (!thread.task || thread.channel !== channel) continue;
-				if (isOpen(this.chat.state(thread, now)) || this.unread(thread)) channels.push({ channel, task: thread });
-			}
-		}
 		this.places = [
 			{ head: "Channels", makes: "channel" },
-			...channels,
+			...[MAIN, ...this.chat.channels.keys()].map((channel) => ({ channel })),
 			{ head: "" },
 			{ head: "Direct messages", makes: "dm" },
 			...mine.map((dm) => ({ dm })),
 			...(this.draft ? [{ draft: this.draft }] : []),
 			...(theirs.length ? [{ head: "" }, { fold: theirs.length }, ...(this.others ? theirs.map((dm) => ({ dm })) : [])] : []),
 		];
-		const found = "channel" in was ? this.channelIndex(was.channel, was.task?.id) : this.places.findIndex(row =>
+		const found = "channel" in was ? this.channelIndex(was.channel) : this.places.findIndex(row =>
 			("dm" in row && "dm" in was && row.dm.id === was.dm.id) || ("fold" in row && "fold" in was) || ("draft" in row && "draft" in was));
-		this.at = found !== -1 ? found : "channel" in was ? this.channelIndex(was.channel) : 1;
+		this.at = found !== -1 ? found : 1;
 		// The picked message stays picked while others arrive; with none picked, none is, and the newest shows.
 		this.message = picked === undefined ? -1 : this.stream().findIndex((thread) => thread.id === picked);
 		this.reply = Math.min(this.reply, this.open()?.replies.length ?? -1);
@@ -368,9 +357,13 @@ export class ChatScreen implements Component, Focusable {
 		return this.lastRead(`thread ${thread.id}`, thread.channel);
 	}
 
+	/** A post, and how a task ended, stand in the channel itself: seen there or in the thread. */
+	private postMark(thread: Thread): number {
+		return Math.max(this.threadMark(thread), this.lastRead(`channel ${thread.channel}`, thread.channel));
+	}
+
 	private newPost(thread: Thread): boolean {
-		const mark = this.threadMark(thread);
-		return this.isNew(thread, thread.task ? mark : Math.max(mark, this.lastRead(`channel ${thread.channel}`, thread.channel)));
+		return this.isNew(thread, this.postMark(thread));
 	}
 
 	private newReplies(thread: Thread): number {
@@ -383,11 +376,13 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	private newResult(thread: Thread): boolean {
-		return this.hasResult(thread) && thread.settled > this.threadMark(thread) && nameOf(thread.settledBy ?? "") !== "you";
+		return this.hasResult(thread) && thread.settled > this.postMark(thread) && nameOf(thread.settledBy ?? "") !== "you";
 	}
 
+	/** What a thread adds to its channel's count. Replies count only where I wrote or was named: what agents say to each other does not wait for me. */
 	private unread(thread: Thread): number {
-		return Number(this.newPost(thread)) + this.newReplies(thread) + Number(this.newResult(thread));
+		const mine = [thread, ...thread.replies].some((said) => nameOf(said.by) === "you" || said.to.includes("you"));
+		return Number(this.newPost(thread)) + Number(this.newResult(thread)) + (mine ? this.newReplies(thread) : 0);
 	}
 
 	/** Only the active destination is read, never a preview or the column beside a thread. */
@@ -413,21 +408,12 @@ export class ChatScreen implements Component, Focusable {
 			newest = Math.max(thread.replies.at(-1)?.seq ?? thread.seq, thread.settled);
 		} else {
 			const posts = this.stream();
-			if (entering) this.firstNew = posts.find(post => !post.task && this.newPost(post))?.seq;
-			newest = posts.at(-1)?.seq ?? 0;
+			if (entering) this.firstNew = posts.find(post => this.newPost(post) || this.newResult(post))?.seq;
+			newest = posts.reduce((last, post) => Math.max(last, post.seq, post.settled), 0);
 		}
 		if (newest > mark) {
 			this.marks[key] = newest;
 			this.actions.mark(this.marks);
-		}
-		// Keep the actual thread open when its now-read shortcut disappears.
-		if ("channel" in place && (place.task || thread?.task)) {
-			const row = thread?.task ? this.channelIndex(channel, thread.id) : -1;
-			if (row >= 0 && thread && isOpen(this.chat.state(thread, Date.now()))) this.at = row;
-			else {
-				if (row >= 0) this.places.splice(row, 1);
-				this.at = this.channelIndex(channel);
-			}
 		}
 	}
 
@@ -479,6 +465,18 @@ export class ChatScreen implements Component, Focusable {
 	private named(name: string): string {
 		const mark = HARNESS[this.chat.agents.get(name)?.harness ?? (this.chat.isLead(name) ? "pi" : "")];
 		return mark ? `${inked(this.theme, this.colorOf(name), mark)} ${name}` : name;
+	}
+
+	/** The profile a subagent was started with; nothing for me, for a pi I started myself, or when its name says it already. */
+	private roleOf(name: string): string {
+		const profile = this.chat.agents.get(name)?.profile ?? "";
+		return profile === name ? "" : profile;
+	}
+
+	/** An agent in the line under a task: its name in its colour, and in italics like the dim words around it. */
+	private inLine(name: string): string {
+		const ink = inked(this.theme, this.colorOf(name), name);
+		return this.theme.italic?.(ink) ?? ink;
 	}
 
 	private body(text: string, width: number, indent = 0): string[] {
@@ -539,13 +537,16 @@ export class ChatScreen implements Component, Focusable {
 		const { theme } = this;
 		const state = this.chat.state(thread, now);
 		const [mark, color] = MARK[state];
-		const through = thread.settledBy ? ` by ${nameOf(thread.settledBy)}` : "";
+		const ended = theme.fg(state === "failed" ? "error" : "dim", state);
+		const holder = thread.holder && nameOf(thread.holder);
 		const stands =
 			state === "blocked"
 				? theme.fg("warning", "waits for you") + (thread.options.length ? theme.fg("dim", `  ${thread.options.map((option, i) => `${i + 1} ${option}`).join("   ")}`) : "")
 				: state === "claimed" || state === "paused"
-					? theme.fg("dim", `${nameOf(thread.holder ?? "someone")} ${state === "paused" ? "is paused" : "is on it"}`)
-					: theme.fg(state === "failed" ? "error" : "dim", state === "completed" || state === "failed" ? `${state}${through}` : thread.to.length ? `for ${thread.to.join(", ")}` : "open");
+					? `${holder ? this.inLine(holder) : theme.fg("dim", "someone")}${theme.fg("dim", state === "paused" ? " is paused" : " is on it")}`
+					: state === "completed" || state === "failed"
+						? thread.settledBy ? `${ended}${theme.fg("dim", " by ")}${this.inLine(nameOf(thread.settledBy))}` : ended
+						: thread.to.length ? theme.fg("dim", "for ") + thread.to.map((name) => this.inLine(nameOf(name))).join(theme.fg("dim", ", ")) : theme.fg("dim", "open");
 		const lines = [this.who(thread.by, thread.at), `    ${badge(theme, color, mark)} ${theme.bold(thread.title)}  ${theme.fg("dim", `#${thread.id}`)}`, `        ${stands}`];
 		if (this.hasResult(thread)) lines.push(...this.body(thread.outcome, width - 4, 4));
 		if (thread.choice) lines.push(`        ${theme.fg("dim", `decided: ${thread.choice}`)}`);
@@ -641,7 +642,7 @@ export class ChatScreen implements Component, Focusable {
 			delete this.layout.messages;
 			return [this.theme.fg("dim", "    Nothing here yet.")];
 		}
-		const preview = this.side === "channels" && "channel" in this.place && !this.place.task;
+		const preview = this.side === "channels" && "channel" in this.place;
 		const picked = preview || this.message < 0 ? undefined : this.message;
 		return this.blocks(stream, i => {
 			const thread = stream[i]!;
@@ -758,7 +759,7 @@ export class ChatScreen implements Component, Focusable {
 	 * for what it is doing. Green: at work. Yellow: a task of its waits for my decision. Dim: stopped,
 	 * its tasks paused. Hollow: idle, and the pis I started, whose work the chat does not record.
 	 * Finished workers have a separate group below the active names. The current session comes first
-	 * in its group, in bold, marked "here". Both groups share the same height limit.
+	 * in its group, in bold, marked "here". A subagent's profile stands after its name. Both groups share the same height limit.
 	 */
 	private people(now: number, most: number): string[] {
 		const { theme } = this;
@@ -776,7 +777,8 @@ export class ChatScreen implements Component, Focusable {
 		for (const name of names) {
 			const agent = this.chat.agents.get(name);
 			const done = agent && this.chat.finished(agent, now);
-			const label = name === here ? theme.bold(this.named(name)) + theme.fg("dim", " here") : this.named(name);
+			const role = this.roleOf(name);
+			const label = (name === here ? theme.bold(this.named(name)) + theme.fg("dim", " here") : this.named(name)) + (role ? theme.fg("dim", `  ${role}`) : "");
 			const mark = done ? theme.fg("success", "✓") : dot(name);
 			(done ? finished : active).push(`  ${mark} ${label}`);
 		}
@@ -901,12 +903,6 @@ export class ChatScreen implements Component, Focusable {
 				const unread = unseen(this.chat, "you", row.dm).length;
 				const names = membersOf(row.dm).filter((name) => name !== "you").map((name) => this.named(name)).join(", ");
 				line = counted(`  ${names}`, unread, this.drafts.has(`@${row.dm.id}`) ? theme.fg("dim", "  ✎") : "");
-			} else if (row.task) {
-				const next = this.places[i + 1];
-				const branch = next && "channel" in next && next.task ? "├─" : "└─";
-				const [mark, color] = MARK[this.chat.state(row.task, now)];
-				const label = `  ${theme.fg("dim", branch)} ${theme.fg(color, mark)} ${row.task.title.replace(/\s+/g, " ")}`;
-				line = counted(label, this.unread(row.task), this.drafts.has(`thread ${row.task.id}`) ? theme.fg("dim", "  ✎") : "");
 			} else {
 				const threads = this.chat.threads.filter(one => one.channel === row.channel);
 				const waiting = threads.filter(one => one.task && this.chat.state(one, now) === "blocked").length;
@@ -1003,7 +999,7 @@ export class ChatScreen implements Component, Focusable {
 		}
 		this.at = index;
 		this.side = "channels";
-		this.message = "channel" in place && place.task ? this.stream().indexOf(place.task) : -1;
+		this.message = -1;
 		this.shift = { messages: 0, thread: 0 };
 		if (into) this.enter();
 	}
@@ -1075,7 +1071,6 @@ export class ChatScreen implements Component, Focusable {
 		const thread = this.stream()[index];
 		if (!thread) return;
 		const again = twice || (this.side === "messages" && this.message === index);
-		this.shortcutThread = again && this.side === "channels";
 		this.message = index;
 		this.side = again ? "thread" : "messages";
 		this.reply = -1;
@@ -1164,10 +1159,9 @@ export class ChatScreen implements Component, Focusable {
 		this.refresh();
 	}
 
-	/** A channel opens its messages. A task shortcut or DM opens the thread directly. */
+	/** A channel opens its messages. A DM opens the thread directly. */
 	private enter(): void {
 		if ("fold" in this.place) return this.fold();
-		if ("channel" in this.place && this.place.task) return this.pickMessage(this.message, true);
 		if ("dm" in this.place || "draft" in this.place) {
 			this.side = "thread";
 			this.reply = -1;
@@ -1277,7 +1271,7 @@ export class ChatScreen implements Component, Focusable {
 		const into = matchesKey(data, "ctrl+enter") || matchesKey(data, "ctrl+l") || matchesKey(data, "tab");
 		if (cancel || matchesKey(data, "ctrl+h")) {
 			// Out: from a thread to its channel's messages, from there (or a direct message) to the channels.
-			if (this.side !== "channels") this.side = this.side === "thread" && "channel" in place && !this.shortcutThread ? "messages" : "channels";
+			if (this.side !== "channels") this.side = this.side === "thread" && "channel" in place ? "messages" : "channels";
 			// A draft that was left without a first message is dropped.
 			if (this.side === "channels" && this.draft && !this.input.getExpandedText().trim()) {
 				this.draft = undefined;

@@ -22,7 +22,7 @@ Pi starts workers by itself when a job splits up or a risky change needs a secon
 | [`scout`](agents/scout.md), [`researcher`](agents/researcher.md) | Find the answer in the code, or on the web |
 | [`writer`](agents/writer.md), [`general`](agents/general.md) | Write what people read, or do what fits no other profile |
 
-A profile can also choose the program, model and effort. To add one, put a file in [`agents/`](agents) and run `./install.sh`. [How profiles work](docs/guide.md#settings-this-config-reads)
+A profile can also choose the program, model and effort, and which skills its worker sees. To add one, put a file in [`agents/`](agents) and run `./install.sh`. [How profiles work](docs/guide.md#settings-this-config-reads)
 
 When I want options, `/best-of 3 make the settings page easier to scan` has three workers try it separately. Pi compares the results, and I pick the one to merge.
 

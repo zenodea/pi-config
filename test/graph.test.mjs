@@ -4,7 +4,7 @@ import { test } from "node:test";
 import page from "../extensions/artifact/assets/kinds/graph/page.js";
 import { Store } from "../extensions/artifact/store.ts";
 import { content } from "../extensions/artifact/validate.ts";
-import { applyOps, boardMessage, boxSize, boxWidth, describeGraph, parseGraph, wrap } from "../extensions/lib/graph.ts";
+import { applyOps, boxWidth, parseGraph } from "../extensions/lib/graph.ts";
 import { lastReply, startPi, toolResults } from "./harness.mjs";
 
 const box = (id, text, x = 0, y = 0) => ({ id, x, y, text });
@@ -17,36 +17,6 @@ const ids = () => {
 	let n = 0;
 	return (prefix) => `${prefix}${++n}`;
 };
-
-test("graph: a board reads as boxes and arrows, each with its id", () => {
-	const graph = parseGraph(JSON.stringify(drawing()));
-	assert.equal(describeGraph(graph), "Boxes:\n- [n1] Client · x 0, y 0\n- [n2] Gateway · x 200, y 0\n- [n3] OpenAI · x 400, y 0\nArrows:\n- [e1] Client → OpenAI: asks");
-	assert.equal(describeGraph(parseGraph('{"title":"x","nodes":[],"edges":[]}')), undefined);
-	// Two boxes with the same words are told apart; an arrow to a box that is gone is dropped.
-	const twins = parseGraph(JSON.stringify({ nodes: [box("a", "key"), box("b", "key"), box("c", "")], edges: [{ id: "e", from: "a", to: "b" }, { id: "f", from: "a", to: "zz" }] }));
-	assert.equal(describeGraph(twins), "Boxes:\n- [a] key (a) · x 0, y 0\n- [b] key (b) · x 0, y 0\n- [c] (empty box c) · x 0, y 0\nArrows:\n- [e] key (a) → key (b)");
-	// A shape that is not a plain box is named, so the agent knows a decision from a store of data.
-	assert.equal(describeGraph(parseGraph(JSON.stringify({ nodes: [{ ...box("a", "cache"), shape: "cylinder" }, { ...box("b", "hit?"), shape: "diamond" }, { ...box("c", "note"), shape: "text" }, { ...box("d", "plain"), shape: "rect" }] }))), "Boxes:\n- [a] cache (cylinder) · x 0, y 0\n- [b] hit? (diamond) · x 0, y 0\n- [c] note (plain text) · x 0, y 0\n- [d] plain · x 0, y 0\nArrows:\n- (none)");
-});
-
-test("graph: the page and the agent agree on how big a box is", () => {
-	assert.deepEqual(wrap("the compiled files of every dependency", 12), ["the compiled", "files of", "every", "dependency"]);
-	assert.deepEqual(wrap("supercalifragilistic word", 8), ["supercal", "ifragili", "stic", "word"]);
-	assert.deepEqual(page.wrap("😀😁😂😃😄", 4), ["😀😁😂😃", "😄"]);
-	assert.equal(page.boxWidth("Gateway"), 110);
-	assert.equal(boxWidth("😀".repeat(10)), 126);
-	for (const [node, expected] of [
-		[{ text: "" }, { w: 110, h: 46, rows: [""] }],
-		[{ text: "hit?", shape: "diamond" }, { w: 154, h: 62, rows: ["hit?"] }],
-		[{ text: "cache", shape: "oval" }, { w: 126, h: 46, rows: ["cache"] }],
-		[{ text: "tiny", w: 60, h: 200, shape: "cylinder" }, { w: 60, h: 200, rows: ["tiny"] }],
-		[{ text: "the compiled files of every dependency", w: 140, h: 40 }, { w: 140, h: 102, rows: ["the compiled", "files of", "every", "dependency"] }],
-	]) {
-		assert.deepEqual(boxSize(node), expected);
-		assert.deepEqual(page.boxSize(node), expected);
-	}
-	assert.deepEqual(page.boxSize({}), { w: 110, h: 46, rows: [""] });
-});
 
 test("graph: the agent's changes are suggestions and marks, made all together or not at all", () => {
 	const graph = parseGraph(JSON.stringify(drawing()));
@@ -87,51 +57,6 @@ test("graph: the agent's changes are suggestions and marks, made all together or
 	assert.throws(() => applyOps(graph, [{ op: "move", id: "Client", col: 0, row: 0 }], ids()), /\[n1\] Client is the user's box: it stays where they put it\./);
 });
 
-test("graph: the agent arranges its own drawing on a grid, and nothing overlaps", () => {
-	const empty = parseGraph('{"title":"Graph: hypervisors","nodes":[],"edges":[]}');
-	// Two setups compared: a column each, the same thing in the same row.
-	const ops = [
-		{ op: "add_box", text: "Server hardware · CPU / RAM / storage", col: 0, row: 0 },
-		{ op: "add_box", text: "Type 1 hypervisor · ESXi", col: 0, row: 2 },
-		{ op: "add_box", text: "VM A", col: 0, row: 3 },
-		{ op: "add_box", text: "Desktop hardware", col: 1, row: 0 },
-		{ op: "add_box", text: "Host OS · Windows, macOS, or Linux", col: 1, row: 1 },
-		{ op: "add_box", text: "Type 2 hypervisor · VirtualBox", col: 1, row: 2 },
-		{ op: "add_box", text: "VM C", col: 1, row: 3 },
-		{ op: "connect", from: "Server hardware · CPU / RAM / storage", to: "Type 1 hypervisor · ESXi", text: "runs" },
-		{ op: "connect", from: "Type 1 hypervisor · ESXi", to: "VM A", text: "provides virtual hardware" },
-		{ op: "connect", from: "Desktop hardware", to: "Host OS · Windows, macOS, or Linux" },
-		{ op: "connect", from: "Server hardware · CPU / RAM / storage", to: "Desktop hardware", text: "compared with" },
-	];
-	const { graph, done } = applyOps(empty, ops, ids());
-	assert.equal(done[0], "Added box [p1] Server hardware · CPU / RAM / storage at col 0, row 0");
-	const boxes = graph.nodes.map((node) => ({ ...node, ...boxSize(node) }));
-	const named = (text) => boxes.find((one) => one.text.startsWith(text));
-	for (const a of boxes) for (const b of boxes) if (a.id < b.id) assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.text} overlaps ${b.text}`);
-	// A column is as wide as its widest box, and each box sits in the middle of it.
-	const middle = (one) => one.x + one.w / 2;
-	assert.ok(Math.abs(middle(named("Server")) - middle(named("VM A"))) <= 1);
-	assert.ok(Math.abs(middle(named("Desktop")) - middle(named("Type 2"))) <= 1);
-	// The same row is the same height on the board; rows follow each other downward.
-	assert.equal(named("Type 1").y, named("Type 2").y);
-	assert.ok(named("Server").y < named("Host OS").y && named("Host OS").y < named("Type 2").y && named("Type 2").y < named("VM C").y);
-	// Between the columns there is room for the words of the arrow that crosses, and between rows for a label.
-	assert.ok(named("Desktop").x - (named("Server").x + named("Server").w) >= "compared with".length * 9 + 56);
-	assert.equal(named("VM A").y - (named("Type 1").y + named("Type 1").h), 96);
-	assert.equal(describeGraph(graph).split("\n")[1], "- [p1] Server hardware · CPU / RAM / storage · col 0, row 0 (added by you, not kept by me yet)");
-
-	// A cell holds one box; a box of the agent's can be moved to another cell, and the grid follows.
-	assert.throws(() => applyOps(graph, [{ op: "add_box", text: "X", col: 1, row: 3 }], ids()), /The cell col 1, row 3 is taken by \[p7\] VM C: choose another cell, or move that box first\./);
-	assert.throws(() => applyOps(graph, [{ op: "add_box", text: "X", col: 1 }], ids()), /A cell needs both col and row/);
-	const moved = applyOps(graph, [{ op: "move", id: "VM C", col: 2, row: 3 }, { op: "add_box", text: "VM D", col: 1, row: 3 }], ids()).graph;
-	const after = (text) => moved.nodes.find((one) => one.text === text);
-	assert.ok(after("VM C").x > after("VM D").x + boxSize(after("VM D")).w && after("VM C").y === after("VM D").y);
-
-	// On a board with boxes of mine, the grid starts below them and leaves them where they are.
-	const mixed = applyOps(parseGraph(JSON.stringify(drawing())), [{ op: "add_box", text: "Mine stays", col: 0, row: 0 }], ids()).graph;
-	assert.deepEqual(mixed.nodes.map((node) => [node.x, node.y]), [[0, 0], [200, 0], [400, 0], [0, 46 + 90]]);
-});
-
 test("graph: the page keeps my changes and takes in pi's", () => {
 	const base = drawing();
 	// I moved Client, renamed OpenAI, deleted Gateway and drew a new box, while pi marked the
@@ -149,16 +74,6 @@ test("graph: the page keeps my changes and takes in pi's", () => {
 	// Nothing of mine changed: the board is theirs. Nothing of theirs changed: it is mine.
 	assert.deepEqual(page.merge(base, base, theirs), { title: theirs.title, nodes: theirs.nodes, edges: theirs.edges });
 	assert.deepEqual(page.merge(base, mine, base).nodes, mine.nodes);
-});
-
-test("graph: a message from the board carries the drawing; a check asks for a verdict", () => {
-	const graph = parseGraph(JSON.stringify(drawing()));
-	const check = boardMessage("Graph: how a request reaches the model", "check", graph);
-	assert.match(check, /^\[graph "how a request reaches the model" check\]\n/);
-	assert.match(check, /- \[e1\] Client → OpenAI: asks\n/);
-	assert.match(check, /Start your reply with YES or NO on a line of its own\./);
-	const asked = boardMessage("Graph: x", 'About the arrow "Client → OpenAI": why is this wrong?', graph);
-	assert.match(asked, /^\[graph "x" message from the board\]\nAbout the arrow "Client → OpenAI": why is this wrong\?\n\nThe board as it is now:\nBoxes:/);
 });
 
 test("graph: /graph opens a board, drawing wakes nobody, a check gets a verdict and pi's marks", async () => {

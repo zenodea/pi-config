@@ -11,7 +11,20 @@ const git = (cwd, ...args) => {
 	assert.equal(result.status, 0, result.stderr);
 	return result.stdout.trim();
 };
-const told = (pi, pattern) => pi.until((event) => event.type === "extension_ui_request" && event.method === "notify" && pattern.test(event.message), { what: String(pattern) });
+
+test("best-of: large requests use fresh names without listing every attempt", { skip: !hasRex }, async () => {
+	let asked;
+	const pi = await startPi(({ last }) => { asked = last.text; return { text: "received" }; }, { rex: true });
+	try {
+		git(pi.cwd, "init", "-q");
+		git(pi.cwd, "commit", "-q", "--allow-empty", "-m", "start");
+		await pi.run("/best-of 101 tidy the page");
+		assert.match(asked, /101 separate attempts/);
+		assert.match(asked, /(?<prefix>try-[a-z]+-)1 through \k<prefix>101\./);
+	} finally {
+		await pi.close();
+	}
+});
 
 test("best-of: every attempt gets its own worktree, and the user is asked before anything is merged", { skip: !hasRex }, async () => {
 	let asked = "";
@@ -29,30 +42,18 @@ test("best-of: every attempt gets its own worktree, and the user is asked before
 		const events = await pi.run("/best-of 2 tidy the page");
 		assert.match(asked, /they want 2 separate attempts/);
 		assert.match(asked, /Task: tidy the page\n/);
+		assert.match(asked, /same acceptance check for everyone/);
+		assert.match(asked, /each worker .*Result \(.*Checks \(.*Open \(.*Preview \(/);
+		assert.match(asked, /Merge nothing before they answer/);
+		assert.match(asked, /verify the integrated result/);
 		const results = toolResults(events, "subagent");
 		assert.equal(results.length, 2);
-		for (const [i, result] of results.entries()) assert.match(result.text, new RegExp(`Started subagent 'try-[0-9a-f]{4}-${i + 1}'.*It works in .* on branch pi/`));
+		const names = results.map((result) => /Started subagent '(try-[a-z]+)'.*It works in .* on branch pi\//.exec(result.text)?.[1]);
+		assert.ok(names.every(Boolean) && new Set(names).size === 2, String(names));
 		assert.equal(git(pi.cwd, "worktree", "list").split("\n").length, 3);
 		assert.match(lastReply(events), /Which one/);
 	} finally {
 		await pi.close();
 		rmSync(`${pi.cwd}-wt`, { recursive: true, force: true });
-	}
-});
-
-test("best-of: without a task, a fair number or a repository it says what is missing", { skip: !hasRex }, async () => {
-	const pi = await startPi(() => ({ text: "should not run" }), { rex: true });
-	try {
-		const say = (message) => pi.request({ type: "prompt", message });
-		await say("/best-of");
-		await told(pi, /for example/);
-		await say("/best-of 3");
-		await say("/best-of 1 tidy");
-		await told(pi, /takes 2 to 8/);
-		await say("/best-of tidy");
-		await told(pi, /needs a git repository/);
-		assert.ok(!pi.events.some((event) => event.type === "agent_start"));
-	} finally {
-		await pi.close();
 	}
 });

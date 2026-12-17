@@ -20,6 +20,7 @@
       "codex": { "model": "gpt-6-luna" }
     }
   },
+  "subagentSkillFolders": ["~/Work/internal/.pi/skills"],
   "defaultTools": ["+grep", "+find"],
   "retry": { "maxRetries": 14, "baseDelayMs": 2000, "maxAgentDelayMs": 60000 }
 }

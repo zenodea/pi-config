@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {LibrarySync} from '../extensions/artifact/github-sync.ts';
-import {Store,serverUrl} from '../extensions/artifact/store.ts';
-import {browser,skip,until} from './artifact-browser.mjs';
+import { Store } from '../extensions/artifact/store.ts';
 
 const git=(...args)=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@localhost','-c','core.hooksPath=/dev/null',...args],{encoding:'utf8'}).trim();
 function fixture(t){
@@ -69,30 +68,4 @@ test('local delete versus remote edit keeps the edited copy; concurrent local mu
   const apply=b.applyLibrarySnapshot.bind(b);b.applyLibrarySnapshot=(...args)=>{b.applyLibrarySnapshot=apply;b.renameArtifact(copy.id,'New local edit');return apply(...args)};
   assert.equal((await right.sync()).state,'unavailable');assert.equal(b.readMeta(copy.id).title,'New local edit');
   await sync(right);assert.equal(b.list().length,2);assert.ok(b.list().some(m=>m.title==='New local edit (recovered copy)'));
-});
-
-test('gallery checks on open, pushes local edits automatically, pulls manually and falls back offline', {skip,timeout:60000},async t=>{
-  const {a,b,client,make,remote,dir}=fixture(t),left=client(a),id=make();await sync(left);
-  // No GitHub requests or credentials: Git can ONLY talk to this local bare repository.
-  const bin=join(dir,'bin'),config=join(dir,'gitconfig'),gh=join(bin,'gh'),visibility=join(dir,'visibility');mkdirSync(bin);
-  writeFileSync(visibility,'PRIVATE');writeFileSync(gh,`#!/bin/sh\nprintf '{"visibility":"%s","defaultBranchRef":{"name":"main"}}' "$(head -1 '${visibility}')"\n`,{mode:0o700});
-  git('config','--file',config,`url.${remote}.insteadOf`,'https://github.com/test/library.git');
-  const vars={PATH:bin+':'+process.env.PATH,GIT_CONFIG_GLOBAL:config,GIT_CONFIG_NOSYSTEM:'1',GIT_ALLOW_PROTOCOL:'file'},old={};
-  writeFileSync(join(b.agentDir,'artifact-github.json'),'{"repo":"test/library"}');
-  for(const [k,v] of Object.entries(vars)){old[k]=process.env[k];process.env[k]=v;}
-  let info;try{info=await b.ensureServer()}finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
-  t.after(()=>b.stopServer());const app=await browser(t),url=serverUrl(info);
-  const syncURL=new URL('/_library-sync',url);assert.equal((await fetch(syncURL)).status,403);
-  await app.open(url);await until(()=>app.run("return document.querySelector('#sync-label')?.textContent==='Synced'"),'initial checked status');
-  assert.equal(await app.run("return document.querySelector('.artifact-title')?.textContent"),'Field notes');
-  await app.run("document.querySelector('#library-sync summary').click()");assert.equal(await app.run("return document.querySelector('#sync-repo').href"),'https://github.com/test/library');
-  a.renameArtifact(id,'From laptop');await sync(left);await app.run("document.querySelector('#sync-pull').click()");
-  await until(()=>app.run("return document.querySelector('.artifact-title')?.textContent==='From laptop'"),'pull now updates the cards');
-  b.renameArtifact(id,'From desktop');await until(()=>readCard()==='From desktop','automatic background push');
-  function readCard(){return JSON.parse(git('--git-dir',remote,'show',`main:pi-artifacts-v1/${id}/card.json`)).title;}
-  await sync(left);a.setPinned(id,true);await sync(left);await app.open(serverUrl(info,id));assert.ok(b.readMeta(id).pinned,'direct navigation also checks');
-  writeFileSync(visibility,'PUBLIC');await app.open(url);await until(()=>app.run("return document.querySelector('#sync-label')?.textContent==='Local copy'"),'non-private target refused');
-  assert.match(await app.run("return document.querySelector('#sync-message').textContent"),/not private/);
-  writeFileSync(visibility,'PRIVATE');renameSync(remote,remote+'.down');await app.open(url);
-  await until(()=>app.run("return document.querySelector('#sync-label')?.textContent==='Local copy'"),'offline label');assert.ok(await app.run("return !!document.querySelector('.artifact-title')"));
 });

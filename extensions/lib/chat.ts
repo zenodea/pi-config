@@ -50,7 +50,7 @@
 //   lead     name, block, pid: a pi that I started myself took this name (main, main-2)
 //   rename   from, to: that pi now goes by the name of its session; the old name still reaches it
 //   left     name: that pi quit, so its name is free
-//   agent    name, parent, block, harness (pi, claude, codex or agy), purpose, model, thinking, worktree, files,
+//   agent    name, parent, block, harness (pi, claude, codex or agy), profile, purpose, model, thinking, worktree, files,
 //            color (which of the agents' colours its name takes)
 //   run      name: a Pi worker started a run (also for direct input in its tab)
 //   prompt   name, waiting: its UI is waiting for a human response
@@ -200,6 +200,8 @@ export interface Agent {
 	block: string;
 	/** The program it is: pi, claude for Claude Code, codex, or agy for Antigravity. */
 	harness: string;
+	/** The profile it was started with; empty for one from before profiles were noted. */
+	profile: string;
 	purpose: string;
 	model: string;
 	thinking: string;
@@ -540,6 +542,7 @@ export class Chat {
 				parent: textOf(event, "parent") ?? nameOf(by),
 				block: textOf(event, "block") ?? "",
 				harness: textOf(event, "harness") ?? "pi",
+				profile: textOf(event, "profile") ?? "",
 				purpose: textOf(event, "purpose") ?? "",
 				model: textOf(event, "model") ?? "",
 				thinking: textOf(event, "thinking") ?? "",

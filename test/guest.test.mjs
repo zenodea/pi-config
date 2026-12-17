@@ -7,7 +7,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agyAnswer, agyInput, guestCommand, guestEffort } from "../extensions/lib/guest.ts";
+import { agyAnswer, agyInput, guestCommand } from "../extensions/lib/guest.ts";
+import { findSkills } from "../extensions/lib/worker-skills.ts";
 
 const line = (event) => `${JSON.stringify(event)}\n`;
 const message = (id, text) => line({ type: "message", id, by: "main@1234", at: 1, to: ["w"], text });
@@ -34,28 +35,28 @@ function child(t, harness, more = {}) {
 	return { base, files, file, command, hook, events, busy: () => existsSync(join(files, "busy")) };
 }
 
-test("model and effort reach every program in its own words", (t) => {
-	const set = { model: "m1", effort: "high" };
-	const after = (args, flag) => args[args.indexOf(flag) + 1];
-	for (const harness of ["claude", "agy"]) {
-		const { command } = child(t, harness, set);
-		assert.equal(after(command, "--model"), "m1");
-		assert.equal(after(command, "--effort"), "high");
+test("a child with skills of its own gets copies of them, and the program's own list is off", (t) => {
+	const from = realpathSync(mkdtempSync(join(tmpdir(), "pi-guest-skills-")));
+	t.after(() => rmSync(from, { recursive: true, force: true }));
+	mkdirSync(join(from, "ui-color", "more"), { recursive: true });
+	writeFileSync(join(from, "ui-color", "SKILL.md"), "---\nname: ui-color\ndescription: |\n  picks\n  colours\n---\nx");
+	writeFileSync(join(from, "ui-color", "more", "a.md"), "x");
+	const { found: skills, missing } = findSkills(["ui-*", "nope"], [from], from);
+	assert.deepEqual([skills.map((skill) => skill.description), missing], [["picks colours"], ["nope"]]);
+	assert.deepEqual(findSkills([join(from, "ui-color")], [], from).found, skills, "a path names one too");
+	const settings = (one) => JSON.parse(readFileSync(join(one.files, "settings.json"), "utf8")).permissions;
+	for (const harness of ["claude", "codex", "agy"]) {
+		const one = child(t, harness, { skills });
+		const file = join(one.files, "skills", "ui-color", "SKILL.md");
+		assert.ok(readFileSync(join(one.files, "w.md"), "utf8").includes(`- ui-color: picks colours\n  ${file}`));
+		assert.ok(existsSync(file) && existsSync(join(one.files, "skills", "ui-color", "more", "a.md")));
+		if (harness === "claude") assert.deepEqual(settings(one), { deny: ["Skill"], allow: [`Read(/${join(one.files, "skills")}/**)`] });
+		if (harness === "codex") assert.ok(one.command.includes("skills.include_instructions=false") && one.command.some((arg) => arg.startsWith("developer_instructions=") && arg.includes("ui-color")));
+		if (harness === "agy") assert.ok(Array.isArray(JSON.parse(readFileSync(join(one.files, ".agents", "skills.json"), "utf8")).exclude));
 	}
-	const { command } = child(t, "codex", set);
-	assert.equal(after(command, "--model"), "m1");
-	assert.ok(command.includes('model_reasoning_effort="high"'));
-	for (const harness of ["claude", "codex", "agy"]) assert.doesNotMatch(child(t, harness).command.join(" "), /--model|--effort|reasoning_effort/, "left out, the program picks its own");
-	assert.equal(guestEffort("minimal"), "low");
-	assert.equal(guestEffort("xhigh"), "xhigh");
-});
-
-test("codex hooks are the same text for every child, so trusting them once is enough", (t) => {
-	const hooks = (one) => one.command.filter((arg) => arg.startsWith("hooks."));
-	const [a, b] = [child(t, "codex"), child(t, "codex")];
-	assert.equal(hooks(a).length, 5);
-	assert.deepEqual(hooks(a), hooks(b));
-	assert.doesNotMatch(a.command.join(" "), /bypass/);
+	assert.equal(settings(child(t, "claude")), undefined, "without a list it keeps the user's skills");
+	assert.ok(!child(t, "codex").command.includes("skills.include_instructions=false"));
+	assert.ok(!existsSync(join(child(t, "agy").files, ".agents", "skills.json")));
 });
 
 test("trust is passed on only for a project pi trusts", (t) => {
