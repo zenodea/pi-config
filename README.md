@@ -24,6 +24,8 @@ Pi starts workers by itself when a job splits up or a risky change needs a secon
 
 A profile can also choose the program, model and effort. To add one, put a file in [`agents/`](agents) and run `./install.sh`. [How profiles work](docs/guide.md#settings-this-config-reads)
 
+When I want options, `/best-of 3 make the settings page easier to scan` has three workers try it separately. Pi compares the results, and I pick the one to merge.
+
 ## Pictures in the conversation
 
 Pi can draw a diagram or chart in the middle of an answer, in the colors of my terminal. It sees the result too, so it can fix a label that overlaps. Agents can put a picture in a chat thread the same way, like the sun’s path in the screenshot above.
