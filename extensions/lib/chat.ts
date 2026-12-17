@@ -50,7 +50,7 @@
 //   lead     name, block, pid: a pi that I started myself took this name (main, main-2)
 //   rename   from, to: that pi now goes by the name of its session; the old name still reaches it
 //   left     name: that pi quit, so its name is free
-//   agent    name, parent, block, harness (pi or claude), purpose, model, thinking, worktree, files,
+//   agent    name, parent, block, harness (pi, claude, codex or agy), purpose, model, thinking, worktree, files,
 //            color (which of the agents' colours its name takes)
 //   run      name: a Pi worker started a run (also for direct input in its tab)
 //   prompt   name, waiting: its UI is waiting for a human response
@@ -198,13 +198,13 @@ export interface Agent {
 	parent: string;
 	/** The Rex pane it runs in. */
 	block: string;
-	/** The program it is: pi, or claude for Claude Code. */
+	/** The program it is: pi, claude for Claude Code, codex, or agy for Antigravity. */
 	harness: string;
 	purpose: string;
 	model: string;
 	thinking: string;
 	worktree?: Worktree;
-	/** The folder that holds what it was started with (its role prompt, a Claude Code child's launcher and hooks); removed when it is closed. */
+	/** The folder that holds what it was started with (its role prompt, another program's launcher and hooks); removed when it is closed. */
 	files: string;
 	startedAt: number;
 	/** Where in the chat it was last given something to do, and where it last said its run ended. */

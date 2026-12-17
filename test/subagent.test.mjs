@@ -19,7 +19,7 @@ test("subagent: a child runs in its own Rex tab and its report comes back throug
 		}
 		const { last } = request;
 		if (last.text.includes("report from worker")) return { text: `FINAL ${last.text}` };
-		if (typed(last)) return { tool: "subagent", args: { action: "message", agent: "worker", message: "count the files", instructions: "be brief", tier: "quick" } };
+		if (typed(last)) return { tool: "subagent", args: { action: "message", agent: "worker", message: "count the files", instructions: "be brief", tier: "quick", profile: "general" } };
 		if (last.text.includes("Started subagent")) return { tool: "subagent", args: { action: "wait" } };
 		return { text: "waiting is over" };
 	}, inRex);
@@ -33,6 +33,47 @@ test("subagent: a child runs in its own Rex tab and its report comes back throug
 		assert.ok(seen.childTools.includes("chat"), "a child is a member of the chat");
 		assert.ok(seen.childTools.includes("subagent"), "a child can start children of its own");
 		assert.match(seen.childSystem, /<subagent_instructions>\nbe brief/);
+	} finally {
+		await pi.close();
+	}
+});
+
+test("subagent: the profiles here load, and a reviewer gets no tool that edits", { skip: !hasRex }, async () => {
+	const seen = { description: "", tools: [], system: "" };
+	const pi = await startPi((request) => {
+		if (isChild(request)) {
+			seen.tools = request.tools;
+			seen.system = request.system;
+			return { text: "Outcome: succeeded\nholds up" };
+		}
+		seen.description ||= request.descriptions.subagent;
+		const { last } = request;
+		if (typed(last)) return { tool: "subagent", args: { action: "message", agent: "critic", message: "check it", profile: "reviewer" } };
+		if (last.text.includes("Started subagent")) return { tool: "subagent", args: { action: "wait" } };
+		return { text: "done" };
+	}, inRex);
+	try {
+		const [started] = toolResults(await pi.run("go"), "subagent");
+		assert.equal(started.details.thinking, "high");
+		for (const name of ["reviewer", "tester", "writer", "scout", "researcher", "debugger", "frontend", "backend", "general"]) assert.match(seen.description, new RegExp(`${name} \\(`));
+		assert.match(seen.description, /Start them without being asked/);
+		assert.match(seen.description, /phone layout\) with the Emil design skills\) \[pick a tier\]/);
+		assert.doesNotMatch(seen.description, /before it is built\) \[pick a tier\]/);
+		assert.deepEqual([...seen.tools].sort(), ["bash", "chat", "find", "grep", "ls", "read", "web_fetch", "web_search"]);
+		assert.match(seen.system, /prove it wrong/);
+	} finally {
+		await pi.close();
+	}
+});
+
+test("subagent: a new child without a profile is refused and told which there are", { skip: !hasRex }, async () => {
+	const pi = await startPi(({ last }) => (typed(last) ? { tool: "subagent", args: { action: "message", agent: "w", message: "go" } } : { text: "done" }), { ...inRex, files: { "agent/agents/odd.md": "---\ndescription: does: this\n---\nx" } });
+	try {
+		const warned = await pi.until((event) => event.type === "extension_ui_request" && event.method === "notify" && /left out/.test(event.message), { what: "the warning" });
+		assert.match(warned.message, /odd\.md/);
+		const [result] = toolResults(await pi.run("go"), "subagent");
+		assert.equal(result.isError, true);
+		assert.match(result.text, /needs a profile.*frontend \(.*general \(/);
 	} finally {
 		await pi.close();
 	}

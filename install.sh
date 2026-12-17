@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Point pi's agent folder at this repo: every extension, the rules, the theme,
+# Point pi's agent folder at this repo: every extension, the rules, the theme, the agent profiles,
 # keybindings.json, shortcuts.json and models.json become links into here, so an edit here is
 # live after /reload in pi. Safe to run again.
 #
@@ -36,13 +36,13 @@ unlink_ours() {
 }
 
 if [[ "${1:-}" == "--uninstall" ]]; then
-  for dir in "$agent" "$agent/extensions" "$agent/themes"; do
+  for dir in "$agent" "$agent/extensions" "$agent/themes" "$agent/agents"; do
     [[ -d "$dir" ]] && unlink_ours "$dir"
   done
   exit 0
 fi
 
-mkdir -p "$agent/extensions" "$agent/themes"
+mkdir -p "$agent/extensions" "$agent/themes" "$agent/agents"
 link "$repo/rules" "$agent/rules"
 link "$repo/keybindings.json" "$agent/keybindings.json"
 link "$repo/models.json" "$agent/models.json"
@@ -55,7 +55,11 @@ done
 for item in "$repo"/themes/*; do
   link "$item" "$agent/themes/$(basename "$item")"
 done
+for item in "$repo"/agents/*.md; do
+  link "$item" "$agent/agents/$(basename "$item")"
+done
 unlink_ours "$agent/extensions" dead
+unlink_ours "$agent/agents" dead
 
 # settings.json is merged, not linked: pi writes its own keys into it
 # (/settings, the last changelog seen). The keys in this repo's settings.json win.

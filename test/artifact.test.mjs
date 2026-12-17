@@ -442,7 +442,7 @@ test("artifact: a subagent has the tool, and its pages do not talk to it", { ski
 				return { text: `Outcome: succeeded\n${last.text}` };
 			}
 			if (last.text.includes("report from maker")) return { text: "reported" };
-			if (last.role === "user") return { tool: "subagent", args: { action: "message", agent: "maker", message: "publish the page" } };
+			if (last.role === "user") return { tool: "subagent", args: { action: "message", agent: "maker", message: "publish the page", profile: "general" } };
 			if (last.text.includes("Started subagent")) return { tool: "subagent", args: { action: "wait" } };
 			return { text: "done" };
 		},

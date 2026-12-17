@@ -16,7 +16,7 @@ pi
 
 To try this configuration without changing an existing setup, run `export PI_CODING_AGENT_DIR="$HOME/.pi/try-pi-config"` first. Use the same shell for the installer and Pi. A fresh folder needs its own login.
 
-[`install.sh`](../install.sh) links every extension, `rules/`, the theme, `keybindings.json`, `shortcuts.json` and `models.json` into the agent folder (`$PI_CODING_AGENT_DIR`, or `~/.pi/agent`). Run `/reload` in Pi after edits. The installer replaces conflicting symlinks and moves conflicting regular files to `.bak`. It merges [settings.json](../settings.json) into Pi’s own settings, with this repo’s values taking precedence. `./install.sh --uninstall` removes the links, but doesn’t restore backups or undo merged settings.
+[`install.sh`](../install.sh) links every extension, `rules/`, `agents/`, the theme, `keybindings.json`, `shortcuts.json` and `models.json` into the agent folder (`$PI_CODING_AGENT_DIR`, or `~/.pi/agent`). Run `/reload` in Pi after edits. The installer replaces conflicting symlinks and moves conflicting regular files to `.bak`. It merges [settings.json](../settings.json) into Pi’s own settings, with this repo’s values taking precedence. `./install.sh --uninstall` removes the links, but doesn’t restore backups or undo merged settings.
 
 **Your display name:** Add `"displayName": "Avery"` to your agent folder’s `settings.json`, then run `/reload`. Your messages in the main conversation and `/chat`, and your comments and replies in newly opened artifact viewers, use that label. Remove the setting or leave it blank to show `You`. This is a display preference: saved authors and the `@you` chat address don’t change.
 
@@ -30,7 +30,7 @@ Tools the agent gets:
 
 | Extension | What it adds |
 |---|---|
-| `subagent.ts` | Named child agents, each a pi in its own Rex tab that I can watch and type into: message, wait, status, stop, close. Optional git worktree per child, model tiers, profiles from `agents/*.md`. A child can start children of its own, and closing one closes those it started. `/agents` lists them and goes to one's tab. With `harness: "claude"` the child is Claude Code on my Claude login instead of pi: it gets a `pi-chat` command and hooks that tie it into the chat, so it hears what it is told, reports, and is woken while idle, the same as a pi child. Needs Rex. |
+| `subagent.ts` | Named child agents, each a pi in its own Rex tab that I can watch and type into: message, wait, status, stop, close. Optional git worktree per child, model tiers, profiles from `agents/*.md`. A child can start children of its own, and closing one closes those it started. `/agents` lists them and goes to one's tab. With `harness: "claude"`, `"codex"` or `"agy"` the child is Claude Code, Codex or Antigravity on my login there instead of pi: it gets a `pi-chat` command and hooks that tie it into the chat, so it hears what it is told, reports, and is woken while idle, the same as a pi child. Model and effort can be chosen for all four. The first Codex child asks in its tab to review hooks: choose **Trust all** once. Needs Rex. |
 | `chat.ts` | The chat every session and subagent in a project shares, one file per project. It has channels: everyone is in `#main`, a subagent that starts its own subagents shares a team channel with them, and agents make more. Say something in a channel, where the tags in the text decide who is told now (`@name`, `@everyone` for the channel's members, `@children`, `@siblings`, `@parent`) and a message without a tag tells nobody; the answer says who has it and who has not confirmed yet. Send a direct message that only the two of you find and write in, reply, and plan, claim, complete or block tasks, which only a channel's members change. What a session is told arrives in its conversation by itself. What agents tell each other shows in my transcript as one dim line each (ctrl+o opens it). `/chat` is my side of it, a screen of its own inside pi laid out like Slack: channels and direct messages on the left, the open channel's messages on the right, and a message's thread when I open it. `/chat @name text` says something without opening it. |
 | `artifact/` | Local web pages the agent publishes for me to read, edit and comment on (documents, slides, dashboards, diagrams, canvases, whiteboards), with versions. Every quickstart asks the designer (including a delegated worker) to read and apply the best-fitting Emil skill in `~/Work/internal/.pi/skills/`. It includes a fallback layout brief when those authoring references aren’t installed. A free page gets pi's stylesheet (`/_base.css`), a small change is a few `edits` instead of a rewrite, and what fails in a page in my browser is told to the session. `/artifacts` lists them. |
 | `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
@@ -102,7 +102,8 @@ Pi sessions in the same folder need not share a chat. When a parent first needs 
 - `/chat` (Alt+C) lists open tasks under their channel. Click a task or press Enter on it to open its thread. `▶` means work is in progress. Finished tasks stay listed until you read them, and return if someone replies later.
 - A channel’s `●` count includes its threads. Opening the channel reads its posts, not its tasks or replies. Open each thread or DM to clear its own count. Previewing or scrolling doesn’t mark anything read.
 - `/project list` shows this folder's projects. Previewing one does not join it. Use the picker or `/project join <id>` to switch, or `/project new <name>` to create one. A parent with open tasks or workers stays in its project; start another Pi session for unrelated work.
-- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. Active work, pending input, unsent drafts, open tasks, live descendants, unmerged commits or local changes keep the tab open. Unchanged copies of the parent's edits don't count as worker changes. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code tabs still need manual closure because Pi can't reliably inspect their editor state.
+- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. Active work, pending input, unsent drafts, open tasks, live descendants, unmerged commits or local changes keep the tab open. Unchanged copies of the parent's edits don't count as worker changes. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code, Codex and Antigravity tabs still need manual closure because Pi can't reliably inspect their editor state.
+- Once a day a Pi session removes worker checkouts that nobody used for 7 days. It keeps one when its tab is open, a process works in it, its last commit is on no branch, or it has an edit or an ignored file (such as `.env`) that exists nowhere else. Branches are never deleted. `<agentDir>/worktree-clean/last.json` says what went and why the rest stayed. To only look: `node extensions/lib/worktree-clean.ts ~/.pi/agent --dry-run`.
 
 ## Dictionary
 
@@ -130,22 +131,41 @@ Pi sessions in the same folder need not share a chat. When a parent first needs 
 
 In pi's `settings.json`:
 
-    "subagentTiers": { "quick": { "model": "openai/gpt-6-luna", "thinking": "low" } }
+    "subagentTiers": {
+      "quick": {
+        "model": "openai/gpt-6-luna", "thinking": "low",
+        "claude": { "model": "haiku" },
+        "codex": { "model": "gpt-6-luna" }
+      }
+    }
 
 maps a subagent tier (`quick`, `standard`, `deep`, `ultra`) to a model and a
-thinking level. Without it a child runs on the main agent's model, and the
-tier sets only how hard it thinks.
+thinking level. The tier's own `model` is for pi; `claude`, `codex` and `agy`
+name theirs under their own key, as that program spells it (`agy models` lists
+Antigravity's). Without a model a pi child runs on the main agent's, another
+program on its own default, and the tier sets only how hard it thinks.
+
+Every new subagent must have a profile, so it starts with a clear role. This repo
+brings nine, in [`agents/`](../agents): `frontend` (works by the Emil design
+skills), `backend`, `debugger` (slowness too), `reviewer` (security too),
+`tester`, `writer`, `scout`, `researcher`, and `general` for what fits none of them. A description with a colon in it needs
+quotes; Pi warns at the start about a profile it cannot read.
 
 Subagent profiles are Markdown files in `~/.pi/agent/agents/` (and `.pi/agents/`
 in a trusted project):
 
     ---
     description: reads code and reports, never edits
-    tools: read, grep, find, ls
-    thinking: medium
+    harness: pi
+    tools: read, grep, find, ls, chat
+    effort: medium
     max_turns: 30
     ---
     You only read files. Report what you found with file paths.
+
+Everything but the description may be left out. `harness` is `pi` unless it says
+`claude`, `codex` or `agy`; `model` and `effort` (`thinking` means the same)
+apply to all four, `tools` and `max_turns` only to pi.
 
 ## Check and test
 

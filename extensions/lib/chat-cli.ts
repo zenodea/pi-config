@@ -1,14 +1,15 @@
 // pi-chat - the project's chat for an agent that is not pi.
 //
-// A subagent in another harness (Claude Code) has no pi tool and no pi extension, so it
-// gets this command instead, run with plain node. subagent.ts writes a small launcher
-// for each such child that sets who it is and where the chat is, then calls this file:
+// A subagent in another harness (Claude Code, Codex, Antigravity) has no pi tool and no pi
+// extension, so it gets this command instead, run with plain node. guest.ts writes a small
+// launcher for each such child that sets who it is and where the chat is, then calls this file:
 //
 //   PI_CHAT_FILE    the chat file
 //   PI_CHAT_ID      who I am, as name@abcd
 //   PI_CHAT_PARENT  the agent my reports go to
 //   PI_CHAT_STATE   my own folder: how far into the chat I have been told, my watcher
 //   PI_CHAT_FROM    where in the chat I started
+//   PI_CHAT_HARNESS claude, codex or agy: each takes a hook's answer its own way
 //
 // The agent runs the first group in its shell. The harness runs the second group as hooks,
 // which is how what others write reaches the agent without anyone typing into its terminal:
@@ -20,11 +21,22 @@
 //   hook watch      waits for something for me while I am idle, then wakes me. It is started
 //                   at every prompt, tool call and stop, and one stays
 //   hook end        says I am gone
+//
+// Codex and Antigravity cannot wait in a hook, and have a few of their own:
+//
+//   hook start      notes my session; gives Antigravity its role prompt
+//   hook invocation Antigravity's prompt and post-tool in one: before every call of the model
+//   hook interrupt  Codex was stopped in its tab
+//   hook watch-tab  runs beside the program: tells it to look when something is for me while I
+//                   am idle, and says I am gone when the program has ended
 
+import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { actConfirmed, announce, type ChatCall, wait } from "./chat-act.ts";
 import { type Asker, askerOf, change, Chat, isFor, nameOf, offerNext, ranForParent, readChat, readEvents, report, sizeOf, type Who } from "./chat.ts";
+import { agyAnswer, agyInput } from "./guest.ts";
 
 const HELP = `pi-chat: the project's chat, shared with the other agents working here.
 
@@ -155,6 +167,49 @@ async function inbox(file: string, me: Who, state: string): Promise<string[]> {
 	});
 }
 
+/** Whether there is something inbox would give out, without taking it. */
+function pending(file: string, me: Who, state: string): boolean {
+	const cursor = join(state, "cursor");
+	const from = existsSync(cursor) ? Number(readFileSync(cursor, "utf8")) || 0 : Number(process.env.PI_CHAT_FROM) || 0;
+	const chat = new Chat();
+	for (const past of readEvents(file, 0, from).events) chat.apply(past);
+	for (const event of readEvents(file, from).events) {
+		const woken = chat.wakes(event);
+		chat.apply(event);
+		if (!(event.by === me.id && event.type !== "offer") && isFor(me, woken) && announce(chat, event, Date.now())) return true;
+	}
+	return false;
+}
+
+const run = promisify(execFile);
+const NUDGE = "There is something new for you in the project's chat. It comes with this prompt.";
+/** How long a nudge has to start a run before the next one, and how often Antigravity's screen is read while it works. */
+const NUDGE_MS = 30_000;
+const SCREEN_MS = 3_000;
+
+async function agyScreen(): Promise<ReturnType<typeof agyInput>> {
+	const block = need("REX_BLOCK");
+	return agyInput((await run("rex", ["capture", "-s", block, "-b", block, "--trim"], { timeout: 10_000, maxBuffer: 1 << 27 })).stdout);
+}
+
+/** Start a run of an idle agent from outside it. False when it cannot take one now. */
+async function nudge(harness: string, state: string): Promise<boolean> {
+	if (harness === "codex") {
+		const session = join(state, "session");
+		if (!existsSync(session)) return false;
+		await run("codex", ["queue", "--thread", readFileSync(session, "utf8"), "--message", NUDGE], { timeout: 20_000 });
+		return true;
+	}
+	// What the user is typing there is theirs: wait until the line is empty.
+	if (!(await agyScreen())?.empty) return false;
+	const block = need("REX_BLOCK");
+	await run("rex", ["send", "-s", block, "-b", block, NUDGE], { timeout: 10_000 });
+	// Sent together, the Enter is taken as part of a paste.
+	await new Promise((resolve) => setTimeout(resolve, 400));
+	await run("rex", ["send-key", "-s", block, "-b", block, "enter"], { timeout: 10_000 });
+	return true;
+}
+
 const stdin = (): any => {
 	try {
 		return JSON.parse(readFileSync(0, "utf8"));
@@ -181,6 +236,41 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		if (on) writeFileSync(busy, "");
 		else rmSync(busy, { force: true });
 	};
+	const harness = process.env.PI_CHAT_HARNESS ?? "claude";
+	const agy = harness === "agy";
+	const session = join(state, "session");
+	// Claude Code's other hooks need nothing of what they are given.
+	const input = kind === "stop" || (harness !== "claude" && kind !== "watch-tab" && kind !== "end") ? stdin() : {};
+	const idle = (stopped: boolean) => change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name, ...(stopped ? { stopped: true } : {}) }));
+	/** Antigravity takes every answer as JSON, an empty one too. */
+	const steps = (text: string | undefined) => process.stdout.write(JSON.stringify(text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {}));
+	// Subagents of its own run the same hooks: what is for me is not for them, and their end is not mine.
+	const current: unknown = agy ? input.conversationId : input.session_id;
+	const nested = agy
+		? !!input.rootConversationId && input.rootConversationId !== current
+		: harness === "codex" && kind !== "start" && !!current && existsSync(session) && readFileSync(session, "utf8") !== current;
+	if (nested) {
+		if (agy) steps(undefined);
+		return 0;
+	}
+	if (harness !== "claude" && typeof current === "string" && (kind === "start" || !existsSync(session))) {
+		mkdirSync(state, { recursive: true });
+		writeFileSync(session, current);
+	}
+	if (kind === "start") {
+		if (agy) steps(readFileSync(join(state, `${me.name}.md`), "utf8"));
+		return 0;
+	}
+	if (kind === "invocation") {
+		setBusy(true);
+		steps((await inbox(file, me, state)).join("\n\n"));
+		return 0;
+	}
+	if (kind === "interrupt") {
+		setBusy(false);
+		await idle(true);
+		return 0;
+	}
 	if (kind === "prompt" || kind === "post-tool") {
 		if (kind === "prompt") setBusy(true);
 		const told = await inbox(file, me, state);
@@ -190,28 +280,68 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		return 0;
 	}
 	if (kind === "stop") {
-		const input = stdin();
-		const told = await inbox(file, me, state);
-		if (told.length) {
-			process.stdout.write(JSON.stringify({ decision: "block", reason: `Before you stop, this arrived in the chat for you:\n\n${told.join("\n\n")}` }));
+		const goOn = (reason: string) => process.stdout.write(JSON.stringify({ decision: agy ? "continue" : "block", reason }));
+		if (agy && input.terminationReason === "USER_CANCELED") {
+			setBusy(false);
+			await idle(true);
+			steps(undefined);
 			return 0;
 		}
-		const answer = typeof input.last_assistant_message === "string" ? input.last_assistant_message.trim() : "";
+		const told = await inbox(file, me, state);
+		if (told.length) {
+			goOn(`Before you stop, this arrived in the chat for you:\n\n${told.join("\n\n")}`);
+			return 0;
+		}
+		let answer = typeof input.last_assistant_message === "string" ? input.last_assistant_message.trim() : "";
+		if (agy) answer = input.error ? `Failed: ${input.error}` : existsSync(input.transcriptPath ?? "") ? agyAnswer(readFileSync(input.transcriptPath, "utf8")) : "";
 		const asked = join(state, "askers");
 		const askers = existsSync(asked) ? readFileSync(asked, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Asker) : [];
 		rmSync(asked, { force: true });
 		// A run that only answered in the chat what was written to it there has nothing more for the parent.
 		// Nor has a run that ended with nothing said.
 		if (answer && ranForParent(readChat(file), me.name, need("PI_CHAT_PARENT"), askers)) await report(file, me, need("PI_CHAT_PARENT"), answer);
-		else await change(file, (_chat, add, now) => add({ type: "idle", by: me.id, at: now, name: me.name }));
+		else await idle(false);
 		// Free again: if a task was for me and nobody took it, I go on with it.
 		const next = await offerNext(file, me) ? await inbox(file, me, state) : [];
 		if (next.length) {
-			process.stdout.write(JSON.stringify({ decision: "block", reason: `You are free, and this task in the chat is for you:\n\n${next.join("\n\n")}` }));
+			goOn(`You are free, and this task in the chat is for you:\n\n${next.join("\n\n")}`);
 			return 0;
 		}
 		setBusy(false);
+		if (agy) steps(undefined);
 		return 0;
+	}
+	if (kind === "watch-tab") {
+		const program = process.ppid;
+		let nudged = 0;
+		let looked = 0;
+		let nothingAt = -1;
+		for (;;) {
+			// The program has ended, and I was handed to another parent.
+			if (process.ppid !== program) return hook("end", file, me, state);
+			try {
+				if (existsSync(busy)) {
+					nudged = 0;
+					// Stopped in its tab, Antigravity runs no hook: its screen says so.
+					if (agy && Date.now() - looked >= SCREEN_MS) {
+						looked = Date.now();
+						if ((await agyScreen())?.interrupted && existsSync(busy)) {
+							setBusy(false);
+							await idle(true);
+						}
+					}
+				} else if (Date.now() - nudged >= NUDGE_MS) {
+					const size = sizeOf(file);
+					if (size !== nothingAt) {
+						if (!pending(file, me, state)) nothingAt = size;
+						else if (await nudge(harness, state)) nudged = Date.now();
+					}
+				}
+			} catch {
+				// The program or Rex did not answer: the next round tries again.
+			}
+			await new Promise((resolve) => setTimeout(resolve, 500));
+		}
 	}
 	if (kind === "watch") {
 		// The harness starts one of these at every prompt, tool call and stop; one stays. So there is a
@@ -219,10 +349,10 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 		if (watching()) return 0;
 		mkdirSync(state, { recursive: true });
 		writeFileSync(watcher, String(process.pid));
-		const harness = process.ppid;
+		const program = process.ppid;
 		for (;;) {
 			// The harness that started me is gone, and I was handed to another parent.
-			if (process.ppid !== harness) return 0;
+			if (process.ppid !== program) return 0;
 			// Only an idle agent is woken: one at work is told by its prompt, tool and stop hooks.
 			if (!existsSync(busy)) {
 				const told = await inbox(file, me, state);
@@ -239,7 +369,11 @@ async function hook(kind: string, file: string, me: Who, state: string): Promise
 	if (kind === "end") {
 		const pid = watching();
 		if (pid) process.kill(pid);
-		await change(file, (_chat, add, now) => add({ type: "gone", by: me.id, at: now, name: me.name }));
+		// Another may have my name by now: only the one in my own tab is me.
+		await change(file, (chat, add, now) => {
+			const agent = chat.agents.get(me.name);
+			if (!agent || (!agent.gone && (!process.env.REX_BLOCK || agent.block === process.env.REX_BLOCK))) add({ type: "gone", by: me.id, at: now, name: me.name });
+		});
 		rmSync(state, { recursive: true, force: true });
 		return 0;
 	}

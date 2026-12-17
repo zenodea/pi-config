@@ -12,6 +12,14 @@
     "openai/gpt-6.1-sol": "xhigh",
     "openai/gpt-6-luna": "max"
   },
+  "subagentTiers": {
+    "quick": {
+      "model": "openai/gpt-6-luna",
+      "thinking": "low",
+      "claude": { "model": "haiku" },
+      "codex": { "model": "gpt-6-luna" }
+    }
+  },
   "defaultTools": ["+grep", "+find"],
   "retry": { "maxRetries": 14, "baseDelayMs": 2000, "maxAgentDelayMs": 60000 }
 }

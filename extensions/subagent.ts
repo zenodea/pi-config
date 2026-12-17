@@ -24,22 +24,29 @@
  * the team. They live in their tabs after this pi ends or reloads: a new
  * session finds them in the chat.
  *
- *   harness "claude"  the child is Claude Code instead of pi, on my Claude login.
- *                     It has no pi extension, so it gets the pi-chat command
- *                     (lib/chat-cli.ts) and hooks that run it: what it is told
- *                     in the chat is added to its prompts and tool results, its
- *                     final answer is posted as its report, and a watcher wakes
- *                     it when something arrives while it is idle.
+ *   harness "claude" | "codex" | "agy"
+ *                     the child is Claude Code, Codex or Antigravity instead of
+ *                     pi, on my login there. It has no pi extension, so it gets
+ *                     the pi-chat command (lib/chat-cli.ts) and hooks that run it
+ *                     (lib/guest.ts): what it is told in the chat is added to its
+ *                     prompts and tool results, its final answer is posted as its
+ *                     report, and a watcher wakes it when something arrives while
+ *                     it is idle.
  *
  *   worktree "new"  the child works in its own git worktree and branch, scoped
  *                   to its named project; closing removes it only when clean,
- *                   and its branch only when merged
+ *                   and its branch only when merged. One that a closed child
+ *                   left behind is removed after a week without use, when
+ *                   nothing would be lost with it (lib/worktree-clean.ts)
  *   tier            quick | standard | deep | ultra sets the child's thinking,
  *                   and its model when settings.json names one:
- *                   "subagentTiers": { "quick": { "model": "openai/gpt-6-luna" } }
+ *                   "subagentTiers": { "quick": { "model": "openai/gpt-6-luna",
+ *                     "claude": { "model": "haiku", "thinking": "low" } } }
  *   profile         a preset from <agent dir>/agents/*.md (and .pi/agents/ in a
- *                   trusted project): front matter name, description, model,
- *                   thinking, tools, max_turns; the body is extra instructions
+ *                   trusted project): front matter name, description, harness,
+ *                   model, effort (or thinking), tools, max_turns; the body is extra
+ *                   instructions. Every new child is given one, as long as
+ *                   there are any
  *
  * A permission question from a child is asked in its own tab; Rex marks the
  * tab as waiting. /agents lists the children and goes to one's tab. Nothing in
@@ -47,7 +54,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,7 +65,9 @@ import { Type } from "typebox";
 import { RESERVED } from "./lib/chat-act.ts";
 import { selectedProject } from "./lib/chat-route.ts";
 import { copyChanges, onlyCopied } from "./lib/worktree.ts";
+import { due } from "./lib/worktree-clean.ts";
 import { CHECK_DRAFTS } from "./lib/draft-box.ts";
+import { GUESTS, type Guest, guestCommand, guestEffort, isGuest } from "./lib/guest.ts";
 import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 const MAX_CHILDREN = 16;
@@ -78,10 +87,8 @@ const FILES_ENV = "PI_SUBAGENT_FILES";
 const REX_MISSING = 3;
 /** Set in a child's environment, and handed on to its children: the Rex pane of the agent the user started, whose session every tab of the team opens in. */
 const ROOT_ENV = "PI_ROOT_BLOCK";
-/** The command a child that is not pi uses the chat with. */
-const CHAT_CLI = fileURLToPath(new URL("./lib/chat-cli.ts", import.meta.url));
-/** How long a Claude Code child's watcher may wait for a message, in seconds: a day. */
-const WATCH_SECONDS = 86_400;
+/** What a child can be. */
+const HARNESSES = ["pi", ...GUESTS] as const;
 
 // ── tiers ───────────────────────────────────────────────────────────────────
 
@@ -96,9 +103,12 @@ const TIER_SUMMARY = Object.entries(TIERS)
 	.map(([name, tier]) => `${name} (${tier.rubric})`)
 	.join("; ");
 
-function tier(pi: ExtensionAPI, name: string): { thinking: string; model?: string } | undefined {
+/** A tier's model and thinking for a program. settings.json names pi's on the tier itself, and another program's under its name. */
+function tier(pi: ExtensionAPI, name: string, harness: "pi" | Guest): { thinking: string; model?: string } | undefined {
 	if (!(name in TIERS)) return undefined;
-	const set = (pi.getSettings() as { subagentTiers?: Record<string, { model?: unknown; thinking?: unknown }> }).subagentTiers?.[name];
+	type Set = { model?: unknown; thinking?: unknown };
+	const all = (pi.getSettings() as { subagentTiers?: Record<string, Set & Partial<Record<Guest, Set>>> }).subagentTiers?.[name];
+	const set = harness === "pi" ? all : all?.[harness];
 	return {
 		thinking: typeof set?.thinking === "string" ? set.thinking : TIERS[name as TierName].thinking,
 		model: typeof set?.model === "string" ? set.model : undefined,
@@ -110,6 +120,7 @@ function tier(pi: ExtensionAPI, name: string): { thinking: string; model?: strin
 interface Profile {
 	name: string;
 	description: string;
+	harness?: "pi" | Guest;
 	model?: string;
 	thinking?: string;
 	tools?: string[];
@@ -117,7 +128,8 @@ interface Profile {
 	prompt: string;
 }
 
-function loadProfiles(ctx: ExtensionContext): Map<string, Profile> {
+/** The profiles, and into `broken` the files that could not be read. */
+function loadProfiles(ctx: ExtensionContext, broken: string[]): Map<string, Profile> {
 	const profiles = new Map<string, Profile>();
 	const dirs = [join(getAgentDir(), "agents"), ...(ctx.isProjectTrusted() ? [join(ctx.cwd, ".pi", "agents")] : [])];
 	for (const dir of dirs) {
@@ -139,14 +151,16 @@ function loadProfiles(ctx: ExtensionContext): Map<string, Profile> {
 				profiles.set(name, {
 					name,
 					description: text("description") ?? "",
+					harness: HARNESSES.find((one) => one === text("harness")),
 					model: text("model"),
-					thinking: text("thinking"),
+					thinking: text("effort") ?? text("thinking"),
 					tools: Array.isArray(tools) ? tools.map(String) : typeof tools === "string" ? tools.split(",").map((tool) => tool.trim()).filter(Boolean) : undefined,
 					maxTurns: Number.isInteger(turns) && turns > 0 ? turns : undefined,
 					prompt: body.trim(),
 				});
-			} catch {
-				// A profile that cannot be read is left out; the others still load.
+			} catch (error) {
+				// The others still load.
+				broken.push(`${join(dir, file)}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
 			}
 		}
 	}
@@ -266,45 +280,7 @@ function sessionDir(file: string): string {
 	return dir;
 }
 
-const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
-
-/**
- * What a Claude Code child is started with, written into its folder: the pi-chat launcher, which
- * carries who the child is so nothing depends on its environment, and the hooks that run it.
- * Returns the arguments for claude.
- */
-function claudeCommand(files: string, promptFile: string, chat: { file: string; id: string; parent: string; from: number }, model: string | undefined): string[] {
-	const launcher = join(files, "pi-chat");
-	const node = /^node(\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : "node";
-	const env = { PI_CHAT_FILE: chat.file, PI_CHAT_ID: chat.id, PI_CHAT_PARENT: chat.parent, PI_CHAT_STATE: files, PI_CHAT_FROM: String(chat.from) };
-	// Its first run starts with it: until that run's stop, what arrives reaches it through the run's own hooks.
-	writeFileSync(join(files, "busy"), "");
-	writeFileSync(launcher, `#!/bin/sh\n${Object.entries(env).map(([key, value]) => `${key}=${quote(value)}`).join(" ")} exec ${quote(node)} ${quote(CHAT_CLI)} "$@"\n`);
-	chmodSync(launcher, 0o700);
-	const run = (kind: string, more: Record<string, unknown> = {}) => ({ type: "command", command: `${quote(launcher)} hook ${kind}`, ...more });
-	const watch = run("watch", { asyncRewake: true, timeout: WATCH_SECONDS });
-	const settings = join(files, "settings.json");
-	writeFileSync(
-		settings,
-		JSON.stringify({
-			hooks: {
-				// The watcher wakes it for a message that arrives while it is idle. One is started wherever a run
-				// can be seen to go on, because a run that is interrupted ends without the stop that would start one.
-				SessionStart: [{ hooks: [watch] }],
-				UserPromptSubmit: [{ hooks: [run("prompt"), watch] }],
-				PreToolUse: [{ matcher: "*", hooks: [watch] }],
-				PostToolUse: [{ matcher: "*", hooks: [run("post-tool")] }],
-				// When its run ends: report.
-				Stop: [{ hooks: [run("stop"), watch] }],
-				SessionEnd: [{ hooks: [run("end", { timeout: 10 })] }],
-			},
-		}),
-	);
-	// The prompt comes first: --allowedTools takes every word after it.
-	return ["claude", `Your task is the chat message from ${chat.parent} that comes with this prompt.`, "--settings", settings, "--append-system-prompt-file", promptFile, "--allowedTools", `Bash(${launcher} *)`, ...(model ? ["--model", model] : [])];
-}
-
-function claudeRolePrompt(name: string, parent: string, launcher: string, profile: Profile | undefined, instructions: string | undefined, worktree: Worktree | undefined): string {
+function guestRolePrompt(name: string, parent: string, launcher: string, profile: Profile | undefined, instructions: string | undefined, worktree: Worktree | undefined): string {
 	const tree = treeNote(worktree, parent);
 	return `${profile?.prompt ? `${profile.prompt}\n\n` : ""}<subagent_instructions>
 ${instructions ?? ""}
@@ -473,6 +449,21 @@ export default function (pi: ExtensionAPI) {
 
 	let profiles = new Map<string, Profile>();
 
+	/** Once a day, what closed children left is looked through, in a process of its own: git takes seconds. */
+	const cleanOld = async (ctx: ExtensionContext) => {
+		try {
+			const agentDir = getAgentDir();
+			if (!due(agentDir)) return;
+			const node = /^node(\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : "node";
+			const script = fileURLToPath(new URL("./lib/worktree-clean.ts", import.meta.url));
+			const result = await pi.exec(node, [script, agentDir], { timeout: 10 * 60_000 });
+			const removed = result.code === 0 ? (JSON.parse(result.stdout) as { removed: string[] }).removed.length : 0;
+			if (removed) ctx.ui.notify(`Removed ${removed} old worker checkout${removed === 1 ? "" : "s"}. Branches are kept. Details: ${join(agentDir, "worktree-clean", "last.json")}`, "info");
+		} catch {
+			// Tomorrow tries again.
+		}
+	};
+
 	const rex = async (...args: string[]): Promise<{ code: number; out: string; err: string }> => {
 		try {
 			const result = await pi.exec("rex", args, { timeout: 15_000 });
@@ -500,8 +491,8 @@ export default function (pi: ExtensionAPI) {
 		});
 	};
 
-	const working = (agent: Agent) => isWorking(agent) || (agent.harness === "claude" && !!agent.files && existsSync(join(agent.files, "busy")));
-	const stateOf = (agent: Agent) => [agent.stopped ? "stopped" : agent.waiting ? "waiting for input" : working(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : "idle", agent.keepOpen ? "kept open" : agent.harness === "claude" ? "manual close" : ""].filter(Boolean).join(" · ");
+	const working = (agent: Agent) => isWorking(agent) || (isGuest(agent.harness) && !!agent.files && existsSync(join(agent.files, "busy")));
+	const stateOf = (agent: Agent) => [agent.stopped ? "stopped" : agent.waiting ? "waiting for input" : working(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : "idle", agent.keepOpen ? "kept open" : isGuest(agent.harness) ? "manual close" : ""].filter(Boolean).join(" · ");
 	const statusLine = (agent: Agent) => {
 		const state = stateOf(agent);
 		const tree = agent.worktree ? ` (worktree ${agent.worktree.path}, branch ${agent.worktree.branch})` : "";
@@ -523,15 +514,25 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** Open the child's tab, then put it and its first message in the chat. */
-	const start = async (ctx: ExtensionContext, me: Who, name: string, text: string, options: { harness: "pi" | "claude"; model: string; thinking: string; profile?: Profile; instructions?: string; worktree?: Worktree; job?: Thread }): Promise<void> => {
+	const start = async (ctx: ExtensionContext, me: Who, name: string, text: string, options: { harness: "pi" | Guest; model: string; thinking: string; profile?: Profile; instructions?: string; worktree?: Worktree; job?: Thread }): Promise<void> => {
 		const file = chatFile(getAgentDir(), projectOf(ctx));
 		const files = mkdtempSync(join(tmpdir(), "pi-subagent-"));
 		const promptFile = join(files, `${name}.md`);
 		const cwd = options.worktree?.cwd ?? ctx.cwd;
 		let command: string[];
-		if (options.harness === "claude") {
-			writeFileSync(promptFile, claudeRolePrompt(name, me.name, join(files, "pi-chat"), options.profile, options.instructions, options.worktree), { mode: 0o600 });
-			command = claudeCommand(files, promptFile, { file, id: `${name}@${randomBytes(2).toString("hex")}`, parent: me.name, from: sizeOf(file) }, options.model || undefined);
+		if (options.harness !== "pi") {
+			writeFileSync(promptFile, guestRolePrompt(name, me.name, join(files, "pi-chat"), options.profile, options.instructions, options.worktree), { mode: 0o600 });
+			command = guestCommand({
+				harness: options.harness,
+				files,
+				promptFile,
+				chat: { file, id: `${name}@${randomBytes(2).toString("hex")}`, parent: me.name, from: sizeOf(file) },
+				cwd,
+				model: options.model || undefined,
+				effort: options.thinking || undefined,
+				trusted: ctx.isProjectTrusted(),
+				worktree: options.worktree,
+			});
 		} else {
 			writeFileSync(promptFile, rolePrompt(name, me.name, options.profile, options.instructions, options.worktree), { mode: 0o600 });
 			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file), options.profile?.maxTurns), ...piCommand(["--session-dir", sessionDir(file), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : [])])];
@@ -555,7 +556,7 @@ export default function (pi: ExtensionAPI) {
 			const team = chat.isLead(me.name) ? undefined : (chat.teamOf(me.name) ?? `${me.name}-team`);
 			if (team && !chat.channels.has(team)) add({ type: "channel", by: me.id, at: now, name: team, members: [me.name], team: me.name });
 			if (team) add({ type: "join", by: me.id, at: now, channel: team, names: [name] });
-			add({ type: "agent", by: me.id, at: now, name, parent: me.name, color: chat.freeColor(name), block, harness: options.harness, purpose: options.job?.title ?? firstLine(text), model: options.model || "claude", thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
+			add({ type: "agent", by: me.id, at: now, name, parent: me.name, color: chat.freeColor(name), block, harness: options.harness, purpose: options.job?.title ?? firstLine(text), model: options.model || options.harness, thinking: options.thinking, ...(options.worktree ? { worktree: options.worktree } : {}), files });
 			// Started on a task, it is told of the task, which is its instructions; a message says only what the task does not, under the task.
 			if (options.job) add({ type: "offer", by: me.id, at: now, task: options.job.id, to: [name] });
 			if (text && options.job) add({ type: "reply", by: me.id, at: now, on: options.job.id, text, to: [name] });
@@ -624,30 +625,35 @@ export default function (pi: ExtensionAPI) {
 
 	const stop = async (ctx: ExtensionContext, agent: Agent) => {
 		const me = whoAmI(ctx);
-		// A pi child reads the stop in the chat and ends its own run. Claude Code is stopped the way I would, in its tab:
+		// A pi child reads the stop in the chat and ends its own run. Another program is stopped the way I would, in its tab:
 		// ctrl+c, which ends a run whether or not its prompt has vim keys (there Escape only leaves insert mode).
-		if (agent.harness === "claude") {
-			await rex("send-key", "-s", agent.block, "-b", agent.block, "ctrl+c");
+		// Antigravity takes Escape. While idle, Codex would take ctrl+c as a wish to quit.
+		if (isGuest(agent.harness)) {
+			if (agent.harness === "claude" || working(agent)) await rex("send-key", "-s", agent.block, "-b", agent.block, agent.harness === "agy" ? "escape" : "ctrl+c");
 			// Its run is over without its stop hook saying so: its watcher may wake it again.
 			if (agent.files) rmSync(join(agent.files, "busy"), { force: true });
 		}
 		await change(chatFile(getAgentDir(), projectOf(ctx)), (chat, add, now) => {
 			const current = chat.agents.get(agent.name);
 			if (!current || current.gone || current.block !== agent.block) throw new Error(`That tab of '${agent.name}' has already closed.`);
-			add(agent.harness === "claude" ? { type: "idle", by: me.id, at: now, name: agent.name, stopped: true } : { type: "stop", by: me.id, at: now, name: agent.name });
+			add(isGuest(agent.harness) ? { type: "idle", by: me.id, at: now, name: agent.name, stopped: true } : { type: "stop", by: me.id, at: now, name: agent.name });
 		});
 	};
 
 	const description = () => {
-		const listed = [...profiles.values()].map((profile) => `${profile.name}${profile.description ? ` (${profile.description})` : ""}`).join("; ");
+		const listed = [...profiles.values()].map((profile) => `${profile.name}${profile.description ? ` (${profile.description})` : ""}${profile.thinking ? "" : " [pick a tier]"}`).join("; ");
 		return (
-			"Run named subagents alongside you, each a pi (or, with harness \"claude\", a Claude Code) in its own terminal tab that the user can watch and type into. " +
+			"Run named subagents alongside you, each a pi (or, with harness, a Claude Code, Codex or Antigravity) in its own terminal tab that the user can watch and type into. " +
+			"Start them without being asked; the user likes it when you do. Hand work over when an answer needs wide reading or searching, when two or more parts do not depend on each other, " +
+			"and when a finished change touches access, secrets, money, personal data or production, or was hard to get right: then a fresh child that did not write it tries to prove it wrong before you merge or deploy. " +
+			"Keep for yourself what takes a few quick steps or needs this conversation. " +
+			"What you handed over is theirs: do a different part or wait, and do not research or build the same thing beside them.\n" +
 			"message starts the named child, or says something to one that is running, and returns immediately. " +
 			"With task, the child is started on a task of the chat (or one that is running is handed it): the task is its instructions, so leave message out unless there is something the task does not say; what you do say goes in the task's thread. " +
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
-			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes if safe. Unmerged work, new edits or Keep open in /agents prevent automatic closure. Claude workers need manual close. Each open worker counts toward the limit. " +
+			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes if safe. Unmerged work, new edits or Keep open in /agents prevent automatic closure. Workers of another harness need manual close. Each open worker counts toward the limit. " +
 			`Up to ${MAX_CHILDREN} subagents in the project. A subagent can start subagents of its own; you stop and close the ones you started and the ones they started, and closing one closes those it started. ` +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own project-scoped git worktree and branch, so children working at the same time never edit the same checkout; ' +
@@ -657,7 +663,7 @@ export default function (pi: ExtensionAPI) {
 			"A report is a claim, not proof: check it (run the acceptance check, read the diff) before you rely on it, and merge a worktree child's branch yourself. " +
 			"After a child fails the same task three times, rewrite the task (smaller, or with what the failures taught) instead of sending it again.\n" +
 			`Pick a new child's tier by the task, rather than a model: ${TIER_SUMMARY}. When unsure, deep.` +
-			(listed ? `\nProfiles: ${listed}.` : "")
+			(listed ? `\nEvery new child needs a profile, its role. Choose the one whose work it is, not the nearest name: ${listed}. Those marked [pick a tier] take their thinking from the tier; the others bring their own, so leave tier out.` : "")
 		);
 	};
 
@@ -674,10 +680,10 @@ export default function (pi: ExtensionAPI) {
 				message: Type.Optional(Type.String({ description: "The task or follow-up to send with action message. Optional with task." })),
 				task: Type.Optional(Type.Number({ description: "With action message: the id of a task in the chat to start the child on, or to hand to a running one." })),
 				instructions: Type.Optional(Type.String({ description: "Extra system instructions for a new child." })),
-				model: Type.Optional(Type.String({ description: "Model override for a new child." })),
-				effort: Type.Optional(Type.String({ description: "Thinking level override for a new child." })),
-				profile: Type.Optional(Type.String({ description: "Profile for a new child." })),
-				harness: Type.Optional(StringEnum(["pi", "claude"] as const, { description: 'The program a new child is. "pi" (default) runs on your own models. "claude" is Claude Code on the user\'s Claude login: pick it when the user asks for Claude or Claude Code; tier, effort and a profile\'s tools do not apply to it, and model takes a Claude model name.' })),
+				model: Type.Optional(Type.String({ description: 'Model override for a new child, as its harness names it: pi "openai/gpt-6-luna", claude "haiku", codex "gpt-6-luna", agy a name from `agy models`.' })),
+				effort: Type.Optional(Type.String({ description: "Thinking level override for a new child, in any harness: low, medium, high, xhigh or max." })),
+				profile: Type.Optional(Type.String({ description: "The role of a new child, by its profile's name. Required to start one; not for a message to a running child." })),
+				harness: Type.Optional(StringEnum(HARNESSES, { description: 'The program a new child is. "pi" (default) runs on your own models; "claude" is Claude Code, "codex" is Codex and "agy" is Antigravity, each on the user\'s login there. Pick another than pi when the user or a profile asks for it. tier, model and effort apply to all; a profile\'s tools and max_turns only to pi.' })),
 				worktree: Type.Optional(StringEnum(["new"] as const, { description: '"new": start a new child in its own git worktree and branch.' })),
 				tier: Type.Optional(StringEnum(["quick", "standard", "deep", "ultra"] as const, { description: "How hard the task is: sets a new child's thinking (and model, if settings map the tier)." })),
 			}),
@@ -710,12 +716,16 @@ export default function (pi: ExtensionAPI) {
 						if (live(chat).length >= MAX_CHILDREN) throw new Error(`This project already has ${MAX_CHILDREN} subagents. Close one before starting another.`);
 						const profile = params.profile ? profiles.get(params.profile) : undefined;
 						if (params.profile && !profile) throw new Error(`No profile is named '${params.profile}'.${profiles.size ? ` There are: ${[...profiles.keys()].join(", ")}.` : ""}`);
-						const harness = params.harness ?? "pi";
-						const chosen = params.tier ? tier(pi, params.tier) : undefined;
-						// The most specific wins: the call's own model, then the tier's, then the profile's. Claude Code picks its own unless the call names one.
-						const wanted = params.model ?? chosen?.model ?? profile?.model;
-						const { model, note } = harness === "claude" ? { model: params.model ?? "", note: "" } : pickModel(ctx, wanted, params.model ? "call" : chosen?.model ? "tier" : "profile");
-						const thinking = harness === "claude" ? "" : (params.effort ?? chosen?.thinking ?? profile?.thinking ?? pi.getThinkingLevel());
+						if (!profile && profiles.size) throw new Error(`A new subagent needs a profile. Start '${name}' again with one of: ${[...profiles.values()].map((one) => `${one.name}${one.description ? ` (${one.description})` : ""}`).join("; ")}.`);
+						const harness = params.harness ?? profile?.harness ?? "pi";
+						const chosen = params.tier ? tier(pi, params.tier, harness) : undefined;
+						// A profile's model is one of the program it was written for.
+						const preset = (profile?.harness ?? "pi") === harness ? profile : undefined;
+						// The most specific wins: the call's own, then the tier's, then the profile's. Another program picks its own when none names one.
+						const wanted = params.model ?? chosen?.model ?? preset?.model;
+						const { model, note } = harness === "pi" ? pickModel(ctx, wanted, params.model ? "call" : chosen?.model ? "tier" : "profile") : { model: wanted ?? "", note: harness === "codex" ? " If Codex asks in its tab to review hooks, the user must trust them once before it can hear its task and report; tell them." : "" };
+						const effort = params.effort ?? chosen?.thinking ?? preset?.thinking;
+						const thinking = harness === "pi" ? (effort ?? pi.getThinkingLevel()) : (guestEffort(effort) ?? "");
 						const made = params.worktree ? await createWorktree(pi, ctx.cwd, name!, projectOf(ctx)) : undefined;
 						const worktree = made?.worktree;
 						await start(ctx, me, name!, text, { harness, model, thinking, profile, instructions: params.instructions, worktree, job });
@@ -796,13 +806,16 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", (_event, ctx) => {
-		profiles = loadProfiles(ctx);
+		const broken: string[] = [];
+		profiles = loadProfiles(ctx, broken);
 		register();
 		if (child) return;
+		if (broken.length) ctx.ui.notify(`Agent profiles left out, because they could not be read (a description with a colon needs quotes):\n${broken.join("\n")}`, "warning");
 		clearInterval(keeping);
 		clocks = { wall: Date.now(), mono: performance.now() };
 		keeping = setInterval(() => void round(ctx), KEEP_MS);
 		keeping.unref();
+		void cleanOld(ctx);
 	});
 	pi.on("session_shutdown", () => clearInterval(keeping));
 
@@ -831,7 +844,7 @@ export default function (pi: ExtensionAPI) {
 			const agent = picked === undefined ? undefined : shown[rows.indexOf(picked)];
 			if (!agent) return;
 			const pin = agent.keepOpen ? "Allow automatic cleanup" : "Keep open";
-			const action = await ctx.ui.select(`${agent.name} [${agent.model}, ${agent.thinking}]`, ["Go to its tab", ...(agent.harness === "pi" ? [pin] : []), "Stop its current run", "Close it"]);
+			const action = await ctx.ui.select(`${agent.name} [${[agent.model, agent.thinking].filter(Boolean).join(", ")}]`, ["Go to its tab", ...(agent.harness === "pi" ? [pin] : []), "Stop its current run", "Close it"]);
 			if (action === pin) {
 				const ok = await change(chatFile(getAgentDir(), projectOf(ctx)), (current, add, now) => {
 					const one = current.agents.get(agent.name);

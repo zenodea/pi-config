@@ -28,7 +28,7 @@ function fakeModel(brain) {
 			const messages = (body.messages ?? []).map((message) => ({ role: message.role, text: textOf(message.content), toolCalls: message.tool_calls }));
 			const system = messages.filter((message) => message.role === "system" || message.role === "developer").map((message) => message.text).join("\n");
 			const rest = messages.filter((message) => message.role !== "system" && message.role !== "developer");
-			const reply = brain({ system, messages: rest, last: rest.at(-1) ?? { role: "", text: "" }, tools: (body.tools ?? []).map((tool) => tool.function?.name) }) ?? { text: "ok" };
+			const reply = brain({ system, messages: rest, last: rest.at(-1) ?? { role: "", text: "" }, tools: (body.tools ?? []).map((tool) => tool.function?.name), descriptions: Object.fromEntries((body.tools ?? []).map((tool) => [tool.function?.name, tool.function?.description ?? ""])) }) ?? { text: "ok" };
 			const delta = reply.tool
 				? { role: "assistant", tool_calls: [{ index: 0, id: `call_${++calls}`, type: "function", function: { name: reply.tool, arguments: JSON.stringify(reply.args ?? {}) } }] }
 				: { role: "assistant", content: reply.text ?? "" };
@@ -54,9 +54,10 @@ export const hasRex = spawnSync("rex", ["version"], { encoding: "utf8" }).status
  * Start pi with this repo's extensions and the scripted model.
  * `rex: true` gives it a Rex session of its own to open subagents in; nobody is shown that session,
  * and close() removes it. Without it pi is told it is not in Rex, so no test opens a tab in mine.
+ * `args` are more arguments for pi, as --approve to trust the project.
  * Returns { run(prompt), events, agentDir, cwd, close() }.
  */
-export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false, persist = false } = {}) {
+export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false, persist = false, args = [] } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "pi-config-test-"));
 	const agentDir = join(base, "agent");
 	const cwd = join(base, "project");
@@ -96,7 +97,7 @@ export async function startPi(brain, { settings = {}, files = {}, env = {}, rex 
 		rexEnv.REX_BLOCK = session.initial_windows[0].block_ids[0];
 	}
 
-	const proc = spawn(process.execPath, [piCli, "--mode", "rpc", ...(persist ? [] : ["--no-session"])], {
+	const proc = spawn(process.execPath, [piCli, "--mode", "rpc", ...(persist ? [] : ["--no-session"]), ...args], {
 		cwd,
 		// Run from a subagent's tab, a test must not hand that agent's own settings (its name, parent, project) to the pi it starts.
 		env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PI_"))), ...rexEnv, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...env },
