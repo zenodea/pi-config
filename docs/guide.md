@@ -36,7 +36,7 @@ Tools the agent gets:
 | `browser.ts` | A sandboxed Chromium the agent drives and I can watch. `/browser` |
 | `web.ts` | `web_search` and `web_fetch`. |
 | `bash-output.ts` | Wraps Pi’s `bash` tool. Over 30,000 characters, the agent gets the first and last 1,000 characters and a private temporary file containing the full output. `maxChars` sets a different inline budget for one call. `!` and `!!` are unchanged. |
-| `figure.ts` | Draws HTML as a picture in the transcript. |
+| `figure.ts` | Draws HTML as a picture in the transcript, in the theme’s colors. It needs Chromium or Chrome and ImageMagick (`magick`). A model that takes images is sent a half-size copy with every request while the figure is in the context, so it can correct what it drew. A figure in a chat message (`chat.ts`) is for me: other agents get the text and a note that there is a picture. |
 | `graph.ts` | A graph board in the artifact workspace where I draw how I think something works. pi answers YES or NO, marks what is wrong on the board and adds what is missing; the line at the bottom talks to the session. `/graph <topic>`, `/graph check` |
 | `todo.ts` | The agent's task list, in a panel above the prompt. `/todos` |
 | `ask.ts` | Lets the agent ask me a question with options. |

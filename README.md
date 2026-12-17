@@ -5,9 +5,30 @@
 
 ## One chat for the whole project
 
-I run Pi and Claude Code side by side in [Rex](https://www.superlogical.com/rex/docs). Each agent gets a tab and can edit in a separate Git worktree. `/chat` brings their tasks, threads and direct messages together.
+I run Pi, Claude Code, Codex and Antigravity side by side in [Rex](https://www.superlogical.com/rex/docs). Each agent gets a tab and can edit in a separate Git worktree. `/chat` brings their tasks, threads and direct messages together.
 
 ![Daylight project chat with a task list, active agents, and a thread showing the sun’s path over a lake](docs/images/chat.webp)
+
+## Workers with a role
+
+Pi starts workers by itself when a job splits up or a risky change needs a second look. Each one gets a profile, a short Markdown file that says how to do that kind of work:
+
+| Profile | What it does |
+|---|---|
+| [`frontend`](agents/frontend.md), [`backend`](agents/backend.md) | Build the interface, or what runs behind it |
+| [`debugger`](agents/debugger.md) | Reproduces a bug or measures what is slow, then makes the smallest fix |
+| [`reviewer`](agents/reviewer.md) | Tries to prove a change wrong, its security included |
+| [`tester`](agents/tester.md) | Uses the finished thing like a person would |
+| [`scout`](agents/scout.md), [`researcher`](agents/researcher.md) | Find the answer in the code, or on the web |
+| [`writer`](agents/writer.md), [`general`](agents/general.md) | Write what people read, or do what fits no other profile |
+
+A profile can also choose the program, model and effort. To add one, put a file in [`agents/`](agents) and run `./install.sh`. [How profiles work](docs/guide.md#settings-this-config-reads)
+
+## Pictures in the conversation
+
+Pi can draw a diagram or chart in the middle of an answer, in the colors of my terminal. It sees the result too, so it can fix a label that overlaps. Agents can put a picture in a chat thread the same way, like the sun’s path in the screenshot above.
+
+For something I want to draw myself, `/graph` opens a board in the browser. I sketch how I think a thing works, and Pi marks what is wrong.
 
 ## Try designs side by side
 
@@ -21,6 +42,15 @@ In `/chat`, I can click *solar elevation* for a definition or choose **More** fo
 
 ![The dictionary explaining solar elevation with a diagram of the angle between the sun and the horizon](docs/images/vocabulary.webp)
 
+## Also in here
+
+- **Permissions:** secrets such as `.env` files and SSH keys are blocked. A small model judges risky commands and asks me when it isn’t sure.
+- **Vim keys:** they work in the prompt, and a reading cursor moves through the conversation so I can comment on a sentence.
+- **Voice typing:** <kbd>Alt</kbd> + <kbd>V</kbd> writes what I say. Speech recognition runs on my machine.
+- **A browser for the agent:** `/browser` gives Pi an empty Chromium of its own, and I can watch it work.
+
+The [full guide](docs/guide.md#extensions) lists every extension, down to the Tetris.
+
 ## Install
 
 ```sh
@@ -31,6 +61,6 @@ cd pi-config
 pi
 ```
 
-The installer links files into `~/.pi/agent` and merges [my settings](settings.json), including my display name and model defaults. Already using Pi? [Try it in a separate folder](docs/guide.md#install).
+The installer links files into `~/.pi/agent`, including the agent profiles, and merges [my settings](settings.json), including my display name and model defaults. Workers need Rex, and pictures need Chromium or Chrome and ImageMagick. Already using Pi? [Try it in a separate folder](docs/guide.md#install).
 
 [Vim controls](docs/guide.md#editing-and-reading) · [Voice typing](docs/guide.md#voice-typing) · [Artifact gallery](docs/guide.md#artifacts) · [Tests](docs/guide.md#check-and-test)
