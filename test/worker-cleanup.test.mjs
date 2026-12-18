@@ -161,7 +161,6 @@ for (const [why, interrupt] of Object.entries({
 
 for (const [why, git] of Object.entries({
 	dirty: (args) => ({ code: 0, stdout: args.includes("status") ? "?? unsaved.txt" : "pi/worker", stderr: "" }),
-	unmerged: (args) => ({ code: args.includes("merge-base") ? 1 : 0, stdout: args.includes("symbolic-ref") ? "pi/worker" : "", stderr: "" }),
 	"switched branch": (args) => ({ code: 0, stdout: args.includes("symbolic-ref") ? "feature/other" : "", stderr: "" }),
 	unknown: () => { throw Error("git unavailable"); },
 })) {
@@ -170,7 +169,7 @@ for (const [why, git] of Object.entries({
 	});
 }
 
-test("only unchanged inherited files are exempt, and only after a real merge", async (t) => {
+test("unmerged commits survive auto-close; only the worker’s own uncommitted edits keep the tab open", async (t) => {
 	const git = (args) => spawnSync("git", args, { encoding: "utf8", env: { PATH: process.env.PATH, HOME: tmpdir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
 	const f = fixture(t, { tree: true, git: (args) => { const res = git(args); return { code: res.status, stdout: res.stdout, stderr: res.stderr }; } });
 	const run = (dir, ...args) => { const res = git(["-C", dir, ...args]); assert.equal(res.status, 0, res.stderr); };
@@ -185,11 +184,12 @@ test("only unchanged inherited files are exempt, and only after a real merge", a
 	const copied = copyChanges(f.base, f.worktree.path);
 	assert.deepEqual(Object.keys(copied), ["inherited"]);
 	f.add({ type: "agent", name: "worker", block, worktree: { ...f.worktree, copied } });
-	run(f.worktree.path, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "worker result");
-	f.settle(f.send()); await f.tick(delay); assert.equal(f.state.shutdowns, 0);
-	run(f.base, "merge", "--ff-only", "pi/worker");
+	writeFileSync(join(f.worktree.path, "result"), "worker result");
+	run(f.worktree.path, "add", "result");
+	run(f.worktree.path, "-c", "commit.gpgsign=false", "commit", "-m", "worker result");
+	f.settle(f.send());
 	writeFileSync(join(f.worktree.path, "draft"), "uncommitted");
-	await f.tick(30_000); assert.equal(f.state.shutdowns, 0);
+	await f.tick(delay); assert.equal(f.state.shutdowns, 0);
 	rmSync(join(f.worktree.path, "draft"));
 	const inherited = join(f.worktree.path, "inherited");
 	writeFileSync(inherited, "worker edit");
@@ -202,6 +202,7 @@ test("only unchanged inherited files are exempt, and only after a real merge", a
 	await f.tick(30_000); assert.equal(f.state.shutdowns, 0);
 	chmodSync(inherited, 0o644);
 	await f.tick(30_000); assert.equal(f.state.shutdowns, 1);
-	assert.ok(existsSync(inherited));
-	run(f.worktree.path, "rev-parse", "--verify", "refs/heads/pi/worker");
+	assert.equal(readFileSync(inherited, "utf8"), "parent edit");
+	assert.equal(git(["-C", f.base, "show", "pi/worker:result"]).stdout, "worker result");
+	assert.equal(git(["-C", f.base, "merge-base", "--is-ancestor", "pi/worker", "main"]).status, 1);
 });

@@ -34,8 +34,8 @@
  *                     it is idle.
  *
  *   worktree "new"  the child works in its own git worktree and branch, scoped
- *                   to its named project; closing removes it only when clean,
- *                   and its branch only when merged. One that a closed child
+ *                   to its named project. Auto-close keeps both. Manual close
+ *                   removes a clean checkout and only a merged branch. A checkout
  *                   left behind is removed after a week without use, when
  *                   nothing would be lost with it (lib/worktree-clean.ts)
  *   tier            quick | standard | deep | ultra sets the child's thinking,
@@ -207,12 +207,11 @@ async function createWorktree(pi: ExtensionAPI, cwd: string, name: string, proje
 	return count ? { worktree: { ...found, copied }, note: ` It starts with your ${count} uncommitted file${count === 1 ? "" : "s"} copied in, uncommitted; the child is told to leave them out of its commits.` } : { worktree: found, note: "" };
 }
 
-/** Closing a tab can't strand edits in the parent's checkout. Only check a worker's own worktree. */
+/** Auto-close leaves the checkout and branch in place, so commits need not be merged. */
 async function safeCheckout(pi: ExtensionAPI, tree: Worktree | undefined): Promise<boolean> {
 	if (!tree) return true;
 	const branch = await git(pi, tree.path, "symbolic-ref", "--short", "HEAD");
 	if (!branch.ok || branch.out !== tree.branch) return false;
-	if (!(await git(pi, tree.root, "merge-base", "--is-ancestor", `refs/heads/${tree.branch}`, "HEAD")).ok) return false;
 	const status = await git(pi, tree.path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none");
 	// Only the unchanged, unstaged files inherited at startup are exempt.
 	return status.ok && (!status.out || onlyCopied(tree));
@@ -656,11 +655,11 @@ export default function (pi: ExtensionAPI) {
 			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
 			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
 			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
-			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes unless pinned via /agents. Unmerged commits or edits in its own worktree keep it open; shared checkout edits do not. Workers of another harness need manual close. " +
+			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes unless pinned via /agents. Uncommitted edits of its own keep it open; unmerged commits and shared checkout edits do not. Auto-close keeps the worktree and branch. Workers of another harness need manual close. " +
 			"You can start your own subagents for independent parts or a fresh review, even when you are a worker. You can stop or close your descendants; closing one also closes its descendants. " +
 			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
 			'worktree "new" starts a child in its own project-scoped git worktree and branch, so children working at the same time never edit the same checkout; ' +
-			"closing it removes the worktree only when clean, and its branch only when you have merged it, so merge before you close.\n" +
+			"manual close removes the worktree only when clean and its branch only when merged.\n" +
 			"Give each worker a self-contained goal, constraints (including how the user wants you to work), scope and a check that proves success. Choose a profile with the tools it needs. " +
 			'Give concurrent editors separate files and worktree "new". ' +
 			"Use the worker's evidence rather than routinely repeating its checks. Investigate missing or conflicting evidence, failures, risks and decisions across tasks. " +
