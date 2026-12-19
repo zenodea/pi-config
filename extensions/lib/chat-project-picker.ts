@@ -46,9 +46,9 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 
 	pi.registerTool({
 		name: "project", label: "Chat project", executionMode: "sequential",
-		description: "Select the shared chat for this parent Pi session when you first need chat or workers. list returns projects in this folder and open task titles (discovery only); resume by exact id; create with a short project title. Joining doesn't claim tasks or wake workers. A child always stays in its parent's project.",
-		promptSnippet: "Find, resume, or create the shared project for chat and workers",
-		promptGuidelines: ["Before first using chat or subagent in an unbound parent session, use project list. Resume an unmistakable match (e.g. a specific unfinished task), ask the user if multiple projects plausibly fit, or create a short named project for new work. Don't create projects for ordinary conversation. Never take over another worker's claim just because you joined."],
+		description: "Shared chat: list local projects and open tasks, resume by exact id or create with a short title. Joining claims nothing.",
+		promptSnippet: "Select a chat project",
+		promptGuidelines: ["Before chat or workers in an unbound session, use project list. Resume only a clear match, ask if ambiguous, create for new work. Never take over claims just by joining. No project for ordinary conversation."],
 		parameters: Type.Object({ action: StringEnum(["list", "resume", "create"] as const), id: Type.Optional(Type.String()), title: Type.Optional(Type.String()) }),
 		async execute(_id, args, _signal, _update, ctx) {
 			const current = selectedProject(ctx);
@@ -70,6 +70,7 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 	};
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "chat" || (event.toolName === "subagent" && process.env.REX_BLOCK)) {
+			if (event.input.action === "help") return;
 			try { await firstUse(ctx); } catch (e) { return { block: true, reason: String(e) }; }
 		}
 	});

@@ -143,6 +143,8 @@ export interface Thread {
 	until: number;
 	/** The result, the reason it failed, or what it is blocked on. */
 	outcome: string;
+	/** Older reports still linked by notifications. Show only when opening the thread. */
+	previousResults?: string[];
 	/** What a person may pick from to unblock it; empty for a plain approval. */
 	options: string[];
 	/** The option picked when it was unblocked. */
@@ -212,6 +214,8 @@ export interface Agent {
 	/** Where in the chat it was last given something to do, and where it last said its run ended. */
 	told: number;
 	reported: number;
+	/** End of the last run, including a quiet stop after completing a task. */
+	reportedAt: number;
 	/** Start of the current assignment. Answering a follow-up doesn't erase its result. */
 	workFrom: number;
 	/** A follow-up written before the last report but delivered in a later run. */
@@ -541,6 +545,7 @@ export class Chat {
 			const reporter = event.report === true ? this.agents.get(nameOf(by)) : undefined;
 			if (reporter) {
 				reporter.reported = this.seq;
+				reporter.reportedAt = numberOf(event, "at") ?? 0;
 				reporter.running = false;
 			}
 			return;
@@ -564,6 +569,7 @@ export class Chat {
 				startedAt: numberOf(event, "at") ?? 0,
 				told: this.seq,
 				reported: 0,
+				reportedAt: 0,
 				workFrom: this.seq,
 				running: false,
 				waiting: false,
@@ -645,6 +651,7 @@ export class Chat {
 			}
 			if (agent && kind === "idle") {
 				agent.reported = this.seq;
+				agent.reportedAt = numberOf(event, "at") ?? 0;
 				agent.running = false;
 			}
 			if (agent && kind === "gone") agent.gone = true;
@@ -684,6 +691,9 @@ export class Chat {
 			const to = textOf(event, "state");
 			if (!to || !BASES.includes(to)) return;
 			const wasBlocked = thread.base === "blocked";
+			if (to === "open" && thread.base === "completed" && thread.outcome) {
+				(thread.previousResults ??= []).push(`Previous result by ${thread.settledBy} (before reopening):\n${thread.outcome}`);
+			}
 			thread.base = to as Base;
 			thread.holder = undefined;
 			thread.blocker = undefined;
@@ -766,11 +776,12 @@ export function readChat(file: string): Chat {
 }
 
 // A free chat updates immediately (including for the keyboard UI). Contended writes wait
-// in arrival order, without putting Pi's event loop to sleep or holding a lock across await.
+// in arrival order, without putting Pi's event loop to sleep. Keep transactions synchronous
+// except for the bounded Rex close: no delivery may slip between its final check and exit.
 const waiting = new Map<string, Promise<unknown>>();
-type Transaction<T> = (chat: Chat, add: (event: ChatEvent) => void, now: number) => T;
+type Transaction<T> = (chat: Chat, add: (event: ChatEvent) => void, now: number) => T | Promise<T>;
 
-export function change<T>(file: string, act: Transaction<T>): T | Promise<T> {
+export function change<T>(file: string, act: Transaction<T>, ifBusy?: () => T): T | Promise<T> {
 	mkdirSync(dirname(file), { recursive: true });
 	const lock = `${file}.lock`;
 	const attempt = (tries = 0): T | Promise<T> => {
@@ -781,12 +792,14 @@ export function change<T>(file: string, act: Transaction<T>): T | Promise<T> {
 			try {
 				if (Date.now() - statSync(lock).mtimeMs > 10_000) rmdirSync(lock);
 			} catch { /* A different writer removed it. */ }
+			if (ifBusy) return ifBusy();
 			if (tries > 400) throw new Error("The chat is locked by another session.");
 			return new Promise<void>(resolve => setTimeout(resolve, 25)).then(() => attempt(tries + 1));
 		}
 		return commit(file, lock, act);
 	};
 	const prior = waiting.get(file);
+	if (prior && ifBusy) return ifBusy();
 	const result = prior ? prior.then(() => attempt(), () => attempt()) : attempt();
 	if (result instanceof Promise) {
 		waiting.set(file, result);
@@ -797,11 +810,17 @@ export function change<T>(file: string, act: Transaction<T>): T | Promise<T> {
 }
 
 /** Read and apply the transaction only after acquiring the lock. Append only if it returns. */
-function commit<T>(file: string, lock: string, act: Transaction<T>): T {
+function commit<T>(file: string, lock: string, act: Transaction<T>): T | Promise<T> {
+	const release = () => rmdirSync(lock);
+	let result: T | Promise<T> | undefined;
 	try {
 		const chat = readChat(file);
 		const pending: string[] = [];
-		const result = act(
+		const save = (value: T) => {
+			if (pending.length) appendFileSync(file, pending.join(""));
+			return value;
+		};
+		result = act(
 			chat,
 			(event) => {
 				chat.apply(event);
@@ -809,10 +828,9 @@ function commit<T>(file: string, lock: string, act: Transaction<T>): T {
 			},
 			Date.now(),
 		);
-		if (pending.length) appendFileSync(file, pending.join(""));
-		return result;
+		return result instanceof Promise ? result.then(save).finally(release) : save(result);
 	} finally {
-		rmdirSync(lock);
+		if (!(result instanceof Promise)) release();
 	}
 }
 

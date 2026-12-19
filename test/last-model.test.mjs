@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import lastModel from "../extensions/last-model.ts";
+
+test("new sessions follow interactive model changes and prompts, not background work", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-last-model-"));
+	const env = process.env;
+	t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }); });
+	process.env = { ...env, PI_CODING_AGENT_DIR: dir };
+	delete process.env.PI_SUBAGENT;
+	assert.equal(getAgentDir(), dir);
+	const path = join(dir, "settings.json");
+	writeFileSync(path, JSON.stringify({ theme: "dotfiles" }));
+	const read = () => JSON.parse(readFileSync(path, "utf8"));
+	const handlers = {};
+	lastModel({ on: (name, fn) => { handlers[name] = fn; } });
+	const ctx = { mode: "tui", cwd: dir, model: { provider: "a", id: "one" } };
+	await handlers.model_select({ source: "cycle" }, ctx);
+	assert.deepEqual(read(), { theme: "dotfiles", defaultProvider: "a", defaultModel: "one" });
+	ctx.model = { provider: "b", id: "two" };
+	await handlers.input({ source: "extension" }, ctx);
+	await handlers.model_select({ source: "set" }, { ...ctx, mode: "rpc" });
+	assert.equal(read().defaultModel, "one");
+	await handlers.input({ source: "interactive" }, ctx);
+	assert.deepEqual(read(), { theme: "dotfiles", defaultProvider: "b", defaultModel: "two" });
+});

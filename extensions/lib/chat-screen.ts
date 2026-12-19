@@ -676,7 +676,9 @@ export class ChatScreen implements Component, Focusable {
 		const picked = this.side === "thread" && this.reply >= 0 ? this.reply : undefined;
 		return this.blocks(said, i => {
 			if (i) return this.said(said[i]!, width);
-			return thread.task ? [...this.card(thread, width, now), ...this.body(thread.text, width)] : this.said(thread, width, thread.report);
+			if (!thread.task) return this.said(thread, width, thread.report);
+			const history = (thread.previousResults ?? []).flatMap(result => this.body(result, width));
+			return [...this.card(thread, width, now), ...this.body(thread.text, width), ...history];
 		}, picked, width, room, "thread", now);
 	}
 

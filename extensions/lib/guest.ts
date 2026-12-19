@@ -120,6 +120,8 @@ export function guestCommand(start: GuestStart): string[] {
 		writeFileSync(
 			settings,
 			JSON.stringify({
+				// Rex cannot reliably distinguish a suggested reply from an unsent draft.
+				promptSuggestionEnabled: false,
 				...(skills ? { permissions: { deny: ["Skill"], allow: [`Read(/${skillsDir}/**)`] } } : {}),
 				hooks: {
 					// The watcher wakes it for a message that arrives while it is idle. One is started wherever a run
@@ -184,6 +186,18 @@ export function guestCommand(start: GuestStart): string[] {
 		permissions: { ...own.permissions, allow: [...(own.permissions?.allow ?? []), `command(${launcher})`] },
 	};
 	return watched(["agy", ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), "--add-dir", files, "--settings", JSON.stringify(settings), "--prompt-interactive", orRead]);
+}
+
+/** Only recognize a blank, single-line Claude editor at the bottom of the alternate screen.
+ * The space after the chevron is Claude's nonbreaking space. Don't trim away typed spaces. */
+export function claudePromptEmpty(screen: string): boolean {
+	const lines = screen.split("\n");
+	const footer = lines.pop() ?? "";
+	if (!/^  (?:-- INSERT -- )?(?:\? for shortcuts|⏵⏵ [\w ]+ \(shift\+tab to cycle\))(?: · PR #\d+)?(?: · ← 1 agent)?$/.test(footer)) return false;
+	// An optional model/cost status line, not an extra line of draft or a dialog.
+	if (/^  \S+ • \S+ │ .+ │ .+$/.test(lines.at(-1) ?? "")) lines.pop();
+	const rule = lines.pop() ?? "";
+	return /^─{10,}$/.test(rule) && lines.pop() === "❯\u00a0" && lines.pop() === rule;
 }
 
 /**

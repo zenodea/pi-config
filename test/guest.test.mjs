@@ -59,6 +59,11 @@ test("a child with skills of its own gets copies of them, and the program's own 
 	assert.ok(!existsSync(join(child(t, "agy").files, ".agents", "skills.json")));
 });
 
+test("Claude workers disable suggested replies so a blank prompt is recognizable", (t) => {
+	const { files } = child(t, "claude");
+	assert.equal(JSON.parse(readFileSync(join(files, "settings.json"), "utf8")).promptSuggestionEnabled, false);
+});
+
 test("trust is passed on only for a project pi trusts", (t) => {
 	for (const harness of ["codex", "agy"]) {
 		const trusts = (one) => one.command.some((arg) => arg.includes("trusted") && arg.includes(`"${one.base}"`));

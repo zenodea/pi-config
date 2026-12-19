@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: tries to prove a finished change wrong before it is merged, its security included; also checks a plan before it is built
+description: independently challenge changes, security or plans
 effort: high
 skills: emil-ui-review
 tools: read, ast, find, ls, bash, web_search, web_fetch, chat

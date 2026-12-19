@@ -21,7 +21,7 @@ export interface Transcript {
 }
 
 export function transcript(tui: any, layout = tui?.currentLayout): Transcript | undefined {
-	const view = tui?.getPrimaryScrollView?.();
+	const view = layout?.primaryScrollView ?? tui?.getPrimaryScrollView?.();
 	if (!view) return undefined;
 	const find = (box: any): any => (box?.scrollView === view ? box : box?.children?.map(find).find(Boolean));
 	const box = find(layout?.root);

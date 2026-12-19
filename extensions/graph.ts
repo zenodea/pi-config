@@ -38,14 +38,7 @@ const PREFIX = "Graph: ";
 const FILE = "content.json";
 
 const DESCRIPTION =
-	"The user's graph board: boxes and arrows they draw in the browser to show how they think something works. " +
-	"read returns the board as it is now, with an id and a place for every box. " +
-	"edit changes it while they watch: what you add is shown as your suggestion until they keep it, and what you mark wrong turns red with your note. " +
-	"You decide where each box you add goes, so arrange it to be read at a glance. " +
-	"For a drawing of your own, put every box in a cell of the grid with col and row (col grows to the right, row grows downward; columns and rows are sized to fit, so boxes never overlap): what follows along an arrow goes in the next row or column, things that are alike sit in the same row, and two things being compared get a column each, side by side. " +
-	"To add to boxes the user drew, use near and side (right, below, left, above) so yours sits next to theirs; their boxes are never moved. " +
-	"Keep arrow labels to one to three words. " +
-	"Use it when a message starts with [graph, or when they ask you to look at, check or change their graph.";
+	"For [graph messages or requests about the user's board. read gets current boxes and arrows; edit suggests changes live. Place boxes by col/row (right/down along the flow, comparisons side by side) or near/side beside user boxes, which cannot move.";
 
 const PARAMETERS = Type.Object({
 	action: StringEnum(["read", "edit"] as const),
@@ -53,19 +46,19 @@ const PARAMETERS = Type.Object({
 		Type.Array(
 			Type.Object({
 				op: StringEnum(["add_box", "move", "connect", "mark", "set_text", "set_shape", "remove"] as const),
-				id: Type.Optional(Type.String({ description: "move, mark, set_text, set_shape, remove: the box or arrow, by its id, a box's words, or \"A → B\" for an arrow" })),
-				col: Type.Optional(Type.Integer({ minimum: 0, maximum: 60, description: "add_box, move: the column of its cell on the grid; give row too" })),
-				row: Type.Optional(Type.Integer({ minimum: 0, maximum: 60, description: "add_box, move: the row of its cell on the grid; give col too" })),
-				text: Type.Optional(Type.String({ description: "add_box, set_text: the words; connect: the arrow's label. Keep it to a few words" })),
-				from: Type.Optional(Type.String({ description: "connect: the box the arrow starts at, by id or words" })),
-				to: Type.Optional(Type.String({ description: "connect: the box the arrow points to, by id or words" })),
-				shape: Type.Optional(StringEnum(SHAPES, { description: "add_box, set_shape: rect (the default), oval, diamond (a decision), cylinder (a store of data), text (words with no outline)" })),
-				near: Type.Optional(Type.String({ description: "add_box, move, instead of a cell: the box it goes next to, by id or words" })),
-				side: Type.Optional(StringEnum(SIDES, { description: "with near: which side of that box (right when left out)" })),
-				state: Type.Optional(StringEnum(["wrong", "ok"] as const, { description: "mark: wrong turns it red; ok clears a mark" })),
-				note: Type.Optional(Type.String({ description: "mark wrong: why, in at most eight words; shown next to it" })),
+				id: Type.Optional(Type.String({ description: "Box or arrow id, box text or A → B." })),
+				col: Type.Optional(Type.Integer({ minimum: 0, maximum: 60 })),
+				row: Type.Optional(Type.Integer({ minimum: 0, maximum: 60 })),
+				text: Type.Optional(Type.String({ description: "Box text or 1–3 word arrow label." })),
+				from: Type.Optional(Type.String({ description: "Source id or text." })),
+				to: Type.Optional(Type.String({ description: "Target id or text." })),
+				shape: Type.Optional(StringEnum(SHAPES)),
+				near: Type.Optional(Type.String({ description: "Neighbor id or text." })),
+				side: Type.Optional(StringEnum(SIDES)),
+				state: Type.Optional(StringEnum(["wrong", "ok"] as const, { description: "mark: ok clears." })),
+				note: Type.Optional(Type.String({ description: "Why wrong, ≤8 words." })),
 			}),
-			{ description: "edit: the changes, applied in order. All of them are made, or none" },
+			{ description: "edit: in order, all or none." },
 		),
 	),
 });

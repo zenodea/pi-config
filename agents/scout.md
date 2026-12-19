@@ -1,6 +1,7 @@
 ---
 name: scout
-description: finds where something is or how it works in the code, quickly and cheaply, and answers in a few lines
+description: fast read-only code lookup
+skills: []
 model: openai/gpt-6-luna
 effort: low
 tools: read, ast, find, ls, chat

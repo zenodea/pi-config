@@ -61,7 +61,7 @@ const MESSAGE = "artifact-message";
 const HTML_VIEW = "The free-form page in the artifact workspace, with element editing and comments.";
 
 const DESCRIPTION =
-	"Make an artifact when a page would be clearer than terminal text: something the user will look at, keep, or use rather than read once, such as a plan to approve or a dashboard. Don't make one for a short answer or when the user asked for a file. Start with quickstart; write files to disk before publishing. To start a design from the user's chosen screenshot or project UI file, use from_screen with file_path. Use quickstart intent document, slides, design, or other. Put every design alternative on a board of one canvas. Users can edit and comment in the page; they talk to you here, in pi. Before republishing, read the current version (including the user's edits) and open comments. For a small change to an artifact, publish with url and edits instead of rewriting the file.";
+	"Make an editable page for something to keep or use, not a short answer or requested file. Start with quickstart and intent, or from_screen for a user-selected screen. Save files before publishing. Before republishing, read current user edits and open comments; for small changes publish with url and edits.";
 
 const QUICKSTART = `Write source files to disk in the working or system temp folder. Publish with file_path, title, and kind. Use files for local assets; set a mapped path to null to omit it. For built-in kinds, unmentioned files from the current version are preserved.
 Before republishing to the same url, use read on the current version and its relevant source files, and use the comments action to read open comments. Build on the user's edits. Use reply_comment with url, id and text; use resolve_comment with url and id.
@@ -91,17 +91,17 @@ type Action = (typeof ACTIONS)[number];
 
 const PARAMETERS = Type.Object({
 	action: StringEnum(ACTIONS),
-	intent: Type.Optional(StringEnum(["document", "slides", "design", "other", "dashboard", "diagram", "canvas", "whiteboard"] as const, { description: "The intended artifact; design means one canvas with alternatives as boards." })),
-	file_path: Type.Optional(Type.String({ description: "The source HTML or kind content file; for from_screen, a user-selected PNG/JPEG/WebP or project-relative UI source file." })),
-	target_source: Type.Optional(Type.String({ description: "from_screen: existing project-relative UI file the user intends to change. Stores a pointer, not a copy." })),
+	intent: Type.Optional(StringEnum(["document", "slides", "design", "other", "dashboard", "diagram", "canvas", "whiteboard"] as const, { description: "design: one canvas, one board per alternative." })),
+	file_path: Type.Optional(Type.String({ description: "Content file; from_screen: user-chosen image or project UI source." })),
+	target_source: Type.Optional(Type.String({ description: "from_screen: project UI file to change (reference only)." })),
 	decision: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "from_screen: the design question for this canvas." })),
-	viewport: Type.Optional(Type.Object({ width: Type.Integer({ minimum: 1, maximum: 16384 }), height: Type.Integer({ minimum: 1, maximum: 16384 }) }, { description: "from_screen: comparison viewport in logical pixels; defaults to the screenshot's pixel size, or 880×560 for source." })),
+	viewport: Type.Optional(Type.Object({ width: Type.Integer({ minimum: 1, maximum: 16384 }), height: Type.Integer({ minimum: 1, maximum: 16384 }) }, { description: "from_screen: logical pixels." })),
 	files: Type.Optional(
 		Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), {
-			description: "Map served paths to source paths. For built-in artifacts, keep existing files unless overwritten or set to null.",
+			description: "Served paths to source paths; null removes.",
 		}),
 	),
-	root: Type.Optional(Type.String({ description: "Base directory for relative source paths (defaults to the working directory)." })),
+	root: Type.Optional(Type.String({ description: "Source directory (default cwd)." })),
 	title: Type.Optional(Type.String()),
 	description: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 	icon: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -118,12 +118,12 @@ const PARAMETERS = Type.Object({
 	force: Type.Optional(Type.Boolean({ description: "Does not override read-then-publish or permissions." })),
 	id: Type.Optional(Type.String({ description: "Comment ID returned by comments." })),
 	text: Type.Optional(Type.String({ description: "Reply body." })),
-	path: Type.Optional(Type.String({ description: "A file of the artifact: the one to read, or the one edits change (default: the main file)." })),
+	path: Type.Optional(Type.String({ description: "File to read or edit (default main)." })),
 	edits: Type.Optional(
 		Type.Array(Type.Object({ old_str: Type.String({ description: "Text copied exactly from the current version; must occur once." }), new_str: Type.String({ description: "Its replacement; empty deletes old_str." }) }), {
 			minItems: 1,
 			maxItems: 64,
-			description: "publish with url: replacements made in the current version instead of publishing a file. Not with file_path or files.",
+			description: "publish with url, not file_path or files.",
 		}),
 	),
 	version: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -771,7 +771,7 @@ export default function (pi: ExtensionAPI) {
 		name: "artifact",
 		label: "Artifact",
 		description: DESCRIPTION,
-		promptSnippet: "Publish a local web page (document, slides, dashboard, diagram, canvas, whiteboard or free HTML) for the user to look at, edit and comment on",
+		promptSnippet: "Publish an editable local page",
 		promptGuidelines: [
 			'A message that starts with [artifact "title" ...] comes from the user through that artifact\'s page: a message, a comment, an action, or an edit they made there. Your answer is shown in the page. One that says "page error" comes from the page itself: what failed in it in the user\'s browser.',
 		],

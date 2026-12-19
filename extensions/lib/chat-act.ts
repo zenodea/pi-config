@@ -152,6 +152,42 @@ export function describe(chat: Chat, thread: Thread, now: number): string {
 	return out + replies;
 }
 
+/** Shorten only the wake-up, never the result in the thread. */
+function workerNotice(thread: Thread, by: string): string {
+	const { id, worker } = thread;
+	const text = thread.task ? thread.outcome : thread.text;
+	if (text.length <= 800 || by === "you" || worker?.outcome !== "succeeded") return text;
+	// A successful review can still be telling us not to merge. “No merge blockers” isn't a warning.
+	const warnings = text.replace(/\b(?:(?:no|not(?: a)?) (?:new )?(?:(?:merge|code|release|integration) )?blockers?|blockers?: none)\b/gi, "");
+	if (/\?|\b(?:blocked|blockers?|decisions?|do not (?:merge|deploy|ship)|hold release)\b/i.test(warnings)) return text;
+	// “A failed write” in the analysis isn't a failed assignment. Keep explicit failed checks whole.
+	if (/\bfailed\b/i.test(worker.checks ?? "") || /^[ \t*#-]*(?:failed\b|(?:result|verdict|outcome):.*\bfailed\b)/im.test(text)) return text;
+
+	// The verdict often comes first, but a check's status or caveat can come last.
+	const excerpt = (line: string) => {
+		if (line.length <= 220) return line;
+		const first = line.lastIndexOf(". ", 110);
+		const last = line.indexOf(". ", line.length - 110);
+		const head = first < 0 ? line.slice(0, 110).replace(/\s\S*$/, "") : line.slice(0, first + 1);
+		const tail = last < 0 ? line.slice(-110).replace(/^\S*\s/, "") : line.slice(last + 2);
+		return `${head} […] ${tail}`;
+	};
+	// workerResult appends the observed facts as the last line. Keep every exit status.
+	const observed = worker.observed ? text.slice(text.lastIndexOf("\n")) : "";
+	const body = text.slice(0, text.length - observed.length).replace(/^\W*outcome\W+succeeded[.* \t]*\r?\n/i, "").trim();
+	// Checks and caveats can span several lines. Keep everything from the first such heading.
+	const tail = body.search(/^[ \t*#-]*(?:checks?|open|risks?)\**[ \t]*(?::|$)/im);
+	if (tail === 0) return text;
+	const result = tail < 0 ? body : body.slice(0, tail).trimEnd();
+	const lead = worker.result ? result.split("\n", 1)[0]! : result;
+	const lines = [excerpt(thread.task ? lead.replace(/^Result: /i, "") : lead)];
+	if (!thread.task) lines.unshift("Outcome: succeeded");
+	if (worker.result && !/^\W*result\b/i.test(lead) && result.includes(worker.result)) lines.push(`Result: ${excerpt(worker.result)}`);
+	if (tail > 0) lines.push(body.slice(tail));
+	const brief = `${lines.join("\n")}${observed}\n[Excerpt. Full report: chat read, id ${id} (guests: pi-chat read ${id})]`;
+	return brief.length < text.length ? brief : text;
+}
+
 /** What a session is told about an event another session wrote. Asked after the event is applied. */
 export function announce(chat: Chat, event: ChatEvent, now: number): string | undefined {
 	const by = typeof event.by === "string" ? event.by : "someone";
@@ -169,7 +205,7 @@ export function announce(chat: Chat, event: ChatEvent, now: number): string | un
 	const pictured = typeof event.figure === "string" ? "\n[with a figure, which the user sees in /chat]" : "";
 	switch (event.type) {
 		case "message":
-			return `[chat #${thread.id} ${thread.report ? "report " : thread.dm ? "dm " : ""}from ${by}${to}${where}]\n${thread.text}${pictured}`;
+			return `[chat #${thread.id} ${thread.report ? "report " : thread.dm ? "dm " : ""}from ${by}${to}${where}]\n${thread.report ? workerNotice(thread, by) : thread.text}${pictured}`;
 		case "lapse":
 			return `[chat #${thread.id} is free again${where}] ${thread.title}\n${typeof event.holder === "string" && event.holder ? event.holder : "Its holder"} claimed it and was not heard from for ${Math.round(LEASE_MS / 60_000)} minutes.`;
 		case "offer":
@@ -182,7 +218,8 @@ export function announce(chat: Chat, event: ChatEvent, now: number): string | un
 		case "settle": {
 			const state = chat.state(thread, now);
 			const what = state === "completed" ? "Result" : state === "failed" ? "Reason" : "It waits for a person";
-			return `[chat #${thread.id} ${state} by ${by}${where}] ${thread.title}${thread.outcome ? `\n${what}: ${thread.outcome}` : ""}`;
+			const text = state === "completed" ? workerNotice(thread, by) : thread.outcome;
+			return `[chat #${thread.id} ${state} by ${by}${where}] ${thread.title}${text ? `\n${what}: ${text}` : ""}`;
 		}
 		case "set":
 			if (event.state === "canceled") return `[chat #${thread.id} canceled by ${by}${where}] ${thread.title}\nStop working on it.`;
@@ -273,8 +310,11 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 
 		const result = ((): string => {
 			switch (action) {
-				case "read":
-					return params.id === undefined ? list(chat, now, params.state === "all", me, person, params.channel ? channel() : undefined) : describe(chat, thread(), now);
+				case "read": {
+					if (params.id === undefined) return list(chat, now, params.state === "all", me, person, params.channel ? channel() : undefined);
+					const found = thread();
+					return [describe(chat, found, now), ...(found.previousResults ?? [])].join("\n\n");
+				}
 				case "say": {
 					if (!text) throw new Error("text is required");
 					if (params.id !== undefined) {

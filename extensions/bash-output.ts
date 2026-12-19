@@ -18,13 +18,17 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool({
 			...bash,
 			defaultActive: false,
-			description: `Execute bash in the current working directory. Returns stdout and stderr. Over ${INLINE} characters, shows a ${PREVIEW}-character head/tail preview and the full output file path.`,
+			description: `Run bash in cwd. Above ${INLINE} characters: ${PREVIEW}-character head/tail preview plus full log path.`,
+			promptGuidelines: [
+				...(bash.promptGuidelines ?? []),
+				"Target read ranges and web sections. For noisy bash calls use maxChars (e.g. 3000), diff --stat first, or a test runner's quiet mode. Keep errors and exit status; inspect saved logs instead of rerunning.",
+			],
 			parameters: Type.Object({
 				...bash.parameters.properties,
 				maxChars: Type.Optional(Type.Integer({
 					minimum: 1,
 					maximum: 128_000,
-					description: "Override the character budget for this call. If exceeded, split this budget between the start and end.",
+					description: "Inline budget; if exceeded, split it between both ends.",
 				})),
 			}),
 			async execute(id, { maxChars, ...args }, signal, onUpdate, context) {

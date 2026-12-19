@@ -22,17 +22,12 @@ const ORIGINAL_RENDER = Symbol.for("dotfiles.pi.vocab.original");
 const ORIGINAL_MOUSE = Symbol.for("dotfiles.pi.vocab.mouse");
 const TAGGED = /\x1b\]8;;pi-vocab:(\d+)\x1b\\([\s\S]*?)\x1b\]8;;\x1b\\/g;
 
-const PROMPT = `Define only specialized jargon the user may not know and needs to understand the reply, such as mutex or idempotency.
-Skip everyday words, basic technical terms, and names that are just labels for projects, products, or games (like Tetris). When in doubt, leave it out.
-Definitions are saved across unrelated chats. Use context only to choose the right meaning. Define the general concept in plain language, not its role in a particular product, project, conversation, or user setup. If the term is ambiguous, prefer a specific phrase from the reply (like “API gateway”). Skip terms that have only a local meaning.
-Example: gateway | A system that passes information between networks or services.
-Write each selected term in **bold** the first time it appears and list it in one hidden block at the end of the reply:
+const PROMPT = `Define only unfamiliar jargon needed for this reply (up to 5 terms). Skip basics, names, local terms and words already bold in this conversation. Definitions persist across chats: choose a specific phrase if ambiguous and define the general concept, not this project's usage.
+Bold each **term** on first use. End with one hidden block (omit if empty, never mention it):
 
 <!-- vocab
 term | standalone definition, at most 15 words, no jargon
--->
-
-At most 5 terms per reply; omit the block if no term qualifies. Skip terms that are already bold earlier in this conversation. The user cannot see the block, so never mention it.`;
+-->`;
 
 type Entries = Record<string, string>;
 let snapshot: { raw: string; entries: Entries } | undefined;

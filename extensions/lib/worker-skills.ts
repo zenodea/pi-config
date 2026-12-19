@@ -79,9 +79,14 @@ export function copySkills(skills: Skill[], into: string): Skill[] {
 	});
 }
 
+/** Emil's router already lists the detailed use cases. Keep the full instructions in each file. */
+export function skillSummary(skill: { name: string; description: string }) {
+	return skill.name.startsWith("emil-") ? skill.description.split(/(?<=\.)\s/, 1)[0]! : skill.description;
+}
+
 /** What a child is told about skills that its program does not offer by itself. */
 export function skillList(skills: Skill[]): string {
 	if (!skills.length) return "";
-	const listed = skills.map((skill) => `- ${skill.name}${skill.description ? `: ${skill.description}` : ""}\n  ${join(skill.dir, "SKILL.md")}`);
+	const listed = skills.map((skill) => `- ${skill.name}${skill.description ? `: ${skillSummary(skill)}` : ""}\n  ${join(skill.dir, "SKILL.md")}`);
 	return `\n<profile_skills>\nSkills are instructions for a kind of work. You have these. When one fits what you are doing, read its SKILL.md first and follow it; paths in it are relative to its folder. Where a skill names another one, look it up here.\n${listed.join("\n")}\n</profile_skills>\n`;
 }

@@ -6,8 +6,6 @@
   "hideThinkingBlock": true,
   "fullscreenWheelScrollLines": 1,
   "showHardwareCursor": true,
-  "defaultProvider": "openai",
-  "defaultModel": "gpt-6.1-sol",
   "modelThinkingLevels": {
     "openai/gpt-6.1-sol": "xhigh",
     "openai/gpt-6-luna": "max"

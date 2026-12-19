@@ -81,7 +81,7 @@ How pi looks:
 | `modal-editor.ts` | Vim keys in the prompt, a reading cursor for the transcript, and `/` or `//` completion while drafting. |
 | `footer.ts`, `working.ts` | In fullscreen Pi, click `● N for you` to open the first unread DM, or click the artifact badge to open `/artifacts gallery`. The working line shows time, tokens and cost. |
 | `grouped.ts` | A turn as one tree: a summary line, then a line per tool call, thought and remark, in order. The first event starts a two-row tree immediately: `1 tool call` above the running tool, or `Thought` above `Thinking`. Later events update the same summary. Task-panel updates don’t split the tree unless they show an error. Click a line to open it. An image returned by a tool appears beneath its own open line and disappears when closed. `/grouped` |
-| `welcome.ts` | The picture an empty session opens with: a turning pizza behind the name and version. |
+| `welcome.ts` | The name, version and model in an empty session, until you type or a message arrives. |
 | `hints.ts` | Dialogs and pickers without their rows of key hints; the slash list as "/name  what it does". |
 | `preview.ts`, `thinking.ts` | Short tool output and folded thinking; ctrl+o opens them. |
 | `bash-highlight.ts`, `diff-highlight.ts`, `script.ts`, `user-message.ts`, `pinned-prompt.ts` | Colour and layout of the transcript. |
@@ -92,6 +92,8 @@ How pi looks:
 ## Background compaction
 
 `background-compaction.ts` is on by default in Pi sessions and Pi workers. When usage reaches 90% of **Pi’s automatic compaction threshold**, it starts one summary in memory using the selected model, provider and thinking level. For a 272,000-token window with Pi's default reserve, that’s about 230,000 tokens. Nothing is replaced until Pi asks to compact above 255,616. A split turn can require two requests, just as in normal Pi.
+
+The draft asks for [one current handoff](../notes/compaction-harnesses.md), roughly 2–4k tokens for the whole summary, shorter for simple work and longer when the details matter. That’s guidance, not a cutoff. Each draft appends all modified paths and up to 15 read-only paths after the prose. That limit is per attachment: if a split turn reuses an old summary verbatim, its older file list stays too. The full inventory remains in the checkpoint’s `details.readFiles` and `details.modifiedFiles`.
 
 Pi keeps the draft's recent messages plus everything that arrived since. If the draft is still running, Pi waits for it at the threshold; Escape cancels the wait. Changing model, thinking level, session or branch discards the draft. Manual `/compact`, overflow recovery, virtual routers, invalid drafts and missed preparation windows use normal Pi compaction. External Claude Code, Codex and Antigravity workers manage their own context.
 
@@ -133,6 +135,8 @@ Narrow the type instead of casting to any.
 
 ## Editing and reading
 
+Pi asks for targeted reads, shorter shell output for noisy commands and a look at the saved log rather than another run. [Why keep native file paging and shell recovery?](../notes/tool-output-harnesses.md)
+
 In insert mode, type `/` at the start of any line or after a space to see commands. For example, `explain /mod` → Tab inserts `/model` without sending the draft. A command at the start of the prompt still runs as usual. Type `//` to list the current directory, or `//extensions/` to list that folder. Commands use the accent color in the prompt; file and folder paths use the link color, even after completion. Tab or Enter on a folder immediately lists its children. Keep choosing folders to descend; choosing a file leaves its relative path in the draft. Slashes inside words and URLs don’t open either menu.
 
 Press Esc just after sending a text prompt to take it out of the current thread and edit it again. Attached comments return as editable numbered chips on their original passages, with only your draft text in the prompt. This works while Pi is waiting for the first response, not after it has streamed text or thinking or begun a tool call. It won’t overwrite a new draft or queued input. The abandoned turn remains accessible in `/tree`.
@@ -149,6 +153,8 @@ By default, a worker gets a whole problem, its scope and a way to check the resu
 
 The parent uses the worker’s report (result, checks, open issues) rather than repeating each step. It resolves decisions across tasks, investigates missing or conflicting evidence, makes sure tricky or sensitive changes get independent review, and checks that the parts work together. These are instructions, not new permissions or enforced steps. Say “do this yourself” or “run each check again yourself” to change the workflow for a task.
 
+The model can ask the `chat` and `subagent` tools for `help` without starting a project. Long successful worker notices can arrive as excerpts with a link to the thread. Open it in `/chat`, use `chat` with `action: read` and the thread ID, or use `pi-chat read ID` as a guest. Reopening a task keeps previous results there. Failures, blocked tasks, ordinary messages and direct questions aren't excerpted. Consult the full report for caveats before a consequential decision.
+
 **What was actually observed:** Worker reports and completed or failed tasks keep the original text and structured fields (`outcome`, `result`, `checks`, `open`, `preview` when supplied). A separate `observed` record holds recognized check names and exit codes, plus the before/after Git commits and changed paths within the project folder when HEAD moved. The chat shows a compact summary. This is a per-run snapshot, not attribution: it omits uncommitted work and can include other people's commits in a shared checkout. `/best-of` uses separate checkouts.
 
 The collector doesn't copy shell arguments, output or environment values. It recognizes common direct commands such as `npm test`, `node --test`, `pytest`, `go test` and `cargo test`; not every shell command or wrapper is recognized. Pi supplies exit codes. Guest programs vary: Claude and Codex hooks can identify check commands, but a missing exit code stays unknown. Claude’s failure hook still marks the tool as failed. Antigravity supplies no per-command result here. A zero exit doesn't prove the agreed test ran against the final commit. Missing evidence isn't a pass.
@@ -159,7 +165,8 @@ Pi sessions in the same folder need not share a chat. When a parent first needs 
 - A worker’s name is in its own color wherever it stands, also under the task it has (`omp is on it`). The **Agents** list in the sidebar shows each worker’s profile after its name, unless the two are the same.
 - A channel’s `●` count is its new posts, tasks and results, plus replies in threads where you wrote or were named. Opening the channel clears all but those replies; open the thread or DM to clear them. Previewing or scrolling doesn’t mark anything read.
 - `/project list` shows this folder's projects. Previewing one does not join it. Use the picker or `/project join <id>` to switch, or `/project new <name>` to create one. A parent with open tasks or workers stays in its project; start another Pi session for unrelated work.
-- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi worker. Otherwise it can close its tab after 5 idle minutes. A follow-up restarts the clock. A reply to you or a peer in chat doesn't require another report to the parent. Active work, pending input, unsent drafts, open tasks and live descendants keep the tab open. A worker’s own uncommitted changes keep its tab open. Unmerged commits, unchanged copies of the parent’s edits and edits in a shared checkout don’t. Auto-close keeps the transcript (in `<agentDir>/subagent-sessions/<project>`), project chat, checkout and branch. Claude Code, Codex and Antigravity tabs still need manual closure because Pi can't reliably inspect their editor state.
+- `/agents` and `/chat` group workers under **Finished** as soon as their work is done, even when pinned. Choose **Keep open** in `/agents` to pin a Pi or Claude Code worker. Otherwise it can close after 5 idle minutes. A follow-up or unpin restarts the clock. A reply to you or a peer in chat doesn't require another report to the parent. Active work, pending input, drafts, open tasks, live descendants and the worker’s own uncommitted changes keep it open. Unmerged commits, unchanged copies of the parent’s edits and shared checkout edits don’t. Auto-close keeps the project chat, checkout, branch and transcript (in `<agentDir>/subagent-sessions/<project>` for Pi, or Claude Code’s own history).
+- Pi workers close themselves. The parent Pi checks Claude Code tabs every 30 seconds, starting a fresh 5-minute grace period on reload. It closes only a background tab where Rex reports Claude is done and shows a recognizable empty prompt. Rex sees the screen, not the editor’s hidden state: pin the worker if you want to return to it. Suggested replies are off for new Claude workers so Pi needn’t guess whether text is a draft. Codex and Antigravity still need manual closure.
 - Once a day a Pi session removes worker checkouts that nobody used for 7 days. It keeps one when its tab is open, a process works in it, its last commit is on no branch, or it has an edit or an ignored file (such as `.env`) that exists nowhere else. Branches are never deleted. `<agentDir>/worktree-clean/last.json` says what went and why the rest stayed. To only look: `node extensions/lib/worktree-clean.ts ~/.pi/agent --dry-run`.
 
 ## Dictionary
@@ -235,9 +242,9 @@ not found, and starts the worker without it. Claude Code, Codex and Antigravity
 get copies and a list in their instructions, with their own skill list switched
 off for that worker. Skills inside an Antigravity plugin stay visible.
 
-In this repo `frontend` has the Emil design skills, `reviewer` `emil-ui-review`,
-`writer` `emil-unslop-writing` and `debugger` `emil-performance`. The skills
-themselves are not in the repo.
+The bundled Pi workers keep `chat` and ask the lead for user decisions and further delegation. Profiles can still opt into extra tools. `frontend` keeps `artifact`; `browser_*` in the frontend and tester profiles selects only browser tools already active in the parent at launch.
+
+`frontend` has the Emil design skills, `reviewer` `emil-ui-review`, `writer` `emil-unslop-writing` and `debugger` `emil-performance`. Workers see just the first sentence of each Emil description; the skill files are unchanged. `general` and `backend` get `ponytail` and `commit-handoff`. The skills themselves are outside this repo.
 
 ## Check and test
 

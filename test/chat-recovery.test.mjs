@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import register from "../extensions/chat.ts";
 import { change, chatFile, readEvents, say } from "../extensions/lib/chat.ts";
+import { CHAT_VISIBLE } from "../extensions/lib/status-line.ts";
 
 function temp(t) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-chat-recovery-"));
@@ -26,6 +28,34 @@ test("a busy chat yields to timers, preserves write order, and releases the queu
 	await assert.rejects(failed, /not committed/);
 	assert.deepEqual(await Promise.all([first, second]), [1, 2]);
 	assert.deepEqual(readEvents(file, 0).events.map(e => e.text), ["one", "two"]);
+});
+
+test("chat resumes animations before close paints and a previous close cannot uncover a new chat", async t => {
+	const dir = temp(t), env = process.env;
+	process.env = { ...env, PI_CODING_AGENT_DIR: dir, PI_CHAT_PROJECT: dir, PI_CHAT_PROJECT_TITLE: "Test" };
+	t.after(() => { process.env = env; });
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const events = new EventEmitter(), visibility = [], commands = {};
+	events.on(CHAT_VISIBLE, visible => visibility.push(visible));
+	register({ events, on() {}, registerTool() {}, registerMessageRenderer() {}, registerShortcut() {},
+		registerCommand(name, command) { commands[name] = command; } });
+	let screen;
+	const ctx = { mode: "tui", cwd: dir, sessionManager: { getSessionId: () => "abcd" }, ui: {
+		custom: make => new Promise(resolve => {
+			screen = make({ requestRender() {} }, {}, { matches: (data, name) => data === name }, () => {
+				assert.equal(visibility.at(-1), false);
+				resolve();
+			});
+		}),
+	} };
+	const first = commands.chat.handler("", ctx);
+	screen.handleInput("tui.select.cancel");
+	const second = commands.chat.handler("", ctx);
+	await first;
+	assert.deepEqual(visibility, [true, false, true]);
+	screen.handleInput("tui.select.cancel");
+	await second;
+	assert.deepEqual(visibility, [true, false, true, false]);
 });
 
 test("a transient send error retries pending messages, not already delivered ones, and polling continues", async t => {

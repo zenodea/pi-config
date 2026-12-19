@@ -27,30 +27,15 @@ const BROWSERS = [
 	"/Applications/Chromium.app/Contents/MacOS/Chromium",
 ];
 
-const DESCRIPTION = [
-	"Show the user a picture inline in the conversation: a diagram, a chart or an illustrated example.",
-	"You write HTML; it is rendered to an image and displayed at the point where you call the tool.",
-].join(" ");
+const DESCRIPTION = "Show an inline diagram, chart or illustration in the terminal.";
 
-const HTML_DESCRIPTION = [
-	"Body HTML only (no <html> or <body>): inline SVG, or HTML with a <style> block.",
-	`The page is ${PAGE_WIDTH}px wide and at most ${PAGE_HEIGHT}px tall, with a transparent background, so the terminal shows through; the picture is cropped to its content.`,
-	"It is a static image: no animation, hover or interaction.",
-	"There is no network: no remote fonts, images, stylesheets or scripts.",
-	"Draw straight onto the page: no background panel or card behind the figure.",
-	"Colour only with the theme's CSS variables, never hardcoded colours, so it matches the terminal in light and dark themes:",
-	"--fg (text and lines), --muted, --border, --bg (the terminal background), --accent, --blue, --green, --yellow, --orange, --red, --purple.",
-	"Keep text at 13px or larger.",
-	"Write maths as MathML (<math> elements), which is typeset natively; LaTeX is not rendered.",
-].join(" ");
+const HTML_DESCRIPTION = `Static inline SVG or HTML body with <style>. Transparent ${PAGE_WIDTH}px wide, max ${PAGE_HEIGHT}px tall, cropped. No network or background panel. Text ≥13px; MathML, not LaTeX. Only theme CSS variables: --fg, --muted, --border, --bg, --accent, --blue, --green, --yellow, --orange, --red, --purple.`;
 
 const REVIEW =
 	" The attached image is what they see. If labels overlap, text is clipped or it is hard to read, call figure again with the same title and a corrected version, which replaces this one; otherwise carry on.";
 
 const GUIDELINES = [
-	"Call figure when a picture would teach better than prose: structures, flows, state changes, geometry, before/after comparisons. Draw it by hand in SVG or HTML.",
-	"Weave figures into the explanation: write the text that leads up to a picture, call figure at that point, then carry on below it. Never end your turn on the sentence that introduces a figure: the figure call belongs in that same message. Prefer several small figures, each beside the paragraph it illustrates, over one big figure at the start or the end.",
-	"After figure the picture is already on screen with its title as the caption: refer to it in the text, without describing the HTML.",
+	"Use figure when a picture teaches better than prose. Introduce each small figure, call it in the same turn, then continue below the caption. Don't describe the HTML.",
 ];
 
 type Palette = ReturnType<typeof figureColors>;

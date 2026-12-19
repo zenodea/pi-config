@@ -9,6 +9,12 @@ import {
 type Preparation = SessionBeforeCompactEvent["preparation"];
 type Model = NonNullable<ExtensionContext["model"]>;
 const START = 0.9; // Fraction of the effective auto-compaction threshold, not the full window.
+const INLINE_READS = 15; // Only the automatic file inventory, never prose or modified files.
+
+// Pi appends the same focus to history and (when split) turn-prefix requests.
+const HANDOFF = `Rewrite the checkpoint as current state, not a chronology. Preserve every still-relevant fact, not the previous wording or completed-task list. Prefer the latest evidence. Collapse finished work into outcomes and drop superseded details, repeated observations and recoverable logs.
+Keep the active goal, exact user constraints and unanswered requests, decisions and reasons, critical paths and symbols, verified results vs untested claims, unresolved failures, risks, owners and next steps. Include precise references for recovering details.
+Aim for 2–4k tokens total, less for simple work. For a split turn aim for about 2k for history and 1k for the ongoing request's prefix. Use more when necessary; never omit an essential fact to fit.`;
 
 function enabled(config: ReturnType<ExtensionAPI["getSettings"]>) {
 	return (config as { backgroundCompaction?: boolean }).backgroundCompaction !== false && config.compaction?.enabled !== false;
@@ -43,7 +49,10 @@ function prepare(branch: SessionEntry[], model: Model, settings: Preparation["se
 		for (const call of calls ?? []) {
 			const path = call.arguments?.path;
 			if (typeof path !== "string") continue;
-			if (call.name === "read") fileOps.read.add(path);
+			if (call.name === "read") {
+				fileOps.read.delete(path); // Move a re-read file to the recent end.
+				fileOps.read.add(path);
+			}
 			if (call.name === "write") fileOps.written.add(path);
 			if (call.name === "edit") fileOps.edited.add(path);
 		}
@@ -88,7 +97,13 @@ export default function (pi: ExtensionAPI) {
 				selected.baseUrl === model.baseUrl && selected.contextWindow === model.contextWindow && pi.getThinkingLevel() === thinking &&
 				entries[depth - 1]?.id === anchor && !entries.slice(depth).some(e => e.type === "context_edit" || e.type === "compaction");
 		};
-		const result = compact(preparation, model, undefined, undefined, undefined, signal, thinking, (m, context, options) => {
+		// Pi appends a cumulative file inventory *after* generation. Limit only the read-only
+		// part of that attachment, and keep the entire list on the saved checkpoint.
+		const { read, edited, written } = preparation.fileOps;
+		const readFiles = [...read].filter(path => !edited.has(path) && !written.has(path));
+		const omitted = readFiles.length - INLINE_READS;
+		if (omitted > 0) preparation.fileOps.read = new Set(readFiles.slice(omitted));
+		const result = compact(preparation, model, undefined, undefined, HANDOFF, signal, thinking, (m, context, options) => {
 			if (!valid(ctx, ctx.sessionManager.getBranch())) throw new Error("Obsolete compaction draft");
 			const stream = registry.streamSimple(m, context, {
 				...options, ...retry, timeoutMs: retry.timeoutMs ?? (idle === 0 ? 2147483647 : idle),
@@ -101,6 +116,12 @@ export default function (pi: ExtensionAPI) {
 				if (reply.stopReason !== "stop" || !reply.content.some(b => b.type === "text" && b.text.trim())) controller.abort();
 			}).catch(() => controller.abort());
 			return stream;
+		}).then(draft => {
+			if (omitted > 0) {
+				draft.summary += `\n\n[${omitted} other read-only paths in the session's compaction details.readFiles.]`;
+				draft.details = { ...draft.details as object, readFiles };
+			}
+			return draft;
 		}).catch(() => undefined); // One speculative attempt; Pi owns foreground retries.
 		return { session, model, valid, controller, result, settings: preparation.settings, usage, ctx, offered: undefined as CompactionResult | undefined };
 	}

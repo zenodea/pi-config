@@ -1,0 +1,294 @@
+diff --git a/src/app/app.zig b/src/app/app.zig
+index 47b0a90..9d7a9ca 100644
+--- a/src/app/app.zig
++++ b/src/app/app.zig
+@@ -866,6 +866,7 @@ pub const App = struct {
+         a.cursor_layer = cursor_layer.CursorLayer.new().as(gtk.Widget);
+         cursor_layer.current = &cursorPane;
+         termview.on_drawn = &paneDrawn;
++        termview.on_title_changed = &paneTitleChanged;
+         @import("../ui/workspace.zig").drawn = &panesDrawn;
+         layered.addOverlay(a.cursor_layer);
+         layered.addOverlay(corner.as(gtk.Widget));
+@@ -1722,7 +1723,7 @@ pub const App = struct {
+                 if (h.server.blockInfo(block)) |info| if (info.attention and a.lookingAt(h, block)) h.server.clearAttention(block);
+                 h.workspace.blockChanged(block);
+                 a.overview.blockChanged(h, block);
+-                a.refreshRows();
++                a.refreshRows(.{ .host = h, .block = block }, .all);
+                 a.activity.changed();
+                 a.board.changed();
+                 a.updateEye();
+@@ -1994,6 +1995,8 @@ pub const App = struct {
+             w.unread = false;
+             a.sidebar_stale = true;
+         }
++        // A parked terminal may already have its title when its pane comes on screen.
++        if (!a.sidebar_stale and !a.agents_only) a.refreshRows(null, .titles);
+     }
+ 
+     test "an unread window stays marked until its next visit" {
+@@ -3015,16 +3018,19 @@ pub const App = struct {
+     }
+ 
+     /// Updates row titles and tiles in place, since block details change often.
+-    fn refreshRows(a: *App) void {
++    fn refreshRows(a: *App, changed: ?struct { host: *Host, block: []const u8 }, update: enum { titles, all }) void {
+         // Agent rows are written from their panes, not their windows; the sidebar's own pass
+         // updates them where they are.
+         if (a.agents_only) return a.rebuildSidebar();
+         for (a.rows.items) |r| if (r) |row| {
++            if (changed) |c| if (row.host != c.host) continue;
+             const v = row.host.server.sessionView(row.session_id) orelse continue;
+             const w = v.window(row.window_id) orelse continue;
++            // The tile also draws the other panes' programs and the most urgent dot.
++            if (changed) |c| if (!eqlOpt(w.focused_block_id, c.block) and w.findBlock(c.block) == null) continue;
+             var buf: [256]u8 = undefined;
+-            if (row.label) |l| l.setText(rowTitle(row.host, &buf, w, v).ptr);
+-            if (row.tile) |t| t.queueDraw();
++            setLabel(row.label, rowTitle(row.host, &buf, w, v));
++            if (update == .all) if (row.tile) |t| t.queueDraw();
+         };
+     }
+ 
+@@ -5393,7 +5399,7 @@ pub const App = struct {
+ 
+     pub fn redrawAll(a: *App) void {
+         for (a.hosts.items) |h| h.workspace.redraw();
+-        a.refreshRows();
++        a.refreshRows(null, .all);
+     }
+ 
+     fn newWindowIn(a: *App, session_id: []const u8) void {
+@@ -5759,6 +5765,14 @@ fn panesDrawn(ws: *@import("../ui/workspace.zig").Workspace) void {
+     if (a.workspace == ws) a.frost();
+ }
+ 
++fn paneTitleChanged(v: *termview.TermView) void {
++    const a = mode_app orelse return;
++    if (a.agents_only) return;
++    const h = a.hostOf(v.server) orelse return;
++    const pane = h.workspace.paneOf(v.block_id) orelse return;
++    if (pane.term == v) a.refreshRows(.{ .host = h, .block = v.block_id }, .titles);
++}
++
+ fn paneDrawn(v: *termview.TermView) void {
+     const a = mode_app orelse return;
+     if (cursorPane() != v) return;
+diff --git a/src/rex/server.zig b/src/rex/server.zig
+index 4b975cb..f010f49 100644
+--- a/src/rex/server.zig
++++ b/src/rex/server.zig
+@@ -625,7 +625,8 @@ pub const Server = struct {
+         if (eql(name, "program_status_changed") or eql(name, "program_status_removed")) {
+             // A pane holds several records, a parent's and its children's, and an event tells of
+             // one. Which counts now is the server's to say, so its whole list is read again.
+-            s.readStatus(session_id, block, true);
++            // Nothing has changed locally yet. Notify from the reply, not twice per event.
++            return s.readStatus(session_id, block, true);
+         } else if (eql(name, "process_changed")) {
+             s.setProgram(b, json.get(fields, "foreground"));
+         } else if (eql(name, "pwd_changed")) {
+@@ -689,18 +690,31 @@ pub const Server = struct {
+         s.notify(.alert, block_id);
+     }
+ 
+-    fn setStatus(_: *Server, b: *BlockInfo, record: ?json.Value) void {
+-        const r = record orelse return;
+-        const state = json.str(r, "state") orelse return;
++    fn setStatus(_: *Server, b: *BlockInfo, r: json.Value) bool {
++        const state = json.str(r, "state") orelse return false;
+         const was = if (b.has_status) b.status else .other;
++        const status: StatusKind = if (eql(state, "working")) .working else if (eql(state, "blocked")) .blocked else if (eql(state, "done")) .done else if (eql(state, "error")) .failed else .other;
++        const progress: ?i32 = if (json.int(r, "progress")) |p| @intCast(std.math.clamp(p, 0, 100)) else b.progress;
++        var changed = !b.has_status or status != was or progress != b.progress or b.since == 0;
++        inline for (.{
++            .{ &b.status_app, json.str(r, "effective_app") orelse json.str(r, "app") },
++            .{ &b.status_kind, json.str(r, "kind") },
++            .{ &b.message, json.str(r, "msg") },
++            .{ &b.task, json.str(r, "title") },
++        }) |field| {
++            const old = field[0].*;
++            const new = field[1];
++            const same = if (old) |v| new != null and eql(v, new.?) else new == null;
++            if (!same) {
++                setStr(field[0], new);
++                changed = true;
++            }
++        }
+         b.has_status = true;
+-        b.status = if (eql(state, "working")) .working else if (eql(state, "blocked")) .blocked else if (eql(state, "done")) .done else if (eql(state, "error")) .failed else .other;
+-        setStr(&b.status_app, json.str(r, "effective_app") orelse json.str(r, "app"));
+-        setStr(&b.status_kind, json.str(r, "kind"));
+-        setStr(&b.message, json.str(r, "msg"));
+-        setStr(&b.task, json.str(r, "title"));
+-        if (json.int(r, "progress")) |p| b.progress = @intCast(std.math.clamp(p, 0, 100));
+-        if (b.status != was or b.since == 0) b.since = glib.getMonotonicTime();
++        b.status = status;
++        b.progress = progress;
++        if (status != was or b.since == 0) b.since = glib.getMonotonicTime();
++        return changed;
+     }
+ 
+     /// What to call a program: the name it was started by when its file is named for its version,
+@@ -803,15 +817,18 @@ pub const Server = struct {
+ 
+     /// Takes the most pressing of a pane's records as its status, or none when it has no record
+     /// left, and when that is news marks the pane and raises the alert for it.
+-    fn applyStatus(s: *Server, b: *BlockInfo, session_id: []const u8, block: []const u8, best: ?json.Value, announce: bool) void {
++    fn applyStatus(s: *Server, b: *BlockInfo, session_id: []const u8, block: []const u8, best: ?json.Value, announce: bool) bool {
+         const had = b.has_status;
+         const was = b.status;
+-        if (best) |rec| s.setStatus(b, rec) else {
++        const rec = best orelse {
++            const changed = had or was != .other or b.message != null;
+             b.has_status = false;
+             b.status = .other;
+             setStr(&b.message, null);
+-        }
+-        if (!announce or !b.has_status or (had and b.status == was)) return;
++            return changed;
++        };
++        if (!s.setStatus(b, rec)) return false;
++        if (!announce or (had and b.status == was)) return true;
+         if (b.status == .done or b.status == .blocked or b.status == .failed) b.attention = true;
+         var buf: [256]u8 = undefined;
+         const who = b.status_app orelse "A program";
+@@ -824,6 +841,7 @@ pub const Server = struct {
+             s.alert_kind = if (b.status == .done) .done else .failed;
+             s.raiseAlert(session_id, block, std.fmt.bufPrint(&buf, "{s} {s}", .{ who, if (b.status == .done) "finished" else "failed" }) catch "A program finished");
+         }
++        return true;
+     }
+ 
+     /// Reads what a block runs, where, and its status, once per connection that could have
+@@ -872,7 +890,8 @@ pub const Server = struct {
+                         best_rank = rank;
+                     }
+                 }
+-                s.applyStatus(b, d.session_id, d.block_id, best, d.announce);
++                const changed = s.applyStatus(b, d.session_id, d.block_id, best, d.announce);
++                if (d.announce and !changed) return;
+             },
+             .title => setStr(&b.title, json.str(payload, "title")),
+             .process => s.setProgram(b, json.get(payload, "foreground")),
+@@ -881,6 +900,55 @@ pub const Server = struct {
+         s.notify(.block, d.block_id);
+     }
+ 
++    test "only changed program reports notify, including detail-only changes and removals" {
++        const Counts = struct {
++            blocks: usize = 0,
++            alerts: usize = 0,
++            fn changed(ctx: *anyopaque, what: Change, _: ?[]const u8) void {
++                const counts: *@This() = @ptrCast(@alignCast(ctx));
++                if (what == .block) counts.blocks += 1;
++                if (what == .alert) counts.alerts += 1;
++            }
++        };
++        var counts: Counts = .{};
++        var s: Server = .{ .url = &.{}, .client_label = &.{}, .observer = .{ .ctx = &counts, .changed = Counts.changed } };
++        defer s.alert_text.deinit(gpa);
++        defer s.alert_session.deinit(gpa);
++        defer s.alert_block.deinit(gpa);
++        defer s.blocks.deinit(gpa);
++        try s.blocks.put(gpa, "b", .{});
++        const b = s.blockInfo("b").?;
++        defer b.deinit();
++        const event = try std.json.parseFromSlice(json.Value, std.testing.allocator,
++            \\{"name":"program_status_changed","block_id":"b"}
++        , .{});
++        defer event.deinit();
++        b.details = .read;
++        s.handleBlockEvent("s", event.value); // Disconnected: retry later, no local change yet.
++        try std.testing.expect(b.details == .unread and counts.blocks == 0);
++        var d: DetailFor = .{ .session_id = @constCast("s"), .block_id = @constCast("b"), .which = .status, .announce = true };
++        const replies = try std.json.parseFromSlice(json.Value, std.testing.allocator,
++            \\[{"records":[{"state":"working","app":"pi"}]},
++            \\ {"records":[{"state":"working","app":"pi","msg":"new"}]},
++            \\ {"records":[{"state":"working","app":"pi","msg":"new","progress":12}]},
++            \\ {"records":[{"state":"working"},{"state":"blocked","kind":"question"}]},
++            \\ {"records":[{"state":"blocked","kind":"permission"}]},
++            \\ {"records":[{"state":"blocked","kind":"permission","title":"task"}]},
++            \\ {"records":[{"state":"blocked","kind":"permission","title":"task","effective_app":"pi"}]},
++            \\ {"records":[]}]
++        , .{});
++        defer replies.deinit();
++        for (replies.value.array.items, 1..) |reply_data, i| {
++            for (0..2) |_| s.gotDetail(&d, .{ .ok = reply_data });
++            try std.testing.expectEqual(i, counts.blocks);
++        }
++        try std.testing.expectEqual(1, counts.alerts);
++        try std.testing.expect(!b.has_status and b.attention and b.progress == 12);
++        d.announce = false; // A full detail read still notifies even when unchanged.
++        s.gotDetail(&d, .{ .ok = null });
++        try std.testing.expectEqual(replies.value.array.items.len + 1, counts.blocks);
++    }
++
+     fn listed(s: *Server, _: *void, r: Result) void {
+         const payload = switch (r) {
+             .ok => |p| p,
+diff --git a/src/terminal/copyview.zig b/src/terminal/copyview.zig
+index 6fa1c76..24d7b40 100644
+--- a/src/terminal/copyview.zig
++++ b/src/terminal/copyview.zig
+@@ -40,6 +40,7 @@ pub fn exit(v: *tv.TermView) void {
+     const session = v.copy_mode orelse return;
+     v.copy_mode = null;
+     session.term.destroy();
++    v.updateLiveTitle();
+     if (v.term()) |live| {
+         _ = live.render(true);
+         v.last_total = live.frame.scroll_total;
+diff --git a/src/terminal/termview.zig b/src/terminal/termview.zig
+index 2c2ea71..bd08d18 100644
+--- a/src/terminal/termview.zig
++++ b/src/terminal/termview.zig
+@@ -410,6 +410,7 @@ pub var term_opacity: f64 = 1;
+ pub var card_stroke: u32 = 0;
+ /// Told each time a pane has drawn, so the window's cursor layer can follow its cursor.
+ pub var on_drawn: ?*const fn (v: *TermView) void = null;
++pub var on_title_changed: ?*const fn (v: *TermView) void = null;
+ /// Set while the sidebar's edge is being dragged: panes keep the size their programs have, so
+ /// text isn't laid out again at every step of the drag, and take the new size once at the end.
+ pub var hold_sizes: bool = false;
+@@ -1142,7 +1143,7 @@ pub const TermView = struct {
+         const v: *TermView = @ptrCast(@alignCast(ctx));
+         if (perf_log and key_at != 0 and echo_at == 0) echo_at = glib.getMonotonicTime();
+         if (v.copy_mode == null) v.queueOutput();
+-        v.updateTitle();
++        v.updateLiveTitle();
+     }
+ 
+     fn queueOutput(v: *TermView) void {
+@@ -1205,16 +1206,27 @@ pub const TermView = struct {
+         return out[0..n];
+     }
+ 
++    /// The terminal stream can deliver a new title after the control connection reported it.
++    pub fn updateLiveTitle(v: *TermView) void {
++        if (v.syncTitle() and !v.frozen) if (on_title_changed) |f| f(v);
++    }
++
+     pub fn updateTitle(v: *TermView) void {
+-        const label = v.title_label orelse return;
++        _ = v.syncTitle();
++    }
++
++    fn syncTitle(v: *TermView) bool {
++        // Workspace panes own a label even with headers hidden. Skip unattached views.
++        const label = v.title_label orelse return false;
+         var buf: [256]u8 = undefined;
+         const t = v.title(&buf);
+         const n = @min(t.len, v.title_buf.len - 1);
+-        if (n == v.title_len and std.mem.eql(u8, v.title_buf[0..n], t[0..n])) return;
++        if (t.len == v.title_len and std.mem.eql(u8, v.title_buf[0..n], t[0..n])) return false;
+         @memcpy(v.title_buf[0..n], t[0..n]);
+         v.title_buf[n] = 0;
+-        v.title_len = n;
++        v.title_len = t.len;
+         label.setText(@ptrCast(&v.title_buf));
++        return true;
+     }
+ 
+     fn onRealize(w: *gtk.Widget, v: *TermView) callconv(.c) void {

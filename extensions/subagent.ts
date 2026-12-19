@@ -67,11 +67,11 @@ import { RESERVED } from "./lib/chat-act.ts";
 import { selectedProject } from "./lib/chat-route.ts";
 import { copyChanges, onlyCopied } from "./lib/worktree.ts";
 import { due } from "./lib/worktree-clean.ts";
-import { findSkills, type Skill, skillList } from "./lib/worker-skills.ts";
+import { findSkills, type Skill, skillList, skillSummary } from "./lib/worker-skills.ts";
 import { CHECK_DRAFTS } from "./lib/draft-box.ts";
 import { type Check, observedCheck, REQUEST_EVIDENCE, revision, snapshot } from "./lib/worker-evidence.ts";
-import { GUESTS, type Guest, guestCommand, guestEffort, isGuest } from "./lib/guest.ts";
-import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
+import { claudePromptEmpty, GUESTS, type Guest, guestCommand, guestEffort, isGuest } from "./lib/guest.ts";
+import { type Agent, type Asker, change, type Chat, chatFile, type Thread, isFor, isWorking, keep, LEAD_NAME, offerNext, POLL, projectOf, ranForParent, readChat, readEvents, report, sizeOf, TOLD, type Who, whoAmI, type Worktree } from "./lib/chat.ts";
 
 /** How often a pi I started myself keeps house. */
 const KEEP_MS = 30_000;
@@ -175,7 +175,8 @@ function loadProfiles(ctx: ExtensionContext, broken: string[]): Map<string, Prof
 
 async function git(pi: ExtensionAPI, dir: string, ...args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
 	try {
-		const result = await pi.exec("git", ["-C", dir, ...args]);
+		const probe = args[0] === "status" || args[0] === "symbolic-ref";
+		const result = await pi.exec("git", ["-C", dir, ...args], probe ? { timeout: 15_000 } : undefined);
 		return { ok: result.code === 0, out: result.stdout.trim(), err: result.stderr.trim() };
 	} catch (error) {
 		return { ok: false, out: "", err: error instanceof Error ? error.message : String(error) };
@@ -259,8 +260,7 @@ ${instructions ?? ""}
 <subagent_role>
 You are the subagent "${name}", started by the agent "${parent}". Your tasks arrive in the project chat as [chat ... from ${parent}@...]. The user can also type in your tab.${tree}
 ${launcher ? guestChat(parent, launcher) : ""}
-Unless the user asks otherwise, own the whole assignment within your role and scope. Choose the approach, investigate, do the work, run the agreed check and fix failures yourself. Consult peers directly and get an independent review when needed. If you cannot arrange one, flag it to ${parent}. Do not hand your assignment straight on.
-Use chat while working, not your final answer. Keep updates in the task thread. Bring ${parent} decisions that change the goal, cross ownership boundaries or need help after you have tried to resolve them. Say what you tried and recommend a way forward. Continue independent work meanwhile.
+Unless the user asks otherwise, own the whole assignment within scope. Prefer the smallest complete change, verify it and fix failures. Consult peers in the task thread. Ask ${parent} for user decisions, missing tools or independent review. Recommend a next step and continue independent work.
 
 Report once when done or unable to proceed:
 - For a chat task, complete it with the full result and outcome, then end with one line. Otherwise your final answer goes to ${parent} automatically; start it with "Outcome: succeeded" or "Outcome: failed". Do not send a second copy or an acknowledgement.
@@ -338,6 +338,7 @@ function asChild(pi: ExtensionAPI, name: string): void {
 	pi.on("before_agent_start", (event, ctx) => {
 		settledAt = 0;
 		base ??= revision(ctx.cwd);
+		for (const skill of event.systemPromptOptions.skills) skill.description = skillSummary(skill);
 		const chat = event.messageType === "custom" && event.message.customType === "chat" ? event.message.details as { seq?: number } | undefined : undefined;
 		return activity(ctx, { type: "run", delivery: chat?.seq });
 	});
@@ -478,7 +479,8 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const working = (agent: Agent) => isWorking(agent) || (isGuest(agent.harness) && !!agent.files && existsSync(join(agent.files, "busy")));
-	const stateOf = (agent: Agent) => [agent.stopped ? "stopped" : agent.waiting ? "waiting for input" : working(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : "idle", agent.keepOpen ? "kept open" : isGuest(agent.harness) ? "manual close" : ""].filter(Boolean).join(" · ");
+	const canAutoClose = (agent: Agent) => agent.harness === "pi" || agent.harness === "claude";
+	const stateOf = (agent: Agent) => [agent.stopped ? "stopped" : agent.waiting ? "waiting for input" : working(agent) ? `working (${clock(Date.now() - agent.startedAt)})` : "idle", agent.keepOpen ? "kept open" : canAutoClose(agent) ? "" : "manual close"].filter(Boolean).join(" · ");
 	const statusLine = (agent: Agent) => {
 		const state = stateOf(agent);
 		const tree = agent.worktree ? ` (worktree ${agent.worktree.path}, branch ${agent.worktree.branch})` : "";
@@ -538,7 +540,10 @@ export default function (pi: ExtensionAPI) {
 		} else {
 			const untold = skillList(options.skills?.filter((skill) => skill.hidden || skill.broken) ?? []);
 			writeFileSync(promptFile, rolePrompt(name, me.name, options.profile, options.instructions, options.worktree) + untold, { mode: 0o600 });
-			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file)), ...piCommand(["--session-dir", sessionDir(file), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...(options.profile?.tools?.length ? ["--tools", options.profile.tools.join(",")] : []), ...(options.skills ? ["--no-skills", ...options.skills.flatMap((skill) => (skill.broken ? [] : ["--skill", skill.dir]))] : [])])];
+			// --tools activates even normally inactive tools. Never turn on a browser by naming the group.
+			const tools = options.profile?.tools?.flatMap(tool => tool === "browser_*" ? pi.getActiveTools().filter(t => t.startsWith("browser_")) : [tool]);
+			const selection = !options.profile?.tools?.length ? [] : tools?.length ? ["--tools", tools.join(",")] : ["--no-tools"];
+			command = ["env", ...piEnv(ctx, me, name, files, sizeOf(file)), ...piCommand(["--session-dir", sessionDir(file), "--name", name, "--model", options.model, "--thinking", options.thinking, "--append-system-prompt", promptFile, ...selection, ...(options.skills ? ["--no-skills", ...options.skills.flatMap((skill) => (skill.broken ? [] : ["--skill", skill.dir]))] : [])])];
 		}
 		// In the session that holds the first agent's pane, not the one this agent's own tab may have been moved to.
 		const opened = await rex("window", "new", name, "-s", rootBlock(), "-c", cwd, "--focus=false", "--json", "--", ...command);
@@ -645,54 +650,43 @@ export default function (pi: ExtensionAPI) {
 	const description = () => {
 		const listed = [...profiles.values()].map((profile) => `${profile.name}${profile.description ? ` (${profile.description})` : ""}${profile.thinking ? "" : " [pick a tier]"}`).join("; ");
 		return (
-			"Run named subagents alongside you, each a pi (or, with harness, a Claude Code, Codex or Antigravity) in its own terminal tab that the user can watch and type into. " +
-			"Start them without being asked in two cases: a job splits into at least two independent parts to hand out, each more than a minute or two of work, or a risky change needs a fresh review. Also start them when the user or a skill asks, and follow the split the user wants. " +
-			"Do the rest yourself, small jobs included: a single worker rarely saves time. Delegate whole problems, not steps. Keep decisions that need this conversation. " +
-			"Let each worker choose how to solve, test and fix its part, consult peers and arrange review. Do not duplicate its work. " +
-			"For access, secrets, money, personal data, production or a tricky change, make sure a fresh reviewer who did not write it tries to prove it wrong before merge or deployment.\n" +
-			"message starts the named child, or says something to one that is running, and returns immediately. " +
-			"With task, the child is started on a task of the chat (or one that is running is handed it): the task is its instructions, so leave message out unless there is something the task does not say; what you do say goes in the task's thread. " +
-			"wait blocks until a child's result arrives or no child is working. The result of a task you made is on the task, and you are told of it as [chat #n completed by name@...]; " +
-			"the result of other work is a report, delivered as a separate message that starts with [chat #n report from name@...]. " +
-			"status lists the project's subagents. stop ends a child's current run: the tasks it holds are paused, not freed, and it goes on with them when you message it again. " +
-			"close closes its tab; using the name again starts a fresh conversation. Keep a child for follow-ups until the user has seen its work. A finished Pi worker closes its tab after 5 idle minutes unless pinned via /agents. Uncommitted edits of its own keep it open; unmerged commits and shared checkout edits do not. Auto-close keeps the worktree and branch. Workers of another harness need manual close. " +
-			"You can start your own subagents for independent parts or a fresh review, even when you are a worker. You can stop or close your descendants; closing one also closes its descendants. " +
-			"They are members of the project's chat: they can talk to you and to each other with the chat tool, and share its tasks. Their tasks and reports go in #main; a subagent that starts its own shares a team channel with them for that. " +
-			'worktree "new" starts a child in its own project-scoped git worktree and branch, so children working at the same time never edit the same checkout; ' +
-			"manual close removes the worktree only when clean and its branch only when merged.\n" +
-			"Give each worker a self-contained goal, constraints (including how the user wants you to work), scope and a check that proves success. Choose a profile with the tools it needs. " +
-			'Give concurrent editors separate files and worktree "new". ' +
-			"Use the worker's evidence rather than routinely repeating its checks. Investigate missing or conflicting evidence, failures, risks and decisions across tasks. " +
-			"Merge worktree branches yourself when authorized and verify the combined result, especially where parts meet. " +
-			"Use what failed to improve the next attempt rather than retrying blindly.\n" +
-			`Pick a new child's tier by the task, rather than a model: ${TIER_SUMMARY}. When unsure, deep.` +
-			(listed ? `\nEvery new child needs a profile, its role. Choose the one whose work it is, not the nearest name: ${listed}. Those marked [pick a tier] take their thinking from the tier; the others bring their own, so leave tier out.` : "")
+			"Delegate when requested by user or skill, or when there are at least two independent parts to hand out (each over a minute or two), or a risky change needs a fresh review. Otherwise work solo. " +
+			"Delegate whole problems with scope, user constraints and a check. Don't duplicate work. For access, secrets, money, personal data, production or tricky changes get independent review before merge/deploy. " +
+			'Give concurrent editors separate files and worktree "new". Check gaps and conflicts, merge only when authorized and verify the combined result.\n' +
+			"message starts or follows up with a named worker. Results arrive via chat; read the thread for full evidence. wait only if blocked. stop pauses; close ends the tab AND its descendants. help explains lifecycle, tiers and checkouts." +
+			(listed ? `\nNew workers require profile: ${listed}. Supply tier only where marked (when unsure, deep).` : "")
 		);
 	};
+
+	const help = `Workers run in their own Rex tabs. Users can type there. For a new worker choose a matching profile and, where marked, a tier: ${TIER_SUMMARY}.
+Send task with the chat task id instead of repeating the assignment. Any extra message is posted as a reply. Results go to the task author, or to the parent as a report for non-task work. status lists the project; wait returns on a result or when no child is working.
+You may stop or close only your descendants. stop pauses held tasks until another message. close also closes descendants; reusing the name starts fresh. Leave time for follow-ups. Finished Pi and Claude workers may close after 5 idle minutes unless pinned via /agents. Claude needs a running Pi parent and an empty background prompt. Codex and Antigravity require manual close.
+worktree new isolates edits on a project branch. A worker's own uncommitted edits prevent auto-close; shared checkout edits and unmerged commits don't. Auto-close keeps the checkout and branch. Manual close removes a clean checkout and only a merged branch.`;
 
 	const register = () =>
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
 			description: description(),
-			promptSnippet: "Run or message named subagents in their own tabs, wait for reports, or inspect and stop them.",
+			promptSnippet: "Delegate and manage workers in Rex tabs",
 			executionMode: "sequential",
 			parameters: Type.Object({
-				action: StringEnum(["message", "wait", "status", "stop", "close"] as const),
-				agent: Type.Optional(Type.String({ description: `Child name: lowercase letters, digits, - or _. Prefer a short memorable name for what it works on: "login", "sun-path". Not its role, which its profile says ("login-reviewer"), not a number ("worker-2"), not an abbreviation only you know. Required except for wait and status.` })),
-				message: Type.Optional(Type.String({ description: "The task or follow-up to send with action message. Optional with task." })),
-				task: Type.Optional(Type.Number({ description: "With action message: the id of a task in the chat to start the child on, or to hand to a running one." })),
-				instructions: Type.Optional(Type.String({ description: "Extra system instructions for a new child." })),
-				model: Type.Optional(Type.String({ description: 'Model override for a new child, as its harness names it: pi "openai/gpt-6-luna", claude "haiku", codex "gpt-6-luna", agy a name from `agy models`.' })),
+				action: StringEnum(["message", "wait", "status", "stop", "close", "help"] as const),
+				agent: Type.Optional(Type.String({ description: "Short task name, e.g. login. Use a-z, digits, - or _. Required for message, stop, close." })),
+				message: Type.Optional(Type.String({ description: "Assignment or follow-up; optional with task." })),
+				task: Type.Optional(Type.Number({ description: "Chat task id supplies instructions. Only add message for extra context." })),
+				instructions: Type.Optional(Type.String({ description: "Extra instructions at launch." })),
+				model: Type.Optional(Type.String({ description: "Harness-specific model override." })),
 				effort: Type.Optional(Type.String({ description: "Thinking level override for a new child, in any harness: low, medium, high, xhigh or max." })),
-				profile: Type.Optional(Type.String({ description: "The role of a new child, by its profile's name. Required to start one; not for a message to a running child." })),
-				harness: Type.Optional(StringEnum(HARNESSES, { description: 'The program a new child is. "pi" (default) runs on your own models; "claude" is Claude Code, "codex" is Codex and "agy" is Antigravity, each on the user\'s login there. Pick another than pi when the user or a profile asks for it. tier, model and effort apply to all; a profile\'s tool list only to pi.' })),
+				profile: Type.Optional(Type.String({ description: "Role for a new worker." })),
+				harness: Type.Optional(StringEnum(HARNESSES, { description: "Default pi. Use another harness only if user or profile asks. Tool lists apply only to Pi." })),
 				worktree: Type.Optional(StringEnum(["new"] as const, { description: '"new": start a new child in its own git worktree and branch.' })),
-				tier: Type.Optional(StringEnum(["quick", "standard", "deep", "ultra"] as const, { description: "How hard the task is: sets a new child's thinking (and model, if settings map the tier)." })),
+				tier: Type.Optional(StringEnum(["quick", "standard", "deep", "ultra"] as const, { description: "Quick: mechanical; standard: clear; deep: open-ended; ultra: architecture or subtle risks." })),
 			}),
 
 			async execute(_id, params, signal, _onUpdate, ctx) {
 				const ok = (text: string, details: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text }], details });
+				if (params.action === "help") return ok(help);
 				const name = params.agent;
 				if (name !== undefined && !NAME.test(name)) throw new Error("Use a nonempty name with lowercase letters, digits, - or _.");
 				if (name !== undefined && (RESERVED.includes(name) || LEAD_NAME.test(name))) throw new Error(`'${name}' means something else in the chat. Pick another name.`);
@@ -788,11 +782,70 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 
+	// Claude has no Pi extension. Ask Rex for positive evidence of an idle Claude in its
+	// own background tab. Never infer an empty prompt from the stop hook alone.
+	const claudeTab = async (block: string) => {
+		const json = async (...args: string[]) => {
+			const result = await rex(...args);
+			if (result.code !== 0) throw new Error("Rex probe failed");
+			return JSON.parse(result.out);
+		};
+		const call = (method: string, args = "{}") => json("block", "call", "-s", block, "-b", block, method, args);
+		const [status, processInfo, modes] = await Promise.all([call("program_status"), call("process"), call("modes")]);
+		const record = status.records?.[0];
+		if (status.records?.length !== 1 || record.app !== "claude-code" || record.effective_app !== "claude-code" || record.state !== "done") return;
+		if (!(Date.now() - Date.parse(record.updated_at) >= FINISHED_IDLE_MS) || modes.screen !== "alternate") return;
+		const pid = record.owner?.pid;
+		if (!Number.isInteger(pid) || pid <= 0 || pid !== processInfo.child?.pid || pid !== processInfo.foreground?.pid) return;
+		const checkedAt = Date.now();
+		const [screen, session] = await Promise.all([
+			call("format", JSON.stringify({ format: "text", trim: false, max_bytes: 65536 })),
+			json("session", "inspect", block, "--json"),
+		]);
+		if (screen.eof !== true || screen.id || !claudePromptEmpty(screen.content)) return;
+		const tab = session.windows.find((w: { layers: { layout: { block_id?: string } }[] }) => w.layers.length === 1 && w.layers[0].layout.block_id === block);
+		if (!session.session_id || !tab?.window_id || !session.active_window_id || tab.window_id === session.active_window_id) return;
+		return { session: session.session_id, window: tab.window_id, checkedAt };
+	};
+
+	let watchingSince = Date.now();
+	const touched = new Map<string, number>();
+	const eligibleClaude = (chat: Chat, agent: Agent, now: number) => {
+		if (agent.harness !== "claude" || !agent.block || !agent.files || !agent.reportedAt || agent.keepOpen) return false;
+		const since = Math.max(watchingSince, agent.reportedAt, agent.pinChangedAt, touched.get(agent.block) ?? 0);
+		return now - since >= FINISHED_IDLE_MS && chat.finished(agent, now) && !working(agent) && existsSync(join(agent.files, "cursor"));
+	};
+	const closeIdleClaude = async (ctx: ExtensionContext, file: string, agent: Agent) => {
+		if (!(await safeCheckout(pi, agent.worktree))) return;
+		const tab = await claudeTab(agent.block);
+		if (!tab) {
+			touched.set(agent.block, Date.now());
+			return;
+		}
+		// Don't queue a close on stale screen data. Recheck the exact incarnation, incoming
+		// work, pin and busy hook under the same lock used by chat delivery.
+		await change(file, async (chat, add, now) => {
+			if (!keeping || chatFile(getAgentDir(), projectOf(ctx)) !== file) return;
+			const current = chat.agents.get(agent.name);
+			const me = whoAmI(ctx);
+			if (current?.block !== agent.block || current.reported !== agent.reported || !eligibleClaude(chat, current, now) || !chat.descendants(me.name).includes(current)) return;
+			// A delivery can land between the stop hook's last inbox read and its report.
+			const cursor = Number(readFileSync(join(current.files, "cursor"), "utf8"));
+			if (!Number.isSafeInteger(cursor) || cursor <= 0 || cursor > sizeOf(file)) return;
+			const handled = readEvents(file, 0, cursor);
+			if (handled.offset !== cursor || handled.events.length < current.told || Date.now() - tab.checkedAt > 250) return;
+			const result = await pi.exec("rex", ["block", "close", "-s", tab.session, "-w", tab.window, agent.block], { timeout: 1000 });
+			if (result.code !== 0) return;
+			add({ type: "gone", by: me.id, at: now, name: agent.name, automatic: true });
+		}, () => undefined); // Contended lock: start again with a fresh screen next round.
+	};
+
 	/**
 	 * A pi I started myself keeps house, every half minute for as long as it runs: it looks whether the
 	 * agents' tabs are still there, and has the chat say what no agent says by itself (keep).
 	 */
 	let keeping: ReturnType<typeof setInterval> | undefined;
+	let checkingClaude = false;
 	let clocks = { wall: Date.now(), mono: performance.now() };
 	const round = async (ctx: ExtensionContext) => {
 		const now = { wall: Date.now(), mono: performance.now() };
@@ -803,6 +856,20 @@ export default function (pi: ExtensionAPI) {
 			const wrote = await keep(file, checked.filter((check) => check.code === REX_MISSING).map((check) => check.agent), slept > SLEPT_MS ? slept : 0);
 			clocks = now;
 			if (wrote) pi.events.emit(POLL, undefined);
+			if (checkingClaude || !keeping) return;
+			const present = new Set(checked.filter(({ agent, code }) => agent.harness === "claude" && code === 0).map(({ agent }) => agent.block));
+			for (const block of touched.keys()) if (!present.has(block)) touched.delete(block);
+			if (!present.size) return;
+			const chat = readChat(file);
+			checkingClaude = true;
+			try {
+				for (const agent of chat.descendants(whoAmI(ctx).name)) {
+					if (!keeping) break;
+					if (present.has(agent.block) && eligibleClaude(chat, agent, now.wall)) await closeIdleClaude(ctx, file, agent).catch(() => {});
+				}
+			} finally {
+				checkingClaude = false;
+			}
 		} catch {
 			// The next round tries again.
 		}
@@ -816,11 +883,16 @@ export default function (pi: ExtensionAPI) {
 		if (broken.length) ctx.ui.notify(`Agent profiles left out, because they could not be read (a description with a colon needs quotes):\n${broken.join("\n")}`, "warning");
 		clearInterval(keeping);
 		clocks = { wall: Date.now(), mono: performance.now() };
+		watchingSince = clocks.wall;
 		keeping = setInterval(() => void round(ctx), KEEP_MS);
 		keeping.unref();
 		void cleanOld(ctx);
 	});
-	pi.on("session_shutdown", () => clearInterval(keeping));
+	pi.on("session_shutdown", () => {
+		clearInterval(keeping);
+		keeping = undefined;
+		touched.clear();
+	});
 
 	pi.registerCommand("agents", {
 		description: "Active worker tabs, finished tabs, and Keep open (skip automatic cleanup)",
@@ -847,7 +919,7 @@ export default function (pi: ExtensionAPI) {
 			const agent = picked === undefined ? undefined : shown[rows.indexOf(picked)];
 			if (!agent) return;
 			const pin = agent.keepOpen ? "Allow automatic cleanup" : "Keep open";
-			const action = await ctx.ui.select(`${agent.name} [${[agent.model, agent.thinking].filter(Boolean).join(", ")}]`, ["Go to its tab", ...(agent.harness === "pi" ? [pin] : []), "Stop its current run", "Close it"]);
+			const action = await ctx.ui.select(`${agent.name} [${[agent.model, agent.thinking].filter(Boolean).join(", ")}]`, ["Go to its tab", ...(canAutoClose(agent) ? [pin] : []), "Stop its current run", "Close it"]);
 			if (action === pin) {
 				const ok = await change(chatFile(getAgentDir(), projectOf(ctx)), (current, add, now) => {
 					const one = current.agents.get(agent.name);

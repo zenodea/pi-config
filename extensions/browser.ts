@@ -56,6 +56,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { hyperlink, Text } from "@earendil-works/pi-tui";
 import { type Static, type TSchema, Type } from "typebox";
+import { CHAT_VISIBLE } from "./lib/status-line.ts";
 
 const STATE_FILE = join(getAgentDir(), "browser.json");
 // Each pi has its browser's profile in here, under its own process id, and beside it the socket of its
@@ -816,20 +817,26 @@ export default function (pi: ExtensionAPI) {
 	let log: WriteStream | undefined;
 	let ui: ExtensionContext["ui"] | undefined;
 	let animated = false;
+	let covered = false;
 	let waving: ReturnType<typeof setInterval> | undefined;
 
 	// "browser" while the tools are on. While the browser is open its letters run through the colours;
 	// that only moves in the terminal UI, and stops with the browser.
 	const showStatus = () => {
 		const open = enabled && link?.alive() === true;
-		if (waving && !(open && ui)) {
+		if (waving && (!open || !ui || covered)) {
 			clearInterval(waving);
 			waving = undefined;
 		}
-		if (!ui) return;
+		if (!ui || covered) return;
 		if (open && animated && !waving) waving = setInterval(showStatus, WAVE.stepMs);
 		ui.setStatus("browser", !enabled ? undefined : open ? wave("browser") : ui.theme.fg("accent", "browser"));
 	};
+
+	pi.events.on(CHAT_VISIBLE, visible => {
+		covered = visible === true;
+		showStatus();
+	});
 
 	// One line in browser.log. Opened on first use, private, and started afresh once it is big.
 	const write = (line: string) => {

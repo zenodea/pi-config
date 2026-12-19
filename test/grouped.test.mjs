@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { describe, draw } from "../extensions/lib/grouped.ts";
+import { CHAT_VISIBLE } from "../extensions/lib/status-line.ts";
 
 const plain = { fg: (_color, text) => text, bold: (text) => text };
 
@@ -56,12 +58,35 @@ async function tree(t, content) {
 	});
 	const { default: grouped } = await import("../extensions/grouped.ts");
 	let resolve;
-	const handlers = {};
-	grouped({ on: (name, fn) => { handlers[name] = fn; }, registerToolRenderer: fn => { resolve = fn; }, registerCommand() {} });
+	const handlers = {}, events = new EventEmitter();
+	grouped({ events, on: (name, fn) => { handlers[name] = fn; }, registerToolRenderer: fn => { resolve = fn; }, registerCommand() {} });
 	t.after(handlers.session_shutdown);
 	handlers.session_start({}, { sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", content } }] } });
-	return { resolve, handlers };
+	return { resolve, handlers, events };
 }
+
+test("covering the tree pauses live heads without losing running or completed calls", async t => {
+	const { resolve, events } = await tree(t, [tool("a")]);
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const renderer = resolve("read", () => ({}));
+	let frames = 0;
+	const ctx = { toolCallId: "a", args: { path: "a.ts" }, executionStarted: true, invalidate: () => frames++ };
+	renderer.renderCall(ctx.args, plain, ctx);
+	t.mock.timers.tick(120);
+	assert.equal(frames, 1);
+	events.emit(CHAT_VISIBLE, true);
+	renderer.renderCall(ctx.args, plain, ctx);
+	t.mock.timers.tick(1200);
+	assert.equal(frames, 1);
+	events.emit(CHAT_VISIBLE, false);
+	t.mock.timers.tick(120);
+	assert.equal(frames, 2);
+	events.emit(CHAT_VISIBLE, true);
+	renderer.renderResult({ content: [] }, { isPartial: false }, plain, ctx);
+	events.emit(CHAT_VISIBLE, false);
+	t.mock.timers.tick(1200);
+	assert.equal(frames, 2);
+});
 
 test("first expansion includes the diff the edit result adds to its call component", async t => {
 	const { resolve } = await tree(t, [tool("a", "edit")]);

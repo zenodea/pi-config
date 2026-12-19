@@ -14,6 +14,7 @@
 
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CHAT_VISIBLE } from "./lib/status-line.ts";
 import { elapsed } from "./lib/thoughts.ts";
 
 function formatTokens(count: number): string {
@@ -39,6 +40,8 @@ function streamedEstimate(message: AssistantMessage): number {
 }
 
 export default function (pi: ExtensionAPI) {
+	let active: ExtensionContext | undefined;
+	let covered = false;
 	let startedAt: number | undefined;
 	let spinnerAccent: string | undefined;
 	// Finished messages of this run, and the one still streaming.
@@ -47,7 +50,7 @@ export default function (pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	const show = (ctx: ExtensionContext) => {
-		if (startedAt === undefined) return;
+		if (covered || startedAt === undefined) return;
 		const up = done.up + live.up;
 		const down = done.down + live.down;
 		const { theme } = ctx.ui;
@@ -60,8 +63,25 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setWorkingMessage(theme.fg("dim", theme.italic(`${elapsed(Date.now() - startedAt)} · ↑${formatTokens(up)} · ↓${formatTokens(down)}`)));
 	};
 
+	// Keep accounting for the run while chat is open, but stop both animation clocks.
+	const animate = (ctx: ExtensionContext) => {
+		clearInterval(timer);
+		if (covered) {
+			ctx.ui.setWorkingIndicator({ frames: [] });
+			spinnerAccent = undefined;
+			return;
+		}
+		show(ctx);
+		timer = setInterval(() => show(ctx), 1000);
+	};
+	pi.events.on(CHAT_VISIBLE, visible => {
+		covered = visible === true;
+		if (active) animate(active);
+	});
+
 	const stop = (ctx: ExtensionContext) => {
-		if (timer) clearInterval(timer);
+		active = undefined;
+		clearInterval(timer);
 		timer = undefined;
 		startedAt = undefined;
 		spinnerAccent = undefined;
@@ -74,8 +94,8 @@ export default function (pi: ExtensionAPI) {
 		startedAt = Date.now();
 		done = { up: 0, down: 0 };
 		live = { up: 0, down: 0 };
-		show(ctx);
-		timer = setInterval(() => show(ctx), 1000);
+		active = ctx;
+		animate(ctx);
 	});
 
 	pi.on("message_update", (event, ctx) => {

@@ -31,6 +31,7 @@ import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from 
 import { label as chatLabel } from "./lib/chat-act.ts";
 import { SKIP_MARK } from "./lib/reader.ts";
 import { liveTheme } from "./lib/live.ts";
+import { CHAT_VISIBLE } from "./lib/status-line.ts";
 import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, visibleTodoError, withoutThoughts } from "./lib/grouped.ts";
 import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
@@ -153,9 +154,13 @@ export default function (pi: ExtensionAPI) {
 	let groups: Groups | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	const running = new Set<string>();
-	const stopAnimation = () => {
+	let covered = false;
+	const pause = () => {
 		clearInterval(timer);
 		timer = undefined;
+	};
+	const stopAnimation = () => {
+		pause();
 		running.clear();
 	};
 
@@ -180,7 +185,7 @@ export default function (pi: ExtensionAPI) {
 	// Only the first tool draws its group. Several parallel calls (and live thinking)
 	// can share that row, even when the first call itself has already finished.
 	const animate = () => {
-		if (timer || (!running.size && !grouping().liveHead)) return;
+		if (covered || timer || (!running.size && !grouping().liveHead)) return;
 		timer = setInterval(() => {
 			const { liveHead, byTool } = grouping();
 			if (!running.size && !liveHead) return stopAnimation();
@@ -191,6 +196,11 @@ export default function (pi: ExtensionAPI) {
 		}, 120);
 		timer.unref();
 	};
+	pi.events.on(CHAT_VISIBLE, visible => {
+		covered = visible === true;
+		if (covered) pause();
+		else animate();
+	});
 
 	/** An open entry's body: the call and its result, drawn by the renderers pi would have used. */
 	const body = (entry: Entry, expanded: boolean, width: number): string[] => {
