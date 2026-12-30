@@ -1,10 +1,13 @@
 /** Prepare one native Pi summary ahead of time. Only Pi decides when to replace history. */
 import { getCurrentSystemMessage, PI_ATTRIBUTION } from "@earendil-works/pi-ai";
 import {
-	buildSessionProjection, compact, estimateTokens, findCutPoint, getLatestCompactionEntry, SettingsManager, VERSION,
-	type CompactionResult, type ExtensionAPI, type ExtensionContext, type FileOperations,
+	buildSessionProjection, compact, CompactionSummaryMessageComponent, estimateTokens, findCutPoint, getLatestCompactionEntry, SettingsManager, VERSION,
+	type CompactionEntry, type CompactionResult, type ExtensionAPI, type ExtensionContext, type FileOperations,
 	type SessionBeforeCompactEvent, type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Marked, MouseRegion, stripTerminalSequences, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { activity } from "./lib/grouped.ts";
+import { liveTheme } from "./lib/live.ts";
 
 type Preparation = SessionBeforeCompactEvent["preparation"];
 type Model = NonNullable<ExtensionContext["model"]>;
@@ -48,7 +51,7 @@ function prepare(branch: SessionEntry[], model: Model, settings: Preparation["se
 			message.role === "assistant" ? message.content.filter(b => b.type === "toolCall") : [];
 		for (const call of calls ?? []) {
 			const path = call.arguments?.path;
-			if (typeof path !== "string") continue;
+			if (typeof path !== "string" || !path) continue;
 			if (call.name === "read") {
 				fileOps.read.delete(path); // Move a re-read file to the recent end.
 				fileOps.read.add(path);
@@ -66,19 +69,116 @@ function prepare(branch: SessionEntry[], model: Model, settings: Preparation["se
 }
 
 // Include the live system prompt and tools, including changes made since the draft began.
-function fits(branch: SessionEntry[], result: CompactionResult, live: Preparation, window: number) {
+function estimateDraft(branch: SessionEntry[], result: CompactionResult, live: Preparation) {
 	const { entries, messages } = buildSessionProjection(branch);
 	const cut = entries.findIndex(e => e.sourceEntry.id === result.firstKeptEntryId);
-	if (cut < 0 || cut > entries.findIndex(e => e.sourceEntry.id === live.firstKeptEntryId)) return false;
+	if (cut < 0 || cut > entries.findIndex(e => e.sourceEntry.id === live.firstKeptEntryId)) return;
 	const system = getCurrentSystemMessage(messages);
-	let size = Math.ceil(result.summary.length / 4) + (system ? estimateTokens(system) : 0);
+	let size = estimateTokens({ role: "compactionSummary", summary: result.summary, tokensBefore: live.tokensBefore, timestamp: 0 });
+	if (system) size += estimateTokens(system);
 	for (const entry of entries.slice(cut)) {
 		for (const message of entry.messages) if (message.role !== "system") size += estimateTokens(message);
 	}
-	return size < (window - live.settings.reserveTokens) * START;
+	return size;
+}
+
+function shortCount(n: number) {
+	if (n < 1000) return String(n);
+	const unit = n < 1_000_000 ? 1000 : 1_000_000;
+	return (n / unit).toFixed(n < 10 * unit ? 1 : 0) + (unit === 1000 ? "k" : "M");
+}
+
+// Use Markdown blocks so examples in code fences never become disclosure rows.
+function sections(summary: string) {
+	const parts = [];
+	let title: string | undefined;
+	let body = "", turn = false, files = false;
+	for (const token of new Marked().lexer(summary)) {
+		const raw = token.raw.trim();
+		const split = token.type === "paragraph" && raw === "**Turn Context (split turn):**";
+		const inventory = token.type === "html" && /^<(read|modified)-files>\n/.test(raw);
+		const heading = !turn && token.type === "heading" && token.depth <= 2 && token.text;
+		if (!files && (split || inventory || heading)) {
+			if (split) body = body.trimEnd().replace(/\n---$/, "");
+			if (title || body.trim()) parts.push({ title: title ?? "Summary", body: body.trim(), files });
+			title = heading || (split ? "Turn context" : "Files");
+			turn ||= split;
+			files = inventory;
+			body = "";
+			if (!files) continue;
+		}
+		body += token.raw;
+	}
+	parts.push({ title: title ?? "Summary", body: body.trim(), files });
+	return parts;
+}
+
+const ORIGINAL = Symbol.for("pi-config.compaction.updateDisplay");
+const OPEN = Symbol.for("pi-config.compaction.open");
+
+// Pi exposes a renderer for custom entries only. Keep its native Ctrl+O state and
+// mouse dispatch, with local disclosures for the header and individual sections.
+function installDisplay(manager: ExtensionContext["sessionManager"], estimates: WeakMap<CompactionEntry, number>) {
+	const host = CompactionSummaryMessageComponent?.prototype as any;
+	if (typeof host?.updateDisplay !== "function") return;
+	const original = host[ORIGINAL] ??= host.updateDisplay;
+	host.updateDisplay = function () {
+		const theme = liveTheme();
+		if (!theme || !this.message || !this.markdownTheme) return original.call(this);
+		const { summary, tokensBefore } = this.message;
+		const entry = this.messageId ? manager.getEntry(this.messageId) : getLatestCompactionEntry(manager.getBranch());
+		const after = entry?.type === "compaction" && entry.summary === summary && entry.tokensBefore === tokensBefore
+			? (entry.details as { tokensAfter?: number } | undefined)?.tokensAfter ?? estimates.get(entry) : undefined;
+		const counts = !tokensBefore ? "" : typeof after === "number" && Number.isFinite(after) && after >= 0
+			? ` · ${shortCount(tokensBefore)} → ~${shortCount(after)} tokens` : ` · from ${shortCount(tokensBefore)} tokens`;
+		const open: Set<number> = this[OPEN] ??= new Set();
+		const content = new Container();
+		const tree = entry && activity()?.(`compaction:${entry.id}`, "compaction", content, theme, this.expanded);
+		const row = (label: string, index: number) => {
+			content.addChild(new MouseRegion({ render: width => [truncateToWidth(label, width)], invalidate() {} }, event => {
+				if (event.type !== "click" || event.button !== "left" || this.expanded) return;
+				if (open.has(index)) open.delete(index); else open.add(index);
+				this.updateDisplay();
+				return { handled: true };
+			}));
+		};
+		this.clear();
+		this.paddingY = 0;
+		this.setBgFn(undefined);
+		this.addChild(tree ?? content);
+		row(theme.fg("success", tree ? " ≡  " : "≡  ") + theme.fg("toolTitle", "Context compacted") + theme.fg("dim", counts), 0);
+		if (!this.expanded && !open.has(0)) return;
+		const parts = sections(summary);
+		parts.forEach(({ title, body, files }, i) => {
+			const branch = i === parts.length - 1 ? "└" : "├";
+			row(theme.fg("border", `${branch}  `) + theme.fg("dim", stripTerminalSequences(title).replace(/\s+/g, " ")), i + 1);
+			if (!body || (!this.expanded && !open.has(i + 1))) return;
+			if (files) {
+				const text = stripTerminalSequences(body).replace(/^<read-files>$/gm, "Read")
+					.replace(/^<modified-files>$/gm, "Modified").replace(/^<\/(read|modified)-files>\n?/gm, "").trimEnd();
+				content.addChild(new Text(text, 2, 0));
+			} else {
+				content.addChild(new Markdown(body, 2, 0, this.markdownTheme, undefined, { transform: (text, availableWidth) => {
+					const context = { messageType: "summary", isStreaming: false, availableWidth, messageId: this.messageId, timestamp: this.timestamp };
+					for (const transform of this.markdownTransformers ?? []) {
+						try {
+							const next = transform(text, context);
+							if (typeof next === "string") text = next;
+						} catch { /* Like Pi, skip a failed transformer. */ }
+					}
+					return text;
+				} }));
+			}
+		});
+	};
 }
 
 export default function (pi: ExtensionAPI) {
+	const estimates = new WeakMap<CompactionEntry, number>();
+	pi.on("session_start", (_, ctx) => {
+		if (ctx.mode === "tui") installDisplay(ctx.sessionManager, estimates);
+	});
+
 	function start(ctx: ExtensionContext, model: Model, settings: SettingsManager, preparation: Preparation, branch: SessionEntry[]) {
 		const session = ctx.sessionManager.getSessionId();
 		const registry = ctx.modelRegistry;
@@ -119,8 +219,9 @@ export default function (pi: ExtensionAPI) {
 		}).then(draft => {
 			if (omitted > 0) {
 				draft.summary += `\n\n[${omitted} other read-only paths in the session's compaction details.readFiles.]`;
-				draft.details = { ...draft.details as object, readFiles };
 			}
+			// Pi sorts even short lists. Keep recency for the next draft's cutoff.
+			draft.details = { ...draft.details as object, readFiles };
 			return draft;
 		}).catch(() => undefined); // One speculative attempt; Pi owns foreground retries.
 		return { session, model, valid, controller, result, settings: preparation.settings, usage, ctx, offered: undefined as CompactionResult | undefined };
@@ -146,9 +247,15 @@ export default function (pi: ExtensionAPI) {
 		// Later hooks can replace the offer. Pi's event can name an older entry with
 		// identical summary text, so check what was actually saved on this branch.
 		const offered = draft?.offered;
-		const entry = offered && getLatestCompactionEntry(ctx.sessionManager.getBranch());
-		if (entry && fromExtension && entry.firstKeptEntryId === offered.firstKeptEntryId && entry.usage === offered.usage) draft = undefined;
+		const entry = (offered || ctx.mode === "tui") && getLatestCompactionEntry(ctx.sessionManager.getBranch());
+		if (entry && offered && fromExtension && entry.firstKeptEntryId === offered.firstKeptEntryId && entry.usage === offered.usage) draft = undefined;
 		else discard();
+		// Pi already saved foreground compactions. Mirror its event estimate for
+		// the live row without changing history or guessing on session replay.
+		if (entry && ctx.mode === "tui") {
+			const { messages } = ctx.sessionManager.buildSessionProjection();
+			estimates.set(entry, messages.reduce((sum, m) => sum + estimateTokens(m), 0));
+		}
 	});
 	pi.on("session_compact_failed", discard);
 
@@ -189,9 +296,11 @@ export default function (pi: ExtensionAPI) {
 			const result = await Promise.race([job.result, aborted]);
 			if (!result || draft !== job || !enabled(pi.getSettings())) return;
 			const branch = ctx.sessionManager.getBranch();
-			if (!job.valid(ctx, branch) || !fits(branch, result, preparation, job.model.contextWindow)) return;
+			if (!job.valid(ctx, branch)) return;
+			const tokensAfter = estimateDraft(branch, result, preparation);
+			if (!tokensAfter || tokensAfter >= (job.model.contextWindow - preparation.settings.reserveTokens) * START) return;
 			// Keep the snapshot's boundary, NOT the newer one. Everything since it survives verbatim.
-			job.offered = { ...result, tokensBefore: preparation.tokensBefore, details: { ...result.details as object, background: true } };
+			job.offered = { ...result, tokensBefore: preparation.tokensBefore, details: { ...result.details as object, background: true, tokensAfter } };
 			return { compaction: job.offered };
 		} finally {
 			signal.removeEventListener("abort", cancel);

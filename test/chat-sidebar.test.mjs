@@ -8,13 +8,13 @@ function project(events, marks) {
 	const chat = new Chat(), sent = [];
 	for (const event of events) chat.apply(event);
 	const theme = { fg: (_, s) => s, bg: (_, s) => s, bold: s => s, inverse: s => s };
-	return function open(width = 120) {
+	return function open(width = 120, threadId) {
 		const screen = new ChatScreen({ requestRender() {}, terminal: { rows: 32 } }, theme,
 			{ matches: (data, action) => data === action }, {
 				read: () => chat, marks: () => marks && { ...marks }, mark: next => { marks = { ...next }; },
 				say: (...args) => sent.push(args),
 				unblock: (...args) => sent.push(["unblock", ...args]),
-			}, "Project", () => {}, {});
+			}, "Project", () => {}, {}, undefined, undefined, undefined, threadId);
 		const rows = () => screen.render(width).map(plain);
 		const sidebar = () => rows().map(row => row.split(" │ ")[0].trimEnd()).join("\n");
 		const click = (label, x = 2) => {
@@ -43,6 +43,15 @@ test("typing doesn't recount channel history; incoming posts and read marks refr
 	key("cancel");
 	append({ type: "message", id: 2, by: "alice", text: "New post" });
 	assert.match(sidebar(), /# main +● 1/);
+});
+
+test("the blocked badge opens the decision thread, not the most recent post", () => {
+	const { rows } = project([
+		{ type: "task", id: 1, by: "alice", title: "Pick" },
+		{ type: "settle", task: 1, by: "bob", state: "blocked", text: "Which?", options: ["Red", "Blue"] },
+		{ type: "message", id: 2, by: "bob", text: "Another post" },
+	])(120, 1);
+	assert.match(rows().join("\n"), /Red[\s\S]*Blue/);
 });
 
 test("a decision with more than nine options is selectable in its thread", () => {

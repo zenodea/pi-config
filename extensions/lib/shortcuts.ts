@@ -2,8 +2,9 @@
 // in this repo). pi's own keys are in keybindings.json; pi rejects names it does not know
 // there, so these have a file of their own. An empty value means no key.
 //
-//   fidget    open and close the toys            vocab     open and close the dictionary
-//   tetris    open the toys on Tetris            todo      open and close the todo panel
+//   tetris    open and close Tetris
+//   vocab     open and close the dictionary
+//   todo      open and close the todo panel
 //   artifact  open this project's latest artifact in the browser
 //   chat      open and close the chat screen
 //   voice     turn voice typing on and off

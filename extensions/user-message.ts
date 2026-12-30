@@ -1,6 +1,7 @@
 /** Prompts in the conversation use the same author line and message body as /chat. */
 import { type ExtensionAPI, getAgentDir, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { readDisplayName } from "./lib/display-name.ts";
+import { messageFiles } from "./lib/file-chips.ts";
 import { copyTranscriptText, liveTheme, USER_HEAD } from "./lib/live.ts";
 import { authorHeader, MessageBody } from "./lib/message-body.ts";
 
@@ -24,6 +25,6 @@ export default function (_pi: ExtensionAPI) {
 		this.clear();
 		const at = this.timestamp ?? (this[SHOWN_AT] ??= Date.now());
 		this.addChild(authorHeader(theme, name, "syntaxKeyword", at, USER_HEAD));
-		this.addChild(new MessageBody(this.text, theme, this.markdownTheme, undefined, copyTranscriptText, native.options, true));
+		this.addChild(new MessageBody(messageFiles(this.text), theme, this.markdownTheme, undefined, copyTranscriptText, native.options, true));
 	};
 }

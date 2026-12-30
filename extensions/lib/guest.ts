@@ -92,6 +92,7 @@ export interface GuestStart {
 	skills?: Skill[];
 	/** The child's worktree and the main checkout it belongs to, where codex looks for trust. */
 	worktree?: { path: string; root: string };
+	dispatch?: boolean;
 }
 
 /** Writes what the child needs into its folder, and returns the command for its tab. */
@@ -101,7 +102,7 @@ export function guestCommand(start: GuestStart): string[] {
 	if (skills) appendFileSync(promptFile, skillList(copySkills(skills, skillsDir)));
 	const launcher = join(files, "pi-chat");
 	const node = /^node(\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : "node";
-	const env = { PI_CHAT_FILE: chat.file, PI_CHAT_ID: chat.id, PI_CHAT_PARENT: chat.parent, PI_CHAT_STATE: files, PI_CHAT_FROM: String(chat.from), PI_CHAT_HARNESS: harness, PI_CHAT_CWD: start.cwd };
+	const env = { PI_CHAT_FILE: chat.file, PI_CHAT_ID: chat.id, PI_CHAT_PARENT: chat.parent, PI_CHAT_STATE: files, PI_CHAT_FROM: String(chat.from), PI_CHAT_HARNESS: harness, PI_CHAT_CWD: start.cwd, PI_CHAT_DISPATCH: start.dispatch ? "1" : "0" };
 	// Its first run starts with it: until that run's stop, what arrives reaches it through the run's own hooks.
 	writeFileSync(join(files, "busy"), "");
 	writeFileSync(launcher, `#!/bin/sh\n${Object.entries(env).map(([key, value]) => `${key}=${quote(value)}`).join(" ")} exec ${quote(node)} ${quote(CHAT_CLI)} "$@"\n`);

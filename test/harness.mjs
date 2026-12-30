@@ -48,7 +48,7 @@ function fakeModel(brain) {
 	return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-/** Whether the rex command is here: the subagent tests open their children as tabs in a Rex session of their own. */
+/** Whether tests that exercise the optional Rex integration can run. */
 export const hasRex = spawnSync("rex", ["version"], { encoding: "utf8" }).status === 0;
 
 /**
@@ -58,7 +58,7 @@ export const hasRex = spawnSync("rex", ["version"], { encoding: "utf8" }).status
  * `args` are more arguments for pi, as --approve to trust the project.
  * Returns { run(prompt), events, agentDir, cwd, close() }.
  */
-export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false, persist = false, args = [] } = {}) {
+export async function startPi(brain, { settings = {}, files = {}, env = {}, rex = false, persist = false, args = [], select } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "pi-config-test-"));
 	const agentDir = join(base, "agent");
 	const cwd = join(base, "project");
@@ -119,7 +119,7 @@ export async function startPi(brain, { settings = {}, files = {}, env = {}, rex 
 			const event = JSON.parse(line);
 			events.push(event);
 			// Every permission question is allowed; other dialogs take their first option.
-			if (event.type === "extension_ui_request" && event.method === "select") send({ type: "extension_ui_response", id: event.id, value: event.options.includes("Allow") ? "Allow" : event.options[0] });
+			if (event.type === "extension_ui_request" && event.method === "select") send({ type: "extension_ui_response", id: event.id, value: select ? select(event) : event.options.includes("Allow") ? "Allow" : event.options[0] });
 			if (event.type === "extension_ui_request" && event.method === "confirm") send({ type: "extension_ui_response", id: event.id, confirmed: true });
 			waiters = waiters.filter((waiter) => !waiter(event));
 		}
@@ -152,6 +152,7 @@ export async function startPi(brain, { settings = {}, files = {}, env = {}, rex 
 		events,
 		agentDir,
 		cwd,
+		rexSession,
 		request,
 		until,
 		/** Send a prompt and wait until pi has nothing more to do. Returns the events of that run. */
@@ -166,7 +167,13 @@ export async function startPi(brain, { settings = {}, files = {}, env = {}, rex 
 			return events.slice(from, at);
 		},
 		async close() {
-			proc.kill();
+			if (proc.exitCode === null && !proc.signalCode) {
+				const exited = new Promise(resolve => proc.once("exit", resolve));
+				proc.kill();
+				const kill = setTimeout(() => proc.kill("SIGKILL"), 7000);
+				await exited;
+				clearTimeout(kill);
+			}
 			if (rexSession) spawnSync("rex", ["kill", rexSession]);
 			server.close();
 			server.closeAllConnections();

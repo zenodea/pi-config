@@ -1,5 +1,6 @@
 /** Dormant corrections: /omfg <complaint> proposes a rule. Hand-written rules take effect on /reload. */
 import { mkdirSync, writeFileSync } from "node:fs";
+import { trustedProject } from "./lib/project-trust.ts";
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import { changedLines, correction, loadRules, proposal, ruleDir, type Rule } from "./lib/stream-rules.ts";
@@ -94,7 +95,7 @@ export default function (pi: ExtensionAPI) {
 					const reason = await correction(rules, { tool: sample[1] || sample[2], path: sample[3], sources: [sample[4]] }, ctx);
 					return ctx.ui.notify(reason ?? "No match", "info");
 				}
-				const origin = await ctx.ui.select("Where should the proposed rule apply?", ctx.isProjectTrusted() ? ["project", "global"] : ["Cancel", "global"]);
+				const origin = await ctx.ui.select("Where should the proposed rule apply?", trustedProject(ctx) ? ["project", "global"] : ["Cancel", "global"]);
 				if (origin !== "project" && origin !== "global") return;
 				const { name, markdown, rule } = await proposal(await complete(ctx, "omfg", GENERATE, input), origin);
 				const dir = ruleDir(ctx, origin === "project");

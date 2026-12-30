@@ -8,7 +8,7 @@
 
 import { cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
 export interface Skill {
@@ -19,6 +19,15 @@ export interface Skill {
 	hidden: boolean;
 	/** Its front matter is not valid YAML (often a colon in the description), so pi does not load it. */
 	broken: boolean;
+}
+
+export function projectSkills(cwd: string): string[] {
+	const folders = [join(cwd, ".pi/skills"), join(cwd, ".agents/skills")];
+	for (let dir = cwd; ; dir = dirname(dir)) {
+		if (existsSync(join(dir, ".git"))) return folders;
+		if (dirname(dir) === dir) return folders.slice(0, 2);
+		folders.push(join(dirname(dir), ".agents/skills"));
+	}
 }
 
 const isSkill = (dir: string) => existsSync(join(dir, "SKILL.md"));

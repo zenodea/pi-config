@@ -577,8 +577,8 @@ class Dictionary implements Component, Focusable {
 			else if (matchesKey(data, "end")) this.scroll(Infinity);
 		} else if (matchesKey(data, "ctrl+k") || this.keys.matches(data, "tui.select.up")) this.move(-1);
 		else if (matchesKey(data, "ctrl+j") || this.keys.matches(data, "tui.select.down")) this.move(1);
-		else if (matchesKey(data, "ctrl+h")) this.move(-this.listRows);
-		else if (matchesKey(data, "ctrl+l")) this.move(this.listRows);
+		else if (matchesKey(data, "ctrl+h") || matchesKey(data, "pageUp")) this.move(-this.listRows);
+		else if (matchesKey(data, "ctrl+l") || matchesKey(data, "pageDown")) this.move(this.listRows);
 		else {
 			const before = this.input.getValue();
 			this.input.handleInput(data);

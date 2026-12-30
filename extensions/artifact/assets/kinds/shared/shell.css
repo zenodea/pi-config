@@ -42,8 +42,8 @@ iframe { border:0; position:absolute; inset:0; width:100%; height:100%; transfor
 .scroll article + article { border-top:1px solid var(--line); }
 article.status { color:var(--muted); }
 p { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
-blockquote { margin:5px 0; padding:0 8px; border-left:2px solid var(--line); color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere; }
-.reply { border-left:2px solid var(--line); margin-top:6px; padding-left:8px; }
+blockquote { margin:5px 0; padding:6px 10px; border-radius:7px; background:color-mix(in srgb, var(--ink) 5%, transparent); color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere; }
+.reply { margin-top:6px; padding:6px 10px; border-radius:7px; background:color-mix(in srgb, var(--ink) 5%, transparent); }
 .compose { padding:10px 12px; border-top:1px solid var(--line); }
 textarea,input { background:var(--paper); border:1px solid var(--line); border-radius:7px; }
 textarea { width:100%; min-height:63px; resize:vertical; padding:8px; }
@@ -114,6 +114,4 @@ textarea { width:100%; min-height:63px; resize:vertical; padding:8px; }
 .version-list a:focus-visible { outline:none; background:var(--select); }
 .version-list a:focus-visible .version-name { text-decoration:underline; text-underline-offset:.2em; }
 @media (hover:hover) and (pointer:fine) { .version-list a:hover { background:var(--select); } }
-.version-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; padding:6px 0; border-block:1px solid var(--line); }
-.version-actions button { padding-inline:10px; }
 @media(forced-colors:active) { .version-list a[aria-current] { border-color:Highlight; } }

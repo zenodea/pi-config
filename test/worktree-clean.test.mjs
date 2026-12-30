@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { copyChanges } from "../extensions/lib/worktree.ts";
+import { checkoutIdentity, copyChanges } from "../extensions/lib/worktree.ts";
 import { clean, given, OLD_MS, reasonToKeep } from "../extensions/lib/worktree-clean.ts";
 
 const LATER = Date.now() + OLD_MS + 60_000;
@@ -28,7 +28,7 @@ function setup(t, before = () => {}) {
 	const agentDir = join(base, "agent");
 	mkdirSync(join(agentDir, "chats", "projects"), { recursive: true });
 	const log = (...events) => writeFileSync(join(agentDir, "chats", "projects", "c.jsonl"), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
-	const started = { type: "agent", name: "w", at: 1, block: "", worktree: { root, path, branch: "pi/w", cwd: path, copied } };
+	const started = { type: "agent", name: "w", at: 1, block: "", worktree: { root, path, branch: "pi/w", cwd: path, copied, created: true, identity: checkoutIdentity(path) } };
 	log(started, { type: "gone", name: "w", at: 2 });
 	const why = (now = LATER, folders = []) => reasonToKeep(given(agentDir)[0], now, folders);
 	return { base, root, path, agentDir, run, log, started, why };
@@ -41,12 +41,24 @@ test("an old checkout with nothing of its own goes, and its unmerged branch stay
 	run(path, "commit", "-qm", "b");
 	mkdirSync(join(path, "node_modules"));
 	writeFileSync(join(path, "node_modules", "x"), "x");
+	assert.deepEqual((await clean(agentDir, { now: LATER })).removed, [], "ignored contents are not proof of a disposable build");
+	rmSync(join(path, "node_modules"), { recursive: true });
 	assert.deepEqual((await clean(agentDir, { dry: true, now: LATER })).removed, [path]);
 	assert.equal(existsSync(path), true, "a dry run removes nothing");
 	assert.deepEqual(await clean(agentDir, { now: LATER }), { removed: [path], kept: [] });
 	assert.equal(existsSync(path), false);
 	assert.match(run(root, "log", "--oneline", "pi/w"), / b\n/);
 	assert.equal(existsSync(join(root, "a.txt")), true);
+});
+
+for (const flag of ["--assume-unchanged", "--skip-worktree"]) test(`cleanup preserves changes hidden by ${flag}`, async t => {
+	const { path, run, agentDir, why } = setup(t);
+	run(path, "update-index", flag, "a.txt");
+	writeFileSync(join(path, "a.txt"), "only here");
+	assert.equal(run(path, "status", "--porcelain"), "");
+	assert.match(why(), /index can hide changes/);
+	assert.deepEqual((await clean(agentDir, { now: LATER })).removed, []);
+	assert.equal(readFileSync(join(path, "a.txt"), "utf8"), "only here");
 });
 
 test("it stays while it is recent, in use, or its worker may still be there", async (t) => {
@@ -72,24 +84,34 @@ test("it stays when something in it exists nowhere else", (t) => {
 	assert.match(why(), /no branch/);
 });
 
-test("files copied in at the start go with it only while the repository still has them", async (t) => {
+test("cleanup never force-removes inherited copies, even if the original still exists", async (t) => {
 	const { root, path, agentDir, run, why } = setup(t, (root) => {
 		writeFileSync(join(root, "a.txt"), "edited\n");
 		writeFileSync(join(root, "draft.md"), "draft\n");
 	});
 	assert.equal(readFileSync(join(path, "draft.md"), "utf8"), "draft\n");
-	assert.equal(why(), undefined, "the main checkout has the same files");
+	assert.match(why(), /uncommitted copies/, "the main checkout has the same files");
 	rmSync(join(root, "draft.md"));
 	assert.match(why(), /last copy of draft\.md/);
 	writeFileSync(join(root, "draft.md"), "draft\n");
 	run(root, "add", ".");
 	run(root, "commit", "-qm", "kept");
 	writeFileSync(join(root, "draft.md"), "moved on\n");
-	assert.equal(why(), undefined, "a commit has them");
+	assert.match(why(), /uncommitted copies/, "a commit has them");
 	writeFileSync(join(path, "draft.md"), "worker's own edit\n");
 	assert.match(why(), /uncommitted/);
 	writeFileSync(join(path, "draft.md"), "draft\n");
-	assert.deepEqual((await clean(agentDir, { now: LATER })).removed, [path]);
+	assert.deepEqual((await clean(agentDir, { now: LATER })).removed, []);
+	assert.equal(readFileSync(join(path, "draft.md"), "utf8"), "draft\n");
+});
+
+test("a repository setting cannot hide ignored files from cleanup", async t => {
+	const { path, run, why, agentDir } = setup(t);
+	run(path, "config", "status.showUntrackedFiles", "no");
+	writeFileSync(join(path, ".env"), "local");
+	assert.match(why(), /ignores \.env/);
+	assert.deepEqual((await clean(agentDir, { now: LATER })).removed, []);
+	assert.equal(readFileSync(join(path, ".env"), "utf8"), "local");
 });
 
 test("a log that names another folder cannot make it delete one", (t) => {

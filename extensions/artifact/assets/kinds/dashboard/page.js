@@ -235,7 +235,7 @@
         const value = K.el('div', 'tile-value'); value.append(body(tile));
         card.append(K.el('h2', '', tile.title), value);
         if (editable) actions(card, i, tile);
-        if (tile.live && runtime?.live) {
+        if (tile.live && runtime?.live && !runtime.page?.readOnly) {
           const liveStatus = K.el('span', 'muted'); liveStatus.setAttribute('role', 'status');
           const refresh = button('Refresh', () => update()); card.append(refresh, liveStatus);
           let timer, running = false, stopped = false;

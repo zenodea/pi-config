@@ -61,7 +61,7 @@ const MESSAGE = "artifact-message";
 const HTML_VIEW = "The free-form page in the artifact workspace, with element editing and comments.";
 
 const DESCRIPTION =
-	"Make an editable page for something to keep or use, not a short answer or requested file. Start with quickstart and intent, or from_screen for a user-selected screen. Save files before publishing. Before republishing, read current user edits and open comments; for small changes publish with url and edits.";
+	"For reusable pages, not short answers or requested files. Start with quickstart + intent, or from_screen for a user-selected screen. Save files before publish. Before republishing read current edits and open comments.";
 
 const QUICKSTART = `Write source files to disk in the working or system temp folder. Publish with file_path, title, and kind. Use files for local assets; set a mapped path to null to omit it. For built-in kinds, unmentioned files from the current version are preserved.
 Before republishing to the same url, use read on the current version and its relevant source files, and use the comments action to read open comments. Build on the user's edits. Use reply_comment with url, id and text; use resolve_comment with url and id.
@@ -93,15 +93,15 @@ const PARAMETERS = Type.Object({
 	action: StringEnum(ACTIONS),
 	intent: Type.Optional(StringEnum(["document", "slides", "design", "other", "dashboard", "diagram", "canvas", "whiteboard"] as const, { description: "design: one canvas, one board per alternative." })),
 	file_path: Type.Optional(Type.String({ description: "Content file; from_screen: user-chosen image or project UI source." })),
-	target_source: Type.Optional(Type.String({ description: "from_screen: project UI file to change (reference only)." })),
-	decision: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "from_screen: the design question for this canvas." })),
-	viewport: Type.Optional(Type.Object({ width: Type.Integer({ minimum: 1, maximum: 16384 }), height: Type.Integer({ minimum: 1, maximum: 16384 }) }, { description: "from_screen: logical pixels." })),
+	target_source: Type.Optional(Type.String({ description: "Reference only: project UI file." })),
+	decision: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "Design question." })),
+	viewport: Type.Optional(Type.Object({ width: Type.Integer({ minimum: 1, maximum: 16384 }), height: Type.Integer({ minimum: 1, maximum: 16384 }) }, { description: "Logical pixels." })),
 	files: Type.Optional(
 		Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), {
 			description: "Served paths to source paths; null removes.",
 		}),
 	),
-	root: Type.Optional(Type.String({ description: "Source directory (default cwd)." })),
+	root: Type.Optional(Type.String({ description: "Defaults to cwd." })),
 	title: Type.Optional(Type.String()),
 	description: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 	icon: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -116,14 +116,14 @@ const PARAMETERS = Type.Object({
 	),
 	pin: Type.Optional(Type.Boolean()),
 	force: Type.Optional(Type.Boolean({ description: "Does not override read-then-publish or permissions." })),
-	id: Type.Optional(Type.String({ description: "Comment ID returned by comments." })),
-	text: Type.Optional(Type.String({ description: "Reply body." })),
-	path: Type.Optional(Type.String({ description: "File to read or edit (default main)." })),
+	id: Type.Optional(Type.String({ description: "Comment ID." })),
+	text: Type.Optional(Type.String()),
+	path: Type.Optional(Type.String({ description: "File within page; default main." })),
 	edits: Type.Optional(
-		Type.Array(Type.Object({ old_str: Type.String({ description: "Text copied exactly from the current version; must occur once." }), new_str: Type.String({ description: "Its replacement; empty deletes old_str." }) }), {
+		Type.Array(Type.Object({ old_str: Type.String(), new_str: Type.String() }), {
 			minItems: 1,
 			maxItems: 64,
-			description: "publish with url, not file_path or files.",
+			description: "Small changes: publish with url, not file_path/files. Match old_str exactly once; empty new_str deletes.",
 		}),
 	),
 	version: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -322,9 +322,25 @@ function applyEdits(bytes: Buffer, edits: { old_str: string; new_str: string }[]
 	return Buffer.from(text);
 }
 
+/** Only a local, opted-in viewer can reach the loopback server. The URL carries
+ * a key: give it to Rex over stdin, never as a pane argument or UI notification. */
+async function openPane(url: string): Promise<boolean> {
+	const { REX_BLOCK: block, REX_SERVER: server, RIP_VIEW_HISTORY: history } = process.env;
+	if (history !== "1" || !block || !/^block:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(block) || !server?.startsWith("unix:///")) return false;
+	return new Promise<boolean>(resolve => {
+		const child = spawn("rex", ["--autostart=false", "block", "new", "-b", block, "--focus=true", "dev.renux.web.browser", "-"], { stdio: ["pipe", "ignore", "ignore"] });
+		const timeout = setTimeout(() => { child.kill(); resolve(false); }, 3000);
+		const finish = (ok: boolean) => { clearTimeout(timeout); resolve(ok); };
+		child.once("error", () => finish(false));
+		child.once("close", code => finish(code === 0));
+		child.stdin.once("error", () => { child.kill(); finish(false); });
+		child.stdin.end(JSON.stringify({ url }));
+	}).catch(() => false);
+}
+
 /** Show an address in the browser. PI_ARTIFACT_NO_OPEN leaves the browser alone (tests). */
-function openBrowser(url: string): Promise<void> {
-	if (process.env.PI_ARTIFACT_NO_OPEN) return Promise.resolve();
+async function openBrowser(url: string, pane = false): Promise<void> {
+	if (process.env.PI_ARTIFACT_NO_OPEN || (pane && await openPane(url))) return;
 	return new Promise((done, failed) => {
 		const child = spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore" });
 		child.on("error", (error) => failed(new StoreError((error as NodeJS.ErrnoException).code === "ENOENT" ? "BrowserNotFound" : "BrowserOpenFailed")));
@@ -773,7 +789,7 @@ export default function (pi: ExtensionAPI) {
 		description: DESCRIPTION,
 		promptSnippet: "Publish an editable local page",
 		promptGuidelines: [
-			'A message that starts with [artifact "title" ...] comes from the user through that artifact\'s page: a message, a comment, an action, or an edit they made there. Your answer is shown in the page. One that says "page error" comes from the page itself: what failed in it in the user\'s browser.',
+			'[artifact "title" ...] is user input from the page, except "page error" reports a browser failure. Your reply appears there.',
 		],
 		// One call at a time: publish checks the version it read, then writes the next.
 		executionMode: "sequential",
@@ -796,41 +812,58 @@ export default function (pi: ExtensionAPI) {
 	// ── /artifacts ──────────────────────────────────────────────────────────
 
 	// One key for the page I most likely want: this project's most recently changed artifact.
+	async function openPage(meta: Meta, ctx: ExtensionContext, version?: number, quiet = false, pane = false) {
+		if (version !== undefined) {
+			if (!Number.isSafeInteger(version) || version < 1 || version > meta.current) refuse("Invalid page version.");
+			store.readFile(meta.id, version, "version.json");
+		}
+		const url = new URL(serverUrl(await store.ensureServer(), meta.id));
+		if (version !== undefined) url.pathname += `v/${version}/`;
+		await openBrowser(url.href, pane);
+		if (!quiet) ctx.ui.notify(pane ? `Opened ${meta.title} · ${meta.kind} · v${version ?? meta.current}` : `Opened ${meta.title} · ${url}`, "info");
+	}
+
+	async function openLatest(ctx: ExtensionContext, pane = false) {
+		const latest = store.list().filter(meta => meta.cwd === ctx.cwd).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+		if (!latest) return ctx.ui.notify("This project has no artifacts.", "info");
+		try { await openPage(latest, ctx, undefined, false, pane); }
+		catch (error) { ctx.ui.notify(`Could not open ${latest.title}: ${errorName(error)}`, "error"); }
+	}
+
 	const latestKey = shortcut("artifact", "alt+o");
 	if (latestKey) {
 		pi.registerShortcut(latestKey, {
 			description: "Open this project's latest artifact in the browser",
-			handler: async (ctx) => {
-				const latest = store.list().filter((meta) => meta.cwd === ctx.cwd).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-				if (!latest) return ctx.ui.notify("This project has no artifacts.", "info");
-				try {
-					const url = serverUrl(await store.ensureServer(), latest.id);
-					await openBrowser(url);
-					ctx.ui.notify(`Opened ${latest.title} · ${url}`, "info");
-				} catch (error) {
-					ctx.ui.notify(`Could not open ${latest.title}: ${errorName(error)}`, "error");
-				}
-			},
+			handler: openLatest,
 		});
 	}
 
-	async function openGallery(ctx: ExtensionContext) {
+	async function openGallery(ctx: ExtensionContext, pane = false) {
 		const url = serverUrl(await store.ensureServer());
-		await openBrowser(url).catch(() => undefined);
-		ctx.ui.notify(`Artifact gallery · ${url}`, "info");
+		await openBrowser(url, pane).catch(() => undefined);
+		ctx.ui.notify(pane ? "Artifact gallery" : `Artifact gallery · ${url}`, "info");
 	}
 
 	pi.registerCommand("artifacts", {
-		description: "Open or manage artifacts. Subcommands: gallery, from [screen path], stop.",
+		description: "Open or manage artifacts. Subcommands: gallery, latest, open <id> [version], from [screen path], stop.",
 		handler: async (args, ctx) => {
-			const [what] = args.trim().split(/\s+/), value = args.trim().slice(what.length).trim();
+			const pane = /^pane(?:\s|$)/.test(args.trim());
+			args = args.trim().replace(/^pane(?:\s+|$)/, "");
+			const [what] = args.split(/\s+/), value = args.slice(what.length).trim();
 			try {
+				if (what === "latest") return openLatest(ctx, pane);
+				if (what === "open") {
+					const [id, n, extra] = value.split(/\s+/);
+					if (extra || (n && !/^[1-9]\d*$/.test(n))) refuse("Invalid page version.");
+					await openPage(store.readMeta(id), ctx, n ? Number(n) : undefined, true, pane);
+					return;
+				}
 				if (what === "from") {
 					const file = value || (await ctx.ui.input("Start from a real screen", "Screenshot or project UI source path"))?.trim();
 					if (!file) return;
 					const result = await execute({action:"from_screen", file_path:file}, ctx);
-					ctx.ui.notify(result.text, "info");
-					if (typeof result.details.url === "string") await openBrowser(result.details.url);
+					ctx.ui.notify(pane ? "Screen canvas" : result.text, "info");
+					if (typeof result.details.url === "string") await openBrowser(result.details.url, pane);
 					return;
 				}
 			} catch (error) { return ctx.ui.notify(`Artifacts: ${errorName(error)}`, "error"); }
@@ -838,7 +871,7 @@ export default function (pi: ExtensionAPI) {
 				await store.stopServer();
 				return ctx.ui.notify("The artifact server is stopped; it starts again when an artifact is opened or published.", "info");
 			}
-			if (args.trim() === "gallery") return openGallery(ctx);
+			if (args.trim() === "gallery") return openGallery(ctx, pane);
 			let everywhere = false;
 			for (;;) {
 				const all = store.list();
@@ -857,11 +890,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				const action = await ctx.ui.select(`${meta.title} · ${meta.kind} · v${meta.current}`, ["Open in the browser", meta.pinned ? "Unpin" : "Pin", "Delete", "Back"]);
 				try {
-					if (action === "Open in the browser") {
-						const url = serverUrl(await store.ensureServer(), meta.id);
-						await openBrowser(url);
-						return ctx.ui.notify(`Opened ${meta.title} · ${url}`, "info");
-					}
+					if (action === "Open in the browser") return await openPage(meta, ctx, undefined, false, pane);
 					if (action === "Pin" || action === "Unpin") store.setPinned(meta.id, action === "Pin");
 					if (action === "Delete" && (await ctx.ui.confirm("Delete artifact?", `"${meta.title}" and all of its versions`))) store.delete(meta.id);
 				} catch (error) {

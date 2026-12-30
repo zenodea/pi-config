@@ -50,7 +50,7 @@ import { unseen } from "./chat-act.ts";
 import { type Chat, EVERYONE, isOpen, MAIN, membersOf, nameOf, type State, type Thread } from "./chat.ts";
 import { NOTE_BOX, type NoteBox, Notes, type ReadTarget } from "./notes.ts";
 import { authorLine, badge, clipPicture, CodeBoxes, inked, MessageBody, type Paint } from "./message-body.ts";
-import { BODY_MARK, Reader } from "./reader.ts";
+import { BODY_MARK, GLUED, Reader } from "./reader.ts";
 import { COPIED_LABEL } from "./live.ts";
 import { shortcut } from "./shortcuts.ts";
 
@@ -62,6 +62,7 @@ export interface TypingBox extends Pick<Editor, "focused" | "getExpandedText" | 
 	startWriting?(): void;
 	release?(): void;
 	readWith?(target: ReadTarget): void;
+	fresh?(): TypingBox;
 }
 
 export interface Keys {
@@ -158,7 +159,7 @@ interface Said {
 /** How a picture's first line starts: the terminal draws it from that cell down over the rows that follow. */
 const PICTURE = "\x1b_G";
 const reader = new Reader();
-const notes = new Notes(reader);
+export type ChatDrafts = Map<string, { text: string; notes: Notes }>;
 const READ_MARGIN = 2;
 const MESSAGE_START = "\x1b]133;A\x07";
 const noteBox = () => (globalThis as any)[NOTE_BOX] as NoteBox | undefined;
@@ -173,7 +174,8 @@ export class ChatScreen implements Component, Focusable {
 	private readonly keys: Keys;
 	private readonly actions: ChatActions;
 	private readonly title: string;
-	private readonly drafts: Map<string, string>;
+	private readonly drafts: ChatDrafts;
+	private notes = new Notes(reader);
 	private readonly close: () => void;
 	/** The key that opened the screen, which also closes it. */
 	private readonly toggle: KeyId | undefined;
@@ -189,7 +191,8 @@ export class ChatScreen implements Component, Focusable {
 	private readonly pictureRows = new Map<string, { rows: number; height: number }>();
 	/** How high each picture is, in its own pixels. */
 	private readonly heights = new Map<string, number>();
-	private readonly input: TypingBox;
+	private input: TypingBox;
+	private readonly readTarget: ReadTarget;
 	private readonly viewport = new DraftViewport();
 	/** Where the columns were drawn last, for the mouse: what a click on a row of each picks, and what the wheel moves. */
 	private regions: { from: number; to: number; lines?: string[]; pick(row: number, twice: boolean): void; move(by: number): void }[] = [];
@@ -232,9 +235,10 @@ export class ChatScreen implements Component, Focusable {
 	private shift = { messages: 0, thread: 0 };
 	private layout: Partial<Record<Column, { plain: string[]; first: number; room: number; expand?: () => void }>> = {};
 	private columns = new Map<Column, { x: number; width: number }>();
+	private chipRow = -1;
 	private readingIn: Column | undefined;
 
-	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId, drafts = new Map<string, string>(), box?: TypingBox, dmId?: number) {
+	constructor(tui: Screen, theme: Paint, keys: Keys, actions: ChatActions, title: string, close: () => void, markdown: MarkdownTheme, toggle?: KeyId, drafts: ChatDrafts = new Map(), box?: TypingBox, threadId?: number) {
 		this.drafts = drafts;
 		this.input = box ?? new Editor(tui as TUI, { borderColor: text => text, selectList: getSelectListTheme() });
 		reader.stop();
@@ -242,10 +246,22 @@ export class ChatScreen implements Component, Focusable {
 			get active() {
 				return reader.active;
 			},
+			get jumping() { return !!reader.jump; },
 			read: (command, count) => this.readKey(command, count),
-			comment: () => this.commentHere(),
+			cancelSelection: () => reader.cancelSelection(),
 			stop: () => reader.stop(),
+			jumpKey: data => {
+				const column = this.readColumn();
+				if (!column) return reader.cancelJump();
+				this.layout[column]?.expand?.();
+				const laid = this.layout[column], at = this.columns.get(column);
+				if (!laid || !at) return reader.cancelJump();
+				this.readingIn = column;
+				reader.jumpKey(data, laid.plain, laid.first, laid.room, at.width);
+				return true;
+			},
 		};
+		this.readTarget = target;
 		this.input.readWith?.(target);
 		this.markdown = markdown;
 		this.toggle = toggle;
@@ -258,8 +274,12 @@ export class ChatScreen implements Component, Focusable {
 		this.chat = actions.read();
 		this.marks = actions.marks() ?? {};
 		this.refresh();
-		if (dmId !== undefined) {
-			this.pickPlace(this.places.findIndex(row => "dm" in row && row.dm.id === dmId), true);
+		if (threadId !== undefined) {
+			const thread = this.chat.find(threadId);
+			if (thread?.task) {
+				this.pickPlace(this.channelIndex(thread.channel), true);
+				this.pickMessage(this.stream().findIndex(post => post.id === threadId), true);
+			} else this.pickPlace(this.places.findIndex(row => "dm" in row && row.dm.id === threadId), true);
 			this.sync();
 			return;
 		}
@@ -267,10 +287,6 @@ export class ChatScreen implements Component, Focusable {
 		const now = Date.now();
 		const waiting = this.chat.threads.find((thread) => thread.task && this.chat.state(thread, now) === "blocked");
 		if (waiting) this.at = this.channelIndex(waiting.channel);
-	}
-
-	static hasPendingNotes(): boolean {
-		return notes.pending.length > 0;
 	}
 
 	get focused(): boolean {
@@ -321,7 +337,7 @@ export class ChatScreen implements Component, Focusable {
 
 	/** Take the chat as it is now, keeping what is open. */
 	refresh(): void {
-		const was = this.place;
+		let was = this.place;
 		const picked = this.message < 0 ? undefined : this.stream()[this.message]?.id;
 		this.chat = this.actions.read();
 		this.channels.clear();
@@ -329,8 +345,20 @@ export class ChatScreen implements Component, Focusable {
 		const dms = this.chat.threads.filter((thread) => thread.dm);
 		const mine = dms.filter((thread) => membersOf(thread).includes("you"));
 		const theirs = dms.filter((thread) => !membersOf(thread).includes("you"));
-		// A conversation that exists now is no draft any more.
-		if (this.draft && mine.some((thread) => membersOf(thread).includes(this.draft!))) this.draft = undefined;
+		// Delivery can finish while the next private message is already being typed.
+		for (const dm of mine) {
+			const name = membersOf(dm).find(member => member !== "you");
+			if (!name) continue;
+			const before = `to ${name}`, after = `@${dm.id}`;
+			if (this.writing === before) this.writing = after;
+			if ("draft" in was && was.draft === name) was = { dm };
+			const saved = this.drafts.get(before);
+			if (saved && !this.drafts.has(after)) {
+				this.drafts.set(after, saved);
+				this.drafts.delete(before);
+			}
+			if (name === this.draft) this.draft = undefined;
+		}
 		this.places = [
 			{ head: "Channels", makes: "channel" },
 			...[MAIN, ...this.chat.channels.keys()].map((channel) => ({ channel })),
@@ -450,13 +478,26 @@ export class ChatScreen implements Component, Focusable {
 		const now = closing ? undefined : this.target();
 		const entering = now !== this.writing;
 		if (entering) {
+			// A comment and its quote belong to the same destination as the draft.
+			reader.stop();
+			this.layout = {};
 			if (this.writing) {
-				const left = this.input.getExpandedText();
-				if (left.trim()) this.drafts.set(this.writing, left);
-				else this.drafts.delete(this.writing);
+				const text = this.input.getExpandedText();
+				if (text.trim() || this.notes.pending.length) this.drafts.set(this.writing, { text, notes: this.notes });
+			}
+			// setText is undoable in Pi. Neither undo stack, a pending Vim operation nor
+			// an in-flight dictation may follow a draft into another conversation.
+			if (!closing) {
+				const focused = this.input.focused;
+				this.input.release?.();
+				this.input = this.input.fresh?.() ?? new Editor(this.tui as TUI, { borderColor: text => text, selectList: getSelectListTheme() });
+				this.input.readWith?.(this.readTarget);
+				this.input.focused = focused;
 			}
 			this.writing = now;
-			this.input.setText(now ? this.drafts.get(now) ?? "" : "");
+			const saved = now ? this.drafts.get(now) : undefined;
+			this.notes = saved?.notes ?? new Notes(reader);
+			this.input.setText(saved?.text ?? "");
 			if (now) this.drafts.delete(now);
 			this.firstNew = undefined;
 		}
@@ -585,7 +626,7 @@ export class ChatScreen implements Component, Focusable {
 	private blocks(said: Said[], draw: (i: number) => string[], picked: number | undefined, width: number, room: number, column: Column, now: number, full = false): string[] {
 		// Each block has at least an author and a blank row. Outside this window nothing
 		// can reach the screen. Reading and annotations need absolute rows instead.
-		const all = full || reader.active || notes.list.length > 0;
+		const all = full || reader.active || !!reader.jump || this.notes.list.length > 0;
 		const anchor = picked ?? said.length;
 		const start = all ? 0 : Math.max(0, anchor - Math.ceil((room - Math.min(0, this.shift[column])) / 2));
 		const stop = all ? said.length : Math.min(said.length, anchor + Math.ceil((room + Math.max(0, this.shift[column])) / 2));
@@ -738,7 +779,8 @@ export class ChatScreen implements Component, Focusable {
 		const { theme } = this;
 		const edge = (text: string) => theme.fg(active ? "accent" : "borderMuted", text);
 		const space = Math.max(0, width - 2);
-		const copied = showCopy && this.copied && space > COPIED_LABEL.length ? theme.fg("success", COPIED_LABEL) : "";
+		if (active && reader.jump) label = reader.jump.hint;
+		const copied = showCopy && this.copied && !reader.jump && space > COPIED_LABEL.length ? theme.fg("success", COPIED_LABEL) : "";
 		const room = space - visibleWidth(copied);
 		const top = truncateToWidth(`─ ${label} `, room, "");
 		const inner = draftWidth(width);
@@ -841,7 +883,7 @@ export class ChatScreen implements Component, Focusable {
 		if (this.bodies.size > 400) {
 			for (const text of this.bodies.keys()) if (!this.usedBodies.has(text)) this.bodies.delete(text);
 		}
-		return lines.map(line => line.replaceAll(BODY_MARK, "").replace(BODY_ROW, ""));
+		return lines.map(line => line.replaceAll(BODY_MARK, "").replaceAll(GLUED, "").replace(BODY_ROW, ""));
 	}
 
 	private readColumn(): Column | undefined {
@@ -850,17 +892,18 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	private paintNotes(screen: string[]): string[] {
+		const { notes } = this;
 		const column = this.readColumn();
 		const laid = column && this.layout[column];
 		const at = column && this.columns.get(column);
-		if (!laid || !at || (!reader.active && !notes.list.length)) return screen;
+		if (!laid || !at || (!reader.active && !reader.jump && !notes.list.length)) return screen;
 		const theme = this.theme as any;
 		const editing = noteBox()?.editing(notes);
 		const frame = { rows: laid.plain, rect: { x: at.x, y: 2, width: at.width, height: laid.room }, top: laid.first, theme };
 		let out = notes.highlight(screen, frame);
 		if (reader.active && !editing) out = reader.paint(out, laid.plain, { rect: frame.rect }, laid.first, theme, (this.tui as any).getShowHardwareCursor?.() === true);
 		const hover = reader.active && reader.cursor && !editing ? notes.at(reader.cursor) : undefined;
-		return notes.decorate(out, frame, hover, editing);
+		return reader.paintJump(notes.decorate(out, frame, hover, editing), frame);
 	}
 
 	private readKey(command: string, count: number): boolean {
@@ -868,8 +911,17 @@ export class ChatScreen implements Component, Focusable {
 		if (column) this.layout[column]?.expand?.();
 		const laid = column && this.layout[column];
 		if (!column || !laid) return false;
+		if (command === "v" || command === "V") {
+			reader.visual(laid.plain);
+			return true;
+		}
+		if (command === "c") {
+			const note = this.notes.open(laid.plain);
+			if (note) noteBox()?.open(this.notes, note);
+			return true;
+		}
 		if (command === "y") {
-			this.copy(reader.text(laid.plain));
+			this.copy(reader.text(laid.plain, line => this.boxes.at(line)));
 			return true;
 		}
 		const starting = !reader.active || this.readingIn !== column;
@@ -886,17 +938,6 @@ export class ChatScreen implements Component, Focusable {
 		} else if (row < first + room / 4 || row >= first + (room * 3) / 4) first = Math.max(0, row - Math.floor(room / 2));
 		this.shift[column] += first - laid.first;
 		return true;
-	}
-
-	private commentHere(): void {
-		const column = this.readColumn();
-		const laid = column && this.layout[column];
-		if (!laid || !reader.cursor) return;
-		const existing = notes.at(reader.cursor, true);
-		const picked = existing ? undefined : reader.selection(laid.plain);
-		const note = existing ?? (picked && notes.open(picked.text, picked.spans));
-		if (!note) return;
-		noteBox()?.open(notes, note);
 	}
 
 	private draw(width: number): string[] {
@@ -940,7 +981,7 @@ export class ChatScreen implements Component, Focusable {
 		const room = height - 2 - people.length;
 		const first = Math.max(0, Math.min(this.at - Math.floor(room / 2), rows.length - room));
 		const sidebar = this.column(theme.bold(this.title), rows.slice(first), people, left, height);
-		const overThread = (from: number, to: number, owners: number[], lines: string[]) => ({ from, to, lines, pick: (row: number) => this.pickReply(owners[row] ?? -1), move: (by: number) => this.moveReply(by) });
+		const overThread = (from: number, to: number, owners: number[], lines: string[]) => ({ from, to, lines, pick: (row: number) => this.pickReply(owners[row] ?? -1), move: (by: number) => this.shift.thread += by });
 		this.regions = [{ from: 0, to: left, pick: (row) => void (row >= 0 && row < room && this.pickPlace(first + row, true)), move: (by) => this.movePlace(by) }];
 
 		// The names offered for a tag stand above the box that is being written in.
@@ -948,7 +989,14 @@ export class ChatScreen implements Component, Focusable {
 		this.offer = Math.max(0, Math.min(this.offer, offers.length - 1));
 		const offered = offers.length ? [`  ${offers.map((name, i) => (i === this.offer ? theme.bold(theme.fg("accent", `@${name}`)) : theme.fg("dim", `@${name}`))).join("  ")}`] : [];
 		const failed = this.note ? [`  ${theme.fg("error", this.note.split("\n")[0] ?? "")}`] : [];
-		if (notes.pending.length && this.side !== "channels" && !this.asking) offered.unshift(notes.chipLine(theme as any, width));
+		this.chipRow = -1;
+		const draftFoot = (typing: string[], label: string, width: number) => {
+			const before = [...typing, ...failed];
+			const chips = this.readColumn() && this.notes.pending.length ? [this.notes.chipLine(theme as any, width)] : [];
+			const foot = [...before, ...chips, ...offered, ...this.box(label, width, this.side !== "channels")];
+			if (chips.length) this.chipRow = Math.max(2, height - foot.length) + before.length;
+			return foot;
+		};
 
 		const rest = width - left - 3;
 		// Making something: the box asks for the channel's name, or for who the message is to.
@@ -971,7 +1019,7 @@ export class ChatScreen implements Component, Focusable {
 		// A direct message, or a thread with no room beside its channel, takes the middle.
 		if (thread && !beside) {
 			const head = thread.dm ? theme.bold(membersOf(thread).filter((name) => name !== "you").join(", ")) : this.threadHead(thread);
-			const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box(thread.dm ? "Message" : "Message thread", rest, this.side !== "channels")];
+			const foot = draftFoot(this.typing(this.chat.typingAt({ on: thread.id }, now)), thread.dm ? "Message" : "Message thread", rest);
 			const said = this.threadLines(thread, rest, Math.max(1, height - 2 - foot.length), now);
 			const middle = this.lit(this.column(head, said, foot, rest, height), left + 3, rest);
 			this.columns.set("thread", { x: left + 3, width: rest });
@@ -979,16 +1027,17 @@ export class ChatScreen implements Component, Focusable {
 			return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		}
 		const mid = beside ? Math.floor((rest - 3) * 0.56) : rest;
-		const middleFoot = [...this.typing(this.chat.typingAt({ channel }, now)), ...(beside ? [] : [...failed, ...offered]), ...this.box(`Message #${channel}`, mid, !beside && this.side !== "channels", !beside)];
+		const typing = this.typing(this.chat.typingAt({ channel }, now));
+		const middleFoot = beside ? [...typing, ...this.box(`Message #${channel}`, mid, false, false)] : draftFoot(typing, `Message #${channel}`, mid);
 		const stream = this.streamLines(mid, Math.max(1, height - 2 - middleFoot.length), now);
 		const inIt = this.chat.members(channel).filter((name) => name !== "you").map((name) => inked(theme, this.colorOf(name), name)).join("  ");
 		const middle = this.lit(this.column(`${theme.bold(`# ${channel}`)}${inIt ? `   ${inIt}` : ""}`, stream, middleFoot, mid, height), left + 3, mid);
 		const messages = this.owners;
 		this.columns.set("messages", { x: left + 3, width: mid });
-		this.regions.push({ from: left + 3, to: left + 3 + mid, lines: stream, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.moveMessage(by) });
+		this.regions.push({ from: left + 3, to: left + 3 + mid, lines: stream, pick: (row, twice) => this.pickMessage(messages[row] ?? -1, twice), move: (by) => this.shift.messages += by });
 		if (!beside || !thread) return sidebar.map((line, i) => `${line}${rule}${middle[i]}`);
 		const right = rest - 3 - mid;
-		const foot = [...this.typing(this.chat.typingAt({ on: thread.id }, now)), ...failed, ...offered, ...this.box("Message thread", right, true)];
+		const foot = draftFoot(this.typing(this.chat.typingAt({ on: thread.id }, now)), "Message thread", right);
 		const replies = this.threadLines(thread, right, Math.max(1, height - 2 - foot.length), now);
 		const beside_ = this.lit(this.column(this.threadHead(thread), replies, foot, right, height), left + 6 + mid, right);
 		this.columns.set("thread", { x: left + 6 + mid, width: right });
@@ -1076,11 +1125,7 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	private moveMessage(by: number): void {
-		// Scrolling a preview or the channel beside a thread does not open it.
-		if (this.side !== "messages") {
-			this.shift.messages += by;
-			return;
-		}
+		reader.stop();
 		this.message = this.step(this.message, by, this.stream().length);
 		this.reply = -1;
 		this.shift = { messages: 0, thread: 0 };
@@ -1090,6 +1135,7 @@ export class ChatScreen implements Component, Focusable {
 	private pickMessage(index: number, twice = false): void {
 		const thread = this.stream()[index];
 		if (!thread) return;
+		reader.stop();
 		const again = twice || (this.side === "messages" && this.message === index);
 		this.message = index;
 		this.side = again ? "thread" : "messages";
@@ -1098,10 +1144,7 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	private moveReply(by: number): void {
-		if (this.side !== "thread") {
-			this.shift.thread += by;
-			return;
-		}
+		reader.stop();
 		const thread = this.open();
 		if (!thread) return;
 		this.reply = this.step(this.reply, by, thread.replies.length + 1);
@@ -1110,6 +1153,7 @@ export class ChatScreen implements Component, Focusable {
 
 	private pickReply(index: number): void {
 		if (index < 0 || !this.open()) return;
+		reader.stop();
 		this.side = "thread";
 		this.reply = index;
 		this.shift.thread = 0;
@@ -1145,8 +1189,18 @@ export class ChatScreen implements Component, Focusable {
 		const region = this.regions.find((one) => event.x >= one.from && event.x < one.to);
 		if (!region) return undefined;
 		// The columns' rows start under their heading and the gap below it.
-		if (event.type === "wheel") region.move(Math.sign(event.wheelDelta ?? 0));
+		if (event.type === "wheel") region.move(region.lines ? event.wheelDelta ?? 0 : Math.sign(event.wheelDelta ?? 0));
 		else if (event.type === "click" && event.button === "left") {
+			const column = this.readColumn();
+			if (column && event.y === this.chipRow && region.from === this.columns.get(column)?.x) {
+				const note = this.notes.chipAt(event.x - region.from);
+				const laid = this.layout[column];
+				if (note) {
+					if (laid) this.shift[column] += this.notes.revealBy(note, laid.first, laid.room);
+					noteBox()?.open(this.notes, note);
+				}
+				return { handled: true, render: true };
+			}
 			const line = region.lines?.[event.y - 2] ?? "";
 			const code = this.boxes.at(line);
 			if (code !== undefined) this.copy(code);
@@ -1161,6 +1215,7 @@ export class ChatScreen implements Component, Focusable {
 			}
 		}
 		else return undefined;
+		if (reader.jump && this.readColumn() !== this.readingIn) reader.stop();
 		this.sync();
 		this.tui.requestRender();
 		return { handled: true };
@@ -1169,10 +1224,11 @@ export class ChatScreen implements Component, Focusable {
 	// ── keys ────────────────────────────────────────────────────────────────
 
 	/** Do something to the chat. It shows in the chat itself; only what could not be done is said. */
-	private async run(action: () => string | Promise<string>): Promise<void> {
+	private async run(action: () => string | Promise<string>, sent?: () => void): Promise<void> {
 		try {
 			const result = action();
 			if (result instanceof Promise) await result;
+			sent?.();
 		} catch (error) {
 			this.note = error instanceof Error ? error.message : String(error);
 		}
@@ -1196,18 +1252,18 @@ export class ChatScreen implements Component, Focusable {
 	private send(): void {
 		const typed = this.input.getExpandedText().trim();
 		const place = this.place;
+		const { notes } = this;
 		const ready = "draft" in place ? [] : notes.ready;
 		if ((!typed && !ready.length) || "fold" in place) return;
 		const thread = this.open();
 		this.input.setText("");
 		// The first message of a direct message makes the conversation.
 		if ("draft" in place) {
-			this.run(() => this.actions.dm(place.draft, typed));
+			this.run(() => this.actions.dm(place.draft, typed), () => notes.markSent([]));
 			return this.writeTo(place.draft);
 		}
 		const text = ready.length ? notes.compose(typed, ready) : typed;
-		notes.markSent(ready);
-		this.run(() => this.actions.say(text, thread?.id, thread || !("channel" in place) ? undefined : place.channel));
+		this.run(() => this.actions.say(text, thread?.id, thread || !("channel" in place) ? undefined : place.channel), () => notes.markSent(ready));
 		// What I said is the newest, and in view: nothing is picked.
 		if (thread) this.reply = -1;
 		else this.message = -1;
@@ -1230,6 +1286,7 @@ export class ChatScreen implements Component, Focusable {
 	}
 
 	private key(data: string): void {
+		if (reader.jump) return this.input.handleInput(data);
 		if (VOCAB && this.actions.vocab && matchesKey(data, VOCAB)) return this.actions.vocab();
 		const cancel = this.keys.matches(data, "tui.select.cancel");
 		const confirm = this.keys.matches(data, "tui.select.confirm");
@@ -1303,7 +1360,7 @@ export class ChatScreen implements Component, Focusable {
 				this.input.setText("");
 				this.run(() => this.actions.unblock(thread.id, option));
 			}
-		} else if (confirm && (typed || (this.side !== "channels" && notes.ready.length)) && !into) {
+		} else if (confirm && (typed || (this.side !== "channels" && this.notes.ready.length)) && !into) {
 			this.send();
 		} else if (thread && state === "blocked" && confirm && !thread.options.length) {
 			this.run(() => this.actions.unblock(thread.id));
@@ -1325,7 +1382,7 @@ export class ChatScreen implements Component, Focusable {
 			this.run(() => this.actions.cancel(thread.id));
 		} else if (thread && state && !isOpen(state) && matchesKey(data, "ctrl+r")) {
 			this.run(() => this.actions.reopen(thread.id));
-		} else if (thread && state === "blocked" && !typed && /^[1-9]$/.test(data) && thread.options[Number(data) - 1]) {
+		} else if (thread && state === "blocked" && !typed && !this.notes.pending.length && /^[1-9]$/.test(data) && thread.options[Number(data) - 1]) {
 			this.run(() => this.actions.unblock(thread.id, thread.options[Number(data) - 1]));
 		} else if (this.side !== "channels") {
 			// Among the channels there is nothing to write in: going into one comes first.

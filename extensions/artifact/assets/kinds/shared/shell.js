@@ -159,8 +159,9 @@
           <button id="open-chat">Open Pi chat</button><button id="rename">Rename artifact</button><button id="duplicate">Duplicate artifact</button>
           <button id="comment" aria-expanded="false" aria-controls="comments-drawer">Show comment list</button><button id="toggle-pins" aria-pressed="false">Show pins</button><button id="add-pin" aria-pressed="false">Pin comments</button>
           <div class="version-heading" id="version-heading">Version history</div><div class="version-list" id="versions" role="group" aria-labelledby="version-heading"></div>
-          <div class="version-actions" id="restore-actions" hidden><button id="restore">Restore this version…</button></div><button id="delete" class="danger">Delete artifact</button>
-        </div></details><span class="readonly" id="readonly" hidden>Read-only version</span><span class="grow"></span>
+          <button id="delete" class="danger">Delete artifact</button>
+        </div></details><span class="readonly" id="readonly" hidden>Read-only version</span>
+        <button id="latest" hidden>View latest</button><button id="restore" hidden>Restore this version…</button><span class="grow"></span>
         <button class="icon-action" id="annotate" aria-label="Annotate" aria-pressed="false" title="${kind === 'document' ? 'Annotate · Select text, or Ctrl-click a block' : 'Annotate'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H6a2 2 0 0 0-2 2v13l4-3h6a2 2 0 0 0 2-2v-1M12 12l1-3 6.5-6.5a1.6 1.6 0 0 1 2.2 2.2L15 11z"/></svg></button><button id="edit" aria-pressed="false">Edit text</button><output id="edit-status" class="pi-editor-status" aria-live="polite" hidden></output>
         <button class="icon-action" id="tweaks" aria-label="Tweaks" title="Tweaks" aria-expanded="false" aria-controls="tweaks-drawer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h11m4 0h3"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg></button>
         <details class="menu zoom"><summary aria-label="Zoom"><output id="zoom">100%</output></summary><div class="popup"><button id="fit">Fit</button><button id="actual">100%</button><button id="zoom-out">Zoom out</button><button id="zoom-in">Zoom in</button></div></details>
@@ -214,7 +215,7 @@
   $('stage').append(iframe, opening);
   function revealView(state = 'true') {
     if (signal.aborted) return;
-    if (!initial.signal.aborted && state === 'true') fetch(current + '_opened', {method:'POST', keepalive:true}).catch(() => {});
+    if (!readOnly && !initial.signal.aborted && state === 'true') fetch(current + '_opened', {method:'POST', keepalive:true}).catch(() => {});
     initial.abort(); opening.remove(); iframe.inert = false;
     document.documentElement.dataset.piViewReady = state;
   }
@@ -222,7 +223,8 @@
     if (signal.aborted) return;
     $('title').textContent = $('title').title = iframe.title = runtime.artifact.title;
     document.title = `${runtime.artifact.title} · Pi artifacts`;
-    $('readonly').hidden = !readOnly;
+    $('latest').hidden = $('readonly').hidden = !readOnly;
+    $('restore').hidden = true;
     if (readOnly) $('readonly').textContent = `Read-only version ${runtime.artifact.version}`;
     $('open-chat').hidden = !runtime.artifact.owner;
     $('rename').hidden = $('duplicate').hidden = $('delete').hidden = $('add-pin').hidden = readOnly;
@@ -325,7 +327,6 @@
       for (const link of $('versions').children) {
         if (link.dataset.version === String(shown)) link.setAttribute('aria-current','page'); else link.removeAttribute('aria-current');
       }
-      $('restore-actions').hidden=!readOnly || Number($('versions').firstElementChild?.dataset.version)===shown;
       safely(versions)(); schedule();
     } catch(error) {
       if (!signal.aborted) { if (fromHistory) history.replaceState(history.state,'',displayedURL); notice(error.message || 'Could not switch versions.'); }
@@ -338,7 +339,7 @@
     e.preventDefault();
     await switchView(link.href);
   }));
-  let renderedVersions;
+  let renderedVersions, latestVersion;
   async function versions() {
     const ticket = ++versionsTicket;
     const entries = await runtime.versions.list();
@@ -365,13 +366,21 @@
     for (const link of menu.children) {
       if (link.dataset.version === String(shown)) link.setAttribute('aria-current','page'); else link.removeAttribute('aria-current');
     }
-    $('restore-actions').hidden = !readOnly || shown === entries.at(-1)?.n;
+    latestVersion = entries.at(-1)?.n;
+    $('restore').hidden = !readOnly || !(shown < latestVersion);
     if ($('title').parentElement.open) alignMenu($('title').parentElement);
     if (focused !== undefined) [...menu.children].find(link => link.dataset.version === focused)?.focus();
   }
+  action('latest', () => switchView(historyUrl(current)));
   action('restore', async () => {
-    if (!readOnly || !confirm(`Restore version ${shown} as a new current version?`) || !await flushEdits()) return;
-    await runtime.versions.restore(shown); await switchView(historyUrl(current));
+    const source = runtime, expected = latestVersion;
+    if (!readOnly || $('restore').disabled || !confirm(`Restore version ${shown} as a new current version?`)) return;
+    $('restore').disabled = true;
+    try {
+      if (!await flushEdits() || source !== runtime) return;
+      await source.versions.restore(shown, expected);
+      await switchView(historyUrl(current));
+    } finally { $('restore').disabled = false; }
   });
   safely(versions)();
 

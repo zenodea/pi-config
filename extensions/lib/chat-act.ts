@@ -145,7 +145,7 @@ export function describe(chat: Chat, thread: Thread, now: number): string {
 				.join(", ")}`;
 		}
 		if (thread.outcome && (state === "completed" || state === "failed")) out += `\n${state === "completed" ? "Result" : "Reason"}: ${thread.outcome}`;
-		if (thread.choice) out += `\nDecided: ${thread.choice} (asked: ${thread.outcome})`;
+		if (thread.choice) out += `\nDecided: ${thread.choice} (asked: ${thread.question ?? thread.outcome})`;
 		if (thread.failures > 0) out += `\nFailed ${thread.failures} time${thread.failures === 1 ? "" : "s"}`;
 	}
 	if (thread.text) out += `\n\n${thread.text}`;
@@ -158,8 +158,8 @@ function workerNotice(thread: Thread, by: string): string {
 	const text = thread.task ? thread.outcome : thread.text;
 	if (text.length <= 800 || by === "you" || worker?.outcome !== "succeeded") return text;
 	// A successful review can still be telling us not to merge. “No merge blockers” isn't a warning.
-	const warnings = text.replace(/\b(?:(?:no|not(?: a)?) (?:new )?(?:(?:merge|code|release|integration) )?blockers?|blockers?: none)\b/gi, "");
-	if (/\?|\b(?:blocked|blockers?|decisions?|do not (?:merge|deploy|ship)|hold release)\b/i.test(warnings)) return text;
+	const warnings = text.replace(/[*_`]/g, "").replace(/\b(?:(?:no|not(?: a)?) (?:new )?(?:(?:merge|code|release|integration) )?blockers?|blockers?: none)\b/gi, "");
+	if (/[?？]|\b(?:warnings?|blocked|blockers?|decisions?|hold release|(?:don['’]t|cannot|not)(?: safe to| be)? (?:merge[ds]?|deploy(?:ed)?|ship(?:ped)?)|(?:tests?|checks?|builds?) fail(?:s|ed|ing)?)\b/i.test(warnings)) return text;
 	// “A failed write” in the analysis isn't a failed assignment. Keep explicit failed checks whole.
 	if (/\bfailed\b/i.test(worker.checks ?? "") || /^[ \t*#-]*(?:failed\b|(?:result|verdict|outcome):.*\bfailed\b)/im.test(text)) return text;
 
@@ -176,7 +176,7 @@ function workerNotice(thread: Thread, by: string): string {
 	const observed = worker.observed ? text.slice(text.lastIndexOf("\n")) : "";
 	const body = text.slice(0, text.length - observed.length).replace(/^\W*outcome\W+succeeded[.* \t]*\r?\n/i, "").trim();
 	// Checks and caveats can span several lines. Keep everything from the first such heading.
-	const tail = body.search(/^[ \t*#-]*(?:checks?|open|risks?)\**[ \t]*(?::|$)/im);
+	const tail = body.search(/^[ \t*#-]*(?:checks?|open|risks?|caveats?)\**[ \t]*(?::|$)/im);
 	if (tail === 0) return text;
 	const result = tail < 0 ? body : body.slice(0, tail).trimEnd();
 	const lead = worker.result ? result.split("\n", 1)[0]! : result;
@@ -194,7 +194,7 @@ export function announce(chat: Chat, event: ChatEvent, now: number): string | un
 	if (event.type === "gone") {
 		if (event.lost !== true) return undefined;
 		const held = chat.threads.filter((one) => one.base === "claimed" && nameOf(one.holder ?? "") === event.name).map((one) => `#${one.id} ${one.title}`);
-		return `[chat] The tab of ${String(event.name)} is gone. It was at work and did not report.${held.length ? ` It held ${held.join(", ")}.` : ""}`;
+		return `[chat] Worker ${String(event.name)} exited. It was at work and did not report.${held.length ? ` It held ${held.join(", ")}.` : ""}`;
 	}
 	const thread = chat.find(Number(event.id ?? event.on ?? event.task));
 	if (!thread) return undefined;
@@ -209,6 +209,8 @@ export function announce(chat: Chat, event: ChatEvent, now: number): string | un
 		case "lapse":
 			return `[chat #${thread.id} is free again${where}] ${thread.title}\n${typeof event.holder === "string" && event.holder ? event.holder : "Its holder"} claimed it and was not heard from for ${Math.round(LEASE_MS / 60_000)} minutes.`;
 		case "offer":
+			if (event.claimed && !thread.dispatch) return `[chat #${thread.id} task from ${thread.by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}\nYou already hold this task. Use chat complete, id ${thread.id}, with an outcome and result.`;
+			if (event.claimed) return `[chat #${thread.id} task from ${thread.by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}\nAlready claimed for you. Complete #${thread.id} with an outcome and result, or start your final answer with Outcome: succeeded or Outcome: failed.`;
 			return `[chat #${thread.id} task from ${thread.by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}\nIt is for you and nobody has taken it. Claim it before you work on it: chat claim, id ${thread.id}.`;
 		case "task":
 			return `[chat #${thread.id} task from ${by}${to}${where}] ${thread.title}${thread.text ? `\n${thread.text}` : ""}${thread.to.length ? `\nClaim it before you work on it: chat claim, id ${thread.id}.` : ""}`;
@@ -256,11 +258,15 @@ function tell(chat: Chat, me: Who, channel: string, tags: string[]): { to: strin
 }
 
 /** Everything but wait, as one locked change: what it says, and what it said to whom. Throws with the reason when the action cannot be done. */
-function perform(file: string, me: Who, person: boolean, params: ChatCall) {
+function perform(file: string, me: Who, person: boolean, params: ChatCall, signal?: AbortSignal) {
 	return change(file, (chat, add, now) => {
+		signal?.throwIfAborted();
+		const block = process.env.PI_WORKER_ID;
+		const worker = chat.agents.get(me.name);
+		if (!person && block && (worker?.block !== block || worker.gone)) throw new Error("This worker was closed or replaced. Its chat actions are no longer valid.");
 		const sent: Sent[] = [];
 		const record = (type: string, fields: ChatEvent) => add({ type, by: me.id, at: now, ...fields });
-		const holds = (thread: Thread) => thread.base === "claimed" && chat.nameNow(nameOf(thread.holder ?? "")) === me.name;
+		const holds = (thread: Thread) => chat.holds(thread, me, process.env.PI_WORKER_ID);
 		const inChannel = (channel: string) => person || chat.isIn(channel, me.name);
 		const thread = () => {
 			if (params.id === undefined) throw new Error("id is required");
@@ -292,8 +298,10 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 			const id = chat.nextId();
 			const to = names(item.to);
 			// For several agents, one that is free is told; the others take it when they finish.
-			const tell = chat.offerTo(to);
+			const waiting = item.needs.some(id => chat.find(id)?.base !== "completed");
+			const tell = waiting ? [] : chat.offerTo(to);
 			record("task", { id, title: item.title, ...inside(where), ...(item.text ? { text: item.text } : {}), ...(item.needs.length ? { needs: item.needs } : {}), ...(to.length ? { to } : {}), ...(tell.length < to.length ? { tell } : {}) });
+			if (waiting) return id;
 			if (tell.length < to.length) offers.push(`#${id}: ${tell.length ? `told to ${tell.join(", ")}` : "all it is for are at work"}; the others take it when they finish.`);
 			// Who made the task knows it reached its agent, and does not send it again as a message.
 			else {
@@ -313,6 +321,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 				case "read": {
 					if (params.id === undefined) return list(chat, now, params.state === "all", me, person, params.channel ? channel() : undefined);
 					const found = thread();
+					if (found.dm && !person && !isMember(me, found)) throw new Error("Only members can read this direct message.");
 					return [describe(chat, found, now), ...(found.previousResults ?? [])].join("\n\n");
 				}
 				case "say": {
@@ -372,7 +381,7 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 					const adding = names(params.to);
 					const existing = chat.channels.get(name);
 					if (!existing) {
-						if (RESERVED.includes(name) || chat.agents.has(name)) throw new Error(`${name} is a tag or an agent's name. Pick another name for the channel.`);
+						if (RESERVED.includes(name) || chat.agents.has(name) || chat.reserved(name)) throw new Error(`${name} is a tag or an agent's name. Pick another name for the channel.`);
 						const members = [...new Set([me.name, ...adding])];
 						record("channel", { name, members });
 						return `Made #${name} with ${members.join(", ")}.`;
@@ -438,8 +447,9 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 					const ready = chat.threads.filter((candidate) => candidate.task && chat.state(candidate, now) === "ready" && inChannel(candidate.channel));
 					const found = params.id !== undefined ? task() : (ready.find((candidate) => isFor(me, candidate.to)) ?? ready.find((candidate) => !candidate.to.length));
 					if (!found) return "No task is ready for you.";
+					if (found.dispatch && !found.told.length) throw new Error(`#${found.id} is reserved for dispatch.`);
 					const state = chat.state(found, now);
-					if (holds(found) && (state === "claimed" || state === "paused")) {
+					if ((state === "claimed" || state === "paused") && chat.nameNow(nameOf(found.holder ?? "")) === me.name) {
 						if (found.holder === me.id) return `You already hold #${found.id}.`;
 						record("claim", { task: found.id, epoch: found.epoch + 1, until: now + LEASE_MS });
 						return `Claimed #${found.id} ${found.title} again: ${found.holder} was you in an earlier session.\n\n${describe(chat, found, now)}`;
@@ -492,6 +502,9 @@ function perform(file: string, me: Who, person: boolean, params: ChatCall) {
 					const found = task();
 					if (!person && found.by !== me.id) throw new Error(`Only #${found.id}'s author (${found.by}) or a person can ${action} it`);
 					const state = chat.state(found, now);
+					if (action === "reopen" && found.dispatch && !found.told.length) throw new Error(`#${found.id} never started. Start a fresh batch instead.`);
+					const used = action === "reopen" && chat.threads.find(t => t.dispatch && t.needs.includes(found.id) && (t.base === "claimed" || t.told.length));
+					if (used) throw new Error(`#${found.id} was already supplied to #${used.id}. Start a fresh batch instead.`);
 					const allowed = action === "unblock" ? state === "blocked" : action === "reopen" ? !isOpen(state) : state !== "completed" && state !== "canceled";
 					if (!allowed) throw new Error(`#${found.id} is ${state}, so it cannot be ${action === "cancel" ? "cancel" : action}ed`);
 					if (action === "unblock" && found.options.length) {
@@ -526,8 +539,8 @@ export function act(file: string, me: Who, person: boolean, params: ChatCall) {
  * One call on the chat, with its receipts: after saying something that tells someone, wait a moment for
  * them to say they have it. An agent at work in another harness, or one that is closed, has not by then.
  */
-export async function actConfirmed(file: string, me: Who, person: boolean, params: ChatCall): Promise<string> {
-	const { text, sent } = await perform(file, me, person, params);
+export async function actConfirmed(file: string, me: Who, person: boolean, params: ChatCall, signal?: AbortSignal): Promise<string> {
+	const { text, sent } = await perform(file, me, person, params, signal);
 	const asked = sent.map((one) => ({ seq: one.seq, to: one.to.filter((name) => name !== "you") })).filter((one) => one.to.length);
 	if (!asked.length) return text;
 	const started = Date.now();
@@ -548,12 +561,14 @@ export async function wait(file: string, me: Who, params: ChatCall, signal: Abor
 	const started = Date.now();
 	let seenReplies: number | undefined;
 	let seenState: State | undefined;
+	let since: number | undefined;
 	for (;;) {
 		const chat = readChat(file);
 		const now = Date.now();
 		if (params.id !== undefined) {
 			const thread = chat.find(params.id);
 			if (!thread) throw new Error(`There is no #${params.id} in the chat`);
+			if (thread.dm && !isMember(me, thread)) throw new Error("Only members can read this direct message.");
 			const state = chat.state(thread, now);
 			seenReplies ??= thread.replies.length;
 			seenState ??= state;
@@ -564,6 +579,8 @@ export async function wait(file: string, me: Who, params: ChatCall, signal: Abor
 			const ready = chat.threads.find((thread) => thread.task && chat.state(thread, now) === "ready" && chat.isIn(thread.channel, me.name) && (!thread.to.length || isFor(me, thread.to)));
 			if (ready) return `Ready for you:\n\n${describe(chat, ready, now)}`;
 		}
+		since ??= chat.seq;
+		if (chat.hasMail(me, since)) return "A new chat message is waiting for you.";
 		if (now - started >= seconds * 1000) return `Nothing changed in ${seconds} seconds.`;
 		await new Promise((resolve) => setTimeout(resolve, 1000));
 		if (signal?.aborted) throw new Error("The wait was cancelled.");

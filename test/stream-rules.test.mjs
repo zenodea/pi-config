@@ -107,6 +107,7 @@ function setup(t, trusted = true) {
 	process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
 	const global = join(dir, "agent/rules"), project = join(dir, ".pi/rules");
 	for (const path of [global, project]) mkdirSync(path, { recursive: true });
+	if (trusted) writeFileSync(join(dir, "agent/trust.json"), JSON.stringify({ [dir]: true }));
 	t.after(() => {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
 		rmSync(dir, { recursive: true, force: true });

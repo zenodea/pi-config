@@ -10,10 +10,10 @@
  *   insert      i a I A o O
  *   select      v / V, then motions, text objects or o; y d x c s ~ u U J p act on it
  *   transcript  ctrl+u / ctrl+d half page, ctrl+b / ctrl+f page, ctrl+y / ctrl+e line
- *   reading     (label READING) [ ] { } enter even with a draft; with an empty prompt any reading motion enters.
+ *   reading     f jumps to a visible character. [ ] { } enter even with a draft; with an empty prompt any reading motion enters.
  *               A cursor walks the transcript and lights up the sentence or table cell under it (lib/reader.ts):
  *               h j k l move   [ ] sentences   { } paragraphs   ( ) messages
- *               gg G first / last   0 $ line   y copy what is lit   c comment on it   Escape hide
+ *               gg G first / last   0 $ line   v/V select a range   y copy   c comment   Escape clear, then hide
  *   voice       alt+v, or space in normal mode (voice/): what I say lands at the cursor while the label says LISTEN
  * Also: the terminal cursor's shape shows the mode, pi's working indicator sits on
  * the top border, footer.ts's status line is drawn into the bottom border, and the
@@ -23,15 +23,18 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteProvider, getKeybindings, type KeyId, matchesKey, type OverlayHandle, type OverlayOptions, type SelectList, truncateToWidth, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { CHECK_DRAFTS, draftPaste, DraftViewport, draftWidth } from "./lib/draft-box.ts";
-import { COPIED_LABEL, COPY_TRANSCRIPT, liveTheme, transcript } from "./lib/live.ts";
+import { clearFiles, DraftFiles, filePaste, fileView, sourceColumn } from "./lib/file-chips.ts";
+import { COPIED_LABEL, COPY_TRANSCRIPT, liveTheme, transcript, type Transcript } from "./lib/live.ts";
+import { onTranscriptPaint } from "./lib/transcript-paint.ts";
 import type { TypingBox } from "./lib/chat-screen.ts";
-import { chip, noteInk, type Editing, NOTE_BOX, type Note, Notes, type ReadTarget } from "./lib/notes.ts";
-import { BODY_MARK, paintColumns, Reader, SKIP_MARK } from "./lib/reader.ts";
+import { transcriptCode } from "./lib/message-body.ts";
+import { chip, noteInk, type Editing, MAX_NOTE_WIDTH, NOTE_BOX, type Note, Notes, type ReadTarget } from "./lib/notes.ts";
+import { paintColumns, Reader } from "./lib/reader.ts";
 import { STATUS_LINE, type StatusHit } from "./lib/status-line.ts";
 import { takeBackOnEscape } from "./lib/take-back.ts";
-import { dismissTranscriptSelectionOnAction } from "./lib/transient-selection.ts";
+import { watchTranscriptInput } from "./lib/transient-selection.ts";
 import { highlightSlashRow, slashAtCursor, slashCompletion } from "./lib/slash-completion.ts";
-import { type Find, firstNonBlank, lastChar, lineEnd, lineStart, motion, type Range, type Target, textObject, toLineCol, toOffset } from "./lib/vim.ts";
+import { characters, type Find, firstNonBlank, lastChar, lineEnd, lineStart, type Range, type Target, toLineCol, toOffset } from "./lib/vim.ts";
 
 const reader = new Reader();
 const notes = new Notes(reader);
@@ -51,7 +54,7 @@ const CURSOR_SHAPE_RESET = "\x1b[0 q";
 const UP = "\x1b[A";
 const DOWN = "\x1b[B";
 
-const MODE_LABEL = { insert: " INSERT ", normal: " NORMAL ", visual: " VISUAL ", vline: " V-LINE ", reading: " READING ", listening: " LISTEN " };
+const MODE_LABEL = { insert: " INSERT ", normal: " NORMAL ", visual: " VISUAL ", vline: " V-LINE ", reading: " READING ", search: " SEARCH ", listening: " LISTEN " };
 // Theme colours each mode's label may be filled with, first choice first. A choice that
 // looks the same as NORMAL's accent is skipped, so the modes never share a colour.
 const MODE_COLORS = {
@@ -60,6 +63,7 @@ const MODE_COLORS = {
 	visual: ["syntaxKeyword", "error"],
 	vline: ["syntaxKeyword", "error"],
 	reading: ["syntaxFunction", "syntaxNumber"],
+	search: ["warning", "syntaxNumber"],
 	listening: ["error", "warning"],
 } as const;
 
@@ -76,14 +80,19 @@ const SCROLLS: [key: KeyId, pages: number, lines: number][] = [
 	["ctrl+e", 0, 1],
 ];
 
-// READING and LISTEN are only labels: normal mode while the reading cursor is out, and
-// any mode while voice/ is on.
-type Mode = Exclude<keyof typeof MODE_LABEL, "reading" | "listening">;
+// Like Pi's fullscreen page keys and Rip, leave four rows of overlap on a full page.
+function pageRows(pages: number, height: number): number {
+	return Math.sign(pages) * Math.max(1, Math.abs(pages) === 1 ? height - 4 : Math.floor(height / 2));
+}
+
+// Reading, search and listening are labels, not separate Vim modes.
+type Mode = Exclude<keyof typeof MODE_LABEL, "reading" | "search" | "listening">;
 type Snapshot = { text: string; pos: number };
 type Change = { keys: string; typed: string[] };
 
 class ModalEditor extends CustomEditor {
 	takeBack?: () => boolean;
+	idle?: () => boolean;
 	private submitted?: { prompt: string; restore: () => string };
 	captureDraft(prompt: string): (() => string) | undefined {
 		const sent = this.submitted;
@@ -96,9 +105,25 @@ class ModalEditor extends CustomEditor {
 		get active() {
 			return reader.active;
 		},
+		get jumping() { return !!reader.jump; },
 		read: (command, count) => this.read(command, count),
-		comment: () => this.comment(),
-		stop: () => reader.stop(),
+		cancelSelection: () => reader.cancelSelection(),
+		stop: () => {
+			if (reader.active) {
+				// Release the hold without moving: Pi resumes following only at the end.
+				const view = (this.tui as any).getPrimaryScrollView?.();
+				view?.scrollTo(view.scrollTop);
+			}
+			reader.stop();
+		},
+		jumpKey: data => {
+			const found = transcript(this.tui);
+			if (!found?.box.rect) return reader.cancelJump();
+			const { rows, view, box } = found;
+			const width = view.getContentWidth?.(box.rect.width) ?? box.rect.width;
+			if (reader.jumpKey(data, rows, view.scrollTop, view.viewportHeight, width)) view.scrollTo(view.scrollTop, { disableFollow: true });
+			return true;
+		},
 	};
 	protected mode: Mode = "normal";
 	private keys = "";
@@ -119,6 +144,10 @@ class ModalEditor extends CustomEditor {
 	// plain text; `mute` waits for a phrase that was cut off to settle.
 	private heard: { at: number; text: string; dim: number; skip: number; mute: boolean } | undefined;
 
+	private chars(t: string) {
+		return characters(t, /[^\x00-\x7f]|\[paste #/.test(t) ? (this as any).segment(t, "grapheme") : undefined);
+	}
+
 	// The cursor as an offset into the text.
 	private get pos(): number {
 		const { line, col } = this.getCursor();
@@ -129,7 +158,7 @@ class ModalEditor extends CustomEditor {
 	private place(pos: number): void {
 		const t = this.getText();
 		pos = Math.max(0, Math.min(pos, t.length));
-		if (this.mode !== "insert") pos = Math.min(pos, lastChar(t, pos));
+		if (this.mode !== "insert") pos = this.chars(t).step(Math.min(pos, lastChar(t, pos)));
 		const { line, col } = toLineCol(t, pos);
 		const state = (this as any).state;
 		state.cursorLine = line;
@@ -142,7 +171,7 @@ class ModalEditor extends CustomEditor {
 	private parentList?: SelectList;
 
 	override get capturesViewportInput(): boolean {
-		return !!this.parentList || super.capturesViewportInput;
+		return !!this.reading?.jumping || !!this.parentList || super.capturesViewportInput;
 	}
 
 	private descend(): void {
@@ -162,9 +191,11 @@ class ModalEditor extends CustomEditor {
 		});
 	}
 
+	private attachments = new DraftFiles();
+	cwd = process.cwd();
 	override setAutocompleteProvider(provider: AutocompleteProvider): void {
 		this.parentList = undefined;
-		super.setAutocompleteProvider(slashCompletion(provider, () => this.descend()));
+		super.setAutocompleteProvider(slashCompletion(provider, () => this.descend(), this.cwd, this.attachments));
 		// pi-tui reserves '/' and strips it from provider.triggerCharacters. Extend its
 		// per-editor matcher so typing and backspacing use the normal menu lifecycle.
 		const editor = this as any;
@@ -174,7 +205,28 @@ class ModalEditor extends CustomEditor {
 		}
 	}
 
+	private pastedFiles(text: string, clipboard: boolean): string | undefined {
+		if (!this.reads || /^\s*!/.test(this.getText())) return;
+		const { line, col } = this.getCursor();
+		const row = this.getLines()[line] ?? "";
+		this.attachments.sync(this.getText());
+		return filePaste(text, row.slice(0, col), row.slice(col), clipboard, this.attachments, this.pos);
+	}
+
+	override setText(text: string): void {
+		this.attachments.sync("");
+		super.setText(text);
+	}
+
+	override insertTextAtCursor(text: string): void {
+		super.insertTextAtCursor(this.pastedFiles(text, true) ?? text);
+	}
+
 	protected base(data: string): void {
+		if (this.reads && notes.pending.length && !this.getText() && kit?.kb.matches(data, "app.exit")) return;
+		const paste = draftPaste(data);
+		const files = paste && this.pastedFiles(paste, false);
+		if (files) return super.insertTextAtCursor(files);
 		super.handleInput(data);
 	}
 
@@ -183,7 +235,7 @@ class ModalEditor extends CustomEditor {
 		const editor = this as any;
 		const pastes = new Map(editor.pastes ?? []);
 		const counter = editor.pasteCounter;
-		this.setText(text);
+		super.setText(text);
 		for (const [id, paste] of pastes) editor.pastes?.set(id, paste);
 		if (counter !== undefined) editor.pasteCounter = counter;
 	}
@@ -258,7 +310,7 @@ class ModalEditor extends CustomEditor {
 		if (h.mute) return;
 		const said = [words.done.slice(h.skip).trim(), words.guess].filter(Boolean).join(" ");
 		if (!said && !h.text) return;
-		const at = h.text ? h.at : this.mode === "insert" || !t ? this.pos : this.pos + 1;
+		const at = h.text ? h.at : this.mode === "insert" || !t ? this.pos : this.chars(t).step(this.pos, 1);
 		if (!h.text) this.snapshot();
 		const text = said && (at > 0 && !/\s/.test(t[at - 1]!) ? " " : "") + said;
 		this.write(t.slice(0, at) + text + t.slice(at + h.text.length));
@@ -272,7 +324,7 @@ class ModalEditor extends CustomEditor {
 	private selected(): Range {
 		const t = this.getText();
 		const [a, b] = [Math.min(this.anchor, this.pos), Math.max(this.anchor, this.pos)];
-		return this.mode === "vline" ? [lineStart(t, a), lineEnd(t, b), true] : [a, Math.min(t.length, b + 1)];
+		return this.mode === "vline" ? [lineStart(t, a), lineEnd(t, b), true] : [a, this.chars(t).step(b, 1)];
 	}
 
 	// count whole lines from the cursor's line.
@@ -288,9 +340,9 @@ class ModalEditor extends CustomEditor {
 		const t = this.getText();
 		const p = this.pos;
 		// cw on a word acts like ce: the space after it stays.
-		if (op === "c" && /^[wW]$/.test(key) && !/\s/.test(t[p] ?? " ")) target = motion(t, p, key === "w" ? "e" : "E", count, false, 0)!;
+		if (op === "c" && /^[wW]$/.test(key) && !/\s/.test(t[p] ?? " ")) target = this.chars(t).motion(p, key === "w" ? "e" : "E", count, false, 0)!;
 		let [from, to] = p <= target.pos ? [p, target.pos] : [target.pos, p];
-		if (target.inclusive) to++;
+		if (target.inclusive) to = this.chars(t).step(to, 1);
 		// dw on a line's last word stops at the line end.
 		if (/^[wW]$/.test(key) && to > lineEnd(t, from)) to = lineEnd(t, from);
 		return [from, to, target.linewise];
@@ -302,7 +354,7 @@ class ModalEditor extends CustomEditor {
 		const text = t.slice(from, to) + (linewise ? "\n" : "");
 		this.register = { text, linewise: !!linewise };
 		if (op === "y") {
-			(this.tui as any).copyTextToClipboard?.(text);
+			(this.tui as any).copyTextToClipboard?.((this as any).expandPasteMarkers(text));
 			return this.place(linewise ? this.pos : from);
 		}
 		// Deleting whole lines takes a newline with them; changing them leaves an empty line.
@@ -330,7 +382,7 @@ class ModalEditor extends CustomEditor {
 			const next = t.slice(0, at) + added + t.slice(at);
 			return this.change(next, firstNonBlank(next, before ? at : at + 1), keys);
 		}
-		const at = before ? p : Math.min(p + 1, lineEnd(t, p));
+		const at = before ? p : Math.min(this.chars(t).step(p, 1), lineEnd(t, p));
 		this.change(t.slice(0, at) + body + t.slice(at), at + body.length - 1, keys);
 	}
 
@@ -339,7 +391,8 @@ class ModalEditor extends CustomEditor {
 		const t = this.getText();
 		const flip = (ch: string) => (ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase());
 		const part = t.slice(from, to);
-		const cased = how === "u" ? part.toLowerCase() : how === "U" ? part.toUpperCase() : [...part].map(flip).join("");
+		const cased = [...(this as any).segment(part, "grapheme")].map(({ segment: ch }) =>
+			ch.startsWith("[paste #") ? ch : how === "u" ? ch.toLowerCase() : how === "U" ? ch.toUpperCase() : flip(ch)).join("");
 		this.change(t.slice(0, from) + cased + t.slice(to), how === "~" && keys ? to : from, keys);
 	}
 
@@ -355,7 +408,7 @@ class ModalEditor extends CustomEditor {
 		if (target.find) this.lastFind = target.find;
 		this.place(target.pos);
 		if (key === "$") this.goal = Number.POSITIVE_INFINITY;
-		else if (key !== "j" && key !== "k") this.goal = toLineCol(this.getText(), this.pos).col;
+		else if (key !== "j" && key !== "k") this.goal = this.chars(this.getText()).column(this.pos);
 	}
 
 	// One key of a normal or visual command; runs once the command is complete.
@@ -371,8 +424,8 @@ class ModalEditor extends CustomEditor {
 		if (keys === " ") return void (globalThis as any)[VOICE]?.toggle(this.hear);
 
 		const reading = this.reading;
-		const browse = !t || reading?.active;
-		if (reading?.active && keys === "c") return void reading.comment();
+		const browse = !t.trim() || reading?.active;
+		if (reading?.active && /^([1-9]\d*)?[cvV]$/.test(keys)) return void reading.read(keys.at(-1)!, 1);
 		if (reading && browse && /^([1-9]\d*)?y$/.test(keys)) return void reading.read("y", 1);
 		const m = /^([1-9]\d*)?(?:([dcy])([1-9]\d*)?)?([\s\S]*)$/.exec(keys)!;
 		const hasCount = Boolean(m[1] || m[3]);
@@ -384,17 +437,17 @@ class ModalEditor extends CustomEditor {
 			if (reading.read(rest, count) && (reading.active || !t)) return;
 		}
 		// A draft-only command hands the cursor back to the editor before it moves or edits.
-		if (t && reading?.active) reading.stop();
+		if (reading?.active) reading.stop();
 
 		if (op && rest === op) return this.operate(op, this.lines(count), keys);
 		if (op && /^[ia].$/.test(rest)) {
-			const range = textObject(t, p, rest);
+			const range = this.chars(t).object(p, rest);
 			return range && this.operate(op, range, keys);
 		}
 		// k on the first line and j on the last browse prompt history, as before.
 		const { line } = toLineCol(t, p);
 		if (this.reads && !op && count === 1 && ((rest === "k" && line === 0) || (rest === "j" && lineEnd(t, p) >= t.length))) return this.base(rest === "k" ? UP : DOWN);
-		const target = motion(t, p, rest, count, hasCount, this.goal, this.lastFind);
+		const target = this.chars(t).motion(p, rest, count, hasCount, this.goal, this.lastFind);
 		if (target && op) return this.operate(op, this.span(target, op, rest, count), keys);
 		if (target) return this.moveTo(target, rest);
 		if (!op) this.command(rest, count, keys);
@@ -409,7 +462,7 @@ class ModalEditor extends CustomEditor {
 				return this.insert(keys);
 			case "a":
 				this.insert(keys);
-				return this.place(Math.min(p + 1, end));
+				return this.place(Math.min(this.chars(t).step(p, 1), end));
 			case "I":
 				this.insert(keys);
 				return this.place(firstNonBlank(t, p));
@@ -424,11 +477,11 @@ class ModalEditor extends CustomEditor {
 				return this.place(key === "o" ? at + 1 : at);
 			}
 			case "x":
-				return end > start ? this.operate("d", [p, Math.min(end, p + count)], keys) : undefined;
+				return end > start ? this.operate("d", [p, Math.min(end, this.chars(t).step(p, count))], keys) : undefined;
 			case "X":
-				return p > start ? this.operate("d", [Math.max(start, p - count), p], keys) : undefined;
+				return p > start ? this.operate("d", [Math.max(start, this.chars(t).step(p, -count)), p], keys) : undefined;
 			case "s":
-				return this.operate("c", [p, Math.min(end, p + count)], keys);
+				return this.operate("c", [p, Math.min(end, this.chars(t).step(p, count))], keys);
 			case "S":
 				return this.operate("c", this.lines(count), keys);
 			case "D":
@@ -442,7 +495,7 @@ class ModalEditor extends CustomEditor {
 			case "J":
 				return this.join([p, this.lines(Math.max(2, count))[1]], keys);
 			case "~":
-				if (end > start) this.recase([p, Math.min(end, p + count)], "~", keys);
+				if (end > start) this.recase([p, Math.min(end, this.chars(t).step(p, count))], "~", keys);
 				return;
 			case "u":
 				return this.stepHistory(false, count);
@@ -454,7 +507,10 @@ class ModalEditor extends CustomEditor {
 				this.mode = key === "v" ? "visual" : "vline";
 				return this.tui.requestRender();
 		}
-		if (/^r.$/s.test(key) && p + count <= end) this.change(t.slice(0, p) + key[1]!.repeat(count) + t.slice(p + count), p + count - 1, keys);
+		if (/^r.$/s.test(key)) {
+			const chars = this.chars(t);
+			if (chars.step(p, count - 1) < end) this.change(t.slice(0, p) + key[1]!.repeat(count) + t.slice(chars.step(p, count)), p + count - 1, keys);
+		}
 	}
 
 	private visualKey(keys: string): "more" | void {
@@ -464,13 +520,13 @@ class ModalEditor extends CustomEditor {
 		if (!rest || UNFINISHED.test(rest)) return "more";
 		const t = this.getText();
 		if (/^[ia].$/.test(rest)) {
-			const range = textObject(t, this.pos, rest);
+			const range = this.chars(t).object(this.pos, rest);
 			if (!range) return;
 			if (range[2]) this.mode = "vline";
 			this.anchor = range[0];
 			return this.place(range[1] - 1);
 		}
-		const target = motion(t, this.pos, rest, count, Boolean(m[1]), this.goal, this.lastFind);
+		const target = this.chars(t).motion(this.pos, rest, count, Boolean(m[1]), this.goal, this.lastFind);
 		if (target) return this.moveTo(target, rest);
 
 		const range = this.selected();
@@ -497,6 +553,11 @@ class ModalEditor extends CustomEditor {
 		this.change(t.slice(0, range[0]) + body + t.slice(range[1]), range[0] + Math.max(0, body.length - 1));
 	}
 
+	private visualRows() {
+		const editor = this as any;
+		return editor.getVisualLayout?.(editor.lastWidth).rows ?? editor.buildVisualLineMap?.(editor.lastWidth);
+	}
+
 	// Paint [from, to) onto the rendered rows. Rows between the borders are padding
 	// plus one wrapped chunk of the text, styled however pi likes, so ranges are
 	// placed by visible columns and painted around any escapes.
@@ -505,7 +566,8 @@ class ModalEditor extends CustomEditor {
 		const pad = Math.min(this.getPaddingX(), Math.max(0, Math.floor((width - 1) / 2)));
 		const text = this.getLines(), all = this.getText();
 		const [start, end] = [toLineCol(all, from), toLineCol(all, to)];
-		const rows = editor.buildVisualLineMap(editor.lastWidth);
+		const rows = this.visualRows();
+		if (!rows) return;
 		for (let i = 0; i < editor.renderedVisibleLineCount; i++) {
 			const { logicalLine, startCol, length } = rows[editor.scrollOffset + i];
 			if (logicalLine < start.line || logicalLine > end.line) continue;
@@ -547,11 +609,12 @@ class ModalEditor extends CustomEditor {
 
 	protected shownMode(): keyof typeof MODE_LABEL {
 		if (this.heard) return "listening";
+		if (this.reading?.jumping) return "search";
 		return this.mode === "normal" && this.reading?.active ? "reading" : this.mode;
 	}
 
 	busy(): boolean {
-		return this.mode !== "normal" || this.keys !== "" || !!this.reading?.active;
+		return this.mode !== "normal" || this.keys !== "" || !!this.reading?.active || !!this.reading?.jumping;
 	}
 
 	modeLabel(): string {
@@ -566,25 +629,31 @@ class ModalEditor extends CustomEditor {
 		if (this.mode !== "insert") this.insert("", false);
 	}
 
-	private comment(): void {
-		const found = transcript(this.tui);
-		if (!found || !reader.cursor) return;
-		const existing = notes.at(reader.cursor, true);
-		const picked = existing ? undefined : reader.selection(found.rows);
-		const note = existing ?? (picked && notes.open(picked.text, picked.spans));
-		if (note) openNote(note);
-	}
-
 	// The fullscreen renderer owns the transcript's scroll view; regular mode has none.
 	// A visible reading cursor moves with the page, as in vim.
 	protected scrollTranscript(pages: number, lines: number): void {
 		const tui = this.tui as any;
 		const view = tui.getPrimaryScrollView?.();
 		if (!view) return;
-		const delta = lines + Math.trunc(pages * Math.max(2, view.viewportHeight));
+		const delta = lines || pageRows(pages, view.viewportHeight);
 		tui.scrollBy?.(delta);
-		const found = reader.active && pages !== 0 && transcript(tui);
-		if (found) reader.page(found.rows, delta);
+		if (reader.active && !editing) this.afterScroll(false, pages);
+	}
+
+	// Pi processes mouse and native page events before the editor sees a key.
+	afterScroll(wheel: boolean, pages: number): void {
+		const found = transcript(this.tui);
+		if (!found || !reader.cursor) return;
+		const { rows, view } = found;
+		const { scrollTop, viewportHeight } = view;
+		const { row } = reader.cursor;
+		if (wheel && (row < scrollTop || row >= scrollTop + viewportHeight || row >= rows.length)) {
+			reader.clearCursor();
+			this.tui.requestRender();
+			return;
+		}
+		if (pages) reader.page(rows, pageRows(pages, viewportHeight));
+		if (view.isFollowingEnd) view.scrollTo(scrollTop, { disableFollow: true });
 	}
 
 	// Start near the middle of the viewport. A jump also moves from there on its first keypress.
@@ -593,9 +662,17 @@ class ModalEditor extends CustomEditor {
 		const found = transcript(tui);
 		if (!found) return false;
 		const { view, rows } = found;
-		if (command === "y") {
-			const text = reader.text(rows);
-			if (text) tui.copyTextToClipboard?.(text);
+		if (command === "c") {
+			const note = notes.open(rows);
+			if (note) openNote(note);
+			return true;
+		}
+		if (command === "v" || command === "V" || command === "y") {
+			if (command === "y") {
+				const text = reader.text(rows, line => transcriptCode(view, line));
+				if (text) tui.copyTextToClipboard?.(text);
+			} else reader.visual(rows);
+			tui.requestRender();
 			return true;
 		}
 		const starting = !reader.active;
@@ -607,44 +684,50 @@ class ModalEditor extends CustomEditor {
 		// brings the lit text to the middle of the screen, like vim's zz.
 		const row = reader.cursor!.row;
 		const height = Math.max(1, view.viewportHeight);
-		const top = view.scrollTop;
+		let top = view.scrollTop;
 		if ("hjkl".includes(command)) {
-			if (row < top + READER_MARGIN) view.scrollTo(Math.max(0, row - READER_MARGIN), { disableFollow: true });
-			else if (row >= top + height - READER_MARGIN) view.scrollTo(row - height + 1 + READER_MARGIN, { disableFollow: true });
+			top = Math.max(0, row - height + 1 + READER_MARGIN, Math.min(top, row - READER_MARGIN));
 		} else if (row < top + height / 4 || row >= top + (height * 3) / 4) {
-			view.scrollTo(Math.max(0, row - Math.floor(height / 2)), { disableFollow: true });
+			top = Math.max(0, row - Math.floor(height / 2));
 		}
+		// Hold the window even when the cursor starts in the middle and no scroll was needed.
+		view.scrollTo(top, { disableFollow: true });
 		tui.requestRender();
 		return true;
 	}
 
 	handleInput(data: string): void {
-		const submitting = this.reads && !this.keys && matchesKey(data, "enter") && !this.parentList && !this.isShowingAutocomplete();
+		const startJump = this.mode === "normal" && !this.keys && !this.heard && !this.isShowingAutocomplete() && matchesKey(data, "f");
+		if ((this.reading?.jumping || startJump) && this.reading?.jumpKey(data)) return this.tui.requestRender();
+		const submit = matchesKey(data, "enter") || (this.reads && kit?.kb.matches(data, "app.message.followUp"));
+		const submitting = this.reads && !this.keys && submit && !this.parentList && !this.isShowingAutocomplete();
 		if (submitting) this.submitted = undefined;
 		const batch = submitting ? notes.ready : [];
-		const typed = batch.length && !/^\s*[/!]/.test(this.getText()) ? this.getText() : undefined;
+		const prompt = submitting && !/^\s*[/!]/.test(this.getText()) ? this.getText() : undefined;
+		const typed = batch.length ? prompt : undefined;
 		if (typed !== undefined) {
 			const draft = this.getExpandedText();
 			this.write(notes.compose(typed.trim(), batch));
 			// Keep the actual notes: the text sent to Pi shortens quotes and flattens comment paragraphs.
 			this.submitted = { prompt: this.getExpandedText().trim(), restore: () => { notes.reopen(batch); return draft; } };
 		}
-		this.handleKey(data);
+		this.handleKey(data, submit);
 		if (typed !== undefined) {
 			if (this.getText() === "") notes.markSent(batch);
 			else { this.submitted = undefined; this.write(typed); }
-		}
+		} else if (prompt?.trim() && !this.getText()) notes.markSent([]);
+		if (this.reads) this.attachments.sync(this.getText());
 		if (this.reading?.active && this.mode !== "normal") {
 			this.reading.stop();
 			this.tui.requestRender();
 		}
 	}
 
-	private handleKey(data: string): void {
+	private handleKey(data: string, submit: boolean): void {
 		if (this.parentList && !this.isShowingAutocomplete()) {
 			const kb = getKeybindings();
 			const menuKeys = ["tui.input.tab", "tui.select.confirm", "app.message.followUp", "tui.select.up", "tui.select.down", "tui.select.pageUp", "tui.select.pageDown"] as const;
-			if (menuKeys.some(key => kb.matches(data, key))) return;
+			if (submit || menuKeys.some(key => kb.matches(data, key))) return;
 			this.parentList = undefined;
 		}
 		// Escape leaves insert or visual mode, drops a half-typed command, hides the
@@ -664,14 +747,15 @@ class ModalEditor extends CustomEditor {
 				return this.place(this.pos);
 			}
 			if (this.reading?.active) {
-				this.reading.stop();
+				if (!this.reading.cancelSelection()) this.reading.stop();
 				return this.tui.requestRender();
 			}
+			// Keep Escape available to abort a running turn, but don't trigger idle double-Escape.
+			if (this.reads && notes.pending.length && !this.getText().trim() && this.idle?.()) return;
 			return this.base(data);
 		}
 
 		if (this.mode === "insert") {
-			const submit = matchesKey(data, "enter");
 			this.base(data);
 			if (submit) this.typing = undefined;
 			else this.typing?.typed.push(data);
@@ -680,28 +764,29 @@ class ModalEditor extends CustomEditor {
 		}
 
 		for (const [key, pages, lines] of SCROLLS) {
-			if (matchesKey(data, key)) return this.scrollTranscript(pages, lines);
+			if (!submit && matchesKey(data, key)) return this.scrollTranscript(pages, lines);
 		}
 		// Printable keys are commands; control keys (enter, arrows, ...) go to pi's editor.
-		if (data.length === 1 && data.charCodeAt(0) >= 32) return this.feed(data);
+		if (!submit && data.length === 1 && data.charCodeAt(0) >= 32) return this.feed(data);
 		this.reading?.stop();
-		if (matchesKey(data, "ctrl+r")) return this.stepHistory(true, 1);
+		if (!submit && matchesKey(data, "ctrl+r")) return this.stepHistory(true, 1);
 		this.keys = "";
 		if (this.mode !== "normal") this.mode = "normal";
 		this.base(data);
 		if (!this.getText()) [this.undos, this.redos] = [[], []];
 	}
 
-	private highlightSlashes(rows: string[], width: number): void {
+	private files?: ReturnType<typeof fileView>;
+	private highlightPaths(rows: string[], width: number): void {
 		const theme = liveTheme(), text = this.getLines();
-		if (!theme || !text.some(line => line.includes("/"))) return;
+		if (!this.files && (!theme || !text.some(line => line.includes("/")))) return;
 		const editor = this as any;
-		const layout = editor.buildVisualLineMap?.(editor.lastWidth);
+		const layout = this.visualRows();
 		if (!layout) return;
 		const pad = Math.min(this.getPaddingX(), Math.max(0, Math.floor((width - 1) / 2)));
 		for (let i = 0; i < editor.renderedVisibleLineCount; i++) {
 			const { logicalLine, startCol, length } = layout[editor.scrollOffset + i];
-			rows[i + 1] = highlightSlashRow(theme, rows[i + 1]!, text[logicalLine]!, startCol, length, pad);
+			rows[i + 1] = highlightSlashRow(theme, rows[i + 1]!, text[logicalLine]!, startCol, length, pad, this.files?.chips[logicalLine]);
 		}
 	}
 
@@ -717,16 +802,29 @@ class ModalEditor extends CustomEditor {
 	}
 
 	render(width: number): string[] {
-		const lines = this.frame(width);
 		const theme = liveTheme();
+		const edge = this.borderColor;
+		// Pi sets the active color from the thinking level or shell mode.
+		if (theme && this.reads && (!this.focused || editing || (this.mode !== "insert" && !this.heard))) {
+			this.borderColor = text => theme.fg("borderMuted", text);
+		}
+		let lines: string[];
+		try { lines = this.frame(width); } finally { this.borderColor = edge; }
 		const rows = this.chipRows() && theme ? [notes.chipLine(theme, width), ...lines] : lines;
 		this.statusRow = rows.length - 1;
 		return rows;
 	}
 
 	private frame(width: number): string[] {
-		const lines = [...super.render(width)];
-		this.highlightSlashes(lines, width);
+		const editor = this as any, state = editor.state;
+		const fold = this.reads && !this.heard && !this.isShowingAutocomplete() && (this.mode === "insert" || this.mode === "normal");
+		this.files = fold && state ? fileView(state, this.attachments) : undefined;
+		let lines: string[];
+		try {
+			if (this.files) editor.state = this.files.state;
+			lines = [...super.render(width)];
+			this.highlightPaths(lines, width);
+		} finally { editor.state = state; }
 		if (hardwareCursor && this.focused) this.syncCursor();
 		if (this.mode === "visual" || this.mode === "vline") this.paintRange(lines, width, this.selected(), "\x1b[7m");
 		if (this.heard?.dim) {
@@ -744,6 +842,19 @@ class ModalEditor extends CustomEditor {
 		return [this.borderColor("─".repeat(width)), ...choices, ...padding, ...lines];
 	}
 
+	private clickPrompt(event: TuiMouseEvent) {
+		if (!this.files || event.type !== "click" || event.button !== "left" || this.files.source !== this.getText()) return super.handleMouse(event);
+		const editor = this as any, state = editor.state;
+		try {
+			editor.state = { ...this.files.state };
+			const hit = super.handleMouse(event);
+			const { line, col } = this.getCursor();
+			state.cursorLine = line;
+			state.cursorCol = sourceColumn(this.files.chips[line], col);
+			return hit;
+		} finally { editor.state = state; }
+	}
+
 	handleMouse(event: TuiMouseEvent): ReturnType<CustomEditor["handleMouse"]> {
 		if (event.type === "click" && event.button === "left" && event.y === this.statusRow) {
 			const col = event.x - 2; // The status starts after “─ ”.
@@ -751,10 +862,21 @@ class ModalEditor extends CustomEditor {
 			if (hit) { hit.open(); return { handled: true }; }
 		}
 		const chips = this.chipRows();
-		if (event.y < chips) return undefined;
+		if (chips && event.y === 0) {
+			if (event.type !== "click" || event.button !== "left") return undefined;
+			const note = notes.chipAt(event.x);
+			if (!note) return undefined;
+			const view = transcript(this.tui)?.view;
+			if (view) {
+				const delta = notes.revealBy(note, view.scrollTop, view.viewportHeight);
+				if (delta) view.scrollTo(view.scrollTop + delta, { disableFollow: true });
+			}
+			openNote(note);
+			return { handled: true };
+		}
 		event = { ...event, y: event.y - chips };
 		const list = (this as any).renderedAutocompleteHeight ?? 0;
-		if (!list && !this.parentList) return super.handleMouse(event);
+		if (!list && !this.parentList) return this.clickPrompt(event);
 		const editorRows = ((this as any).renderedVisibleLineCount ?? 0) + 2;
 		const above = 1 + Math.max(list, this.listHeight());
 		if (event.y >= above) return super.handleMouse({ ...event, y: event.y - above });
@@ -764,6 +886,10 @@ class ModalEditor extends CustomEditor {
 
 	copied = false;
 	protected override renderTopBorder(width: number, hiddenLineCount: number): string {
+		if (this.reads && reader.jump) {
+			const hint = truncateToWidth(` ${reader.jump.hint} `, width, "");
+			return super.renderTopBorder(width - visibleWidth(hint), hiddenLineCount) + (liveTheme()?.fg("accent", hint) ?? hint);
+		}
 		if (!this.copied || width <= COPIED_LABEL.length) return super.renderTopBorder(width, hiddenLineCount);
 		return super.renderTopBorder(width - COPIED_LABEL.length, hiddenLineCount) + (liveTheme()?.fg("success", COPIED_LABEL) ?? COPIED_LABEL);
 	}
@@ -851,6 +977,12 @@ class ChatEditor extends ModalEditor {
 	readWith(target: ReadTarget): void {
 		this.reading = target;
 	}
+
+	fresh(): ChatEditor {
+		const next = new ChatEditor(this.tui, kit!.theme, kit!.kb);
+		if (this.mode === "insert") next.startWriting();
+		return next;
+	}
 }
 
 function chatBox(tui: TUI): TypingBox | undefined {
@@ -863,7 +995,7 @@ let editing: { note: Note; owner: Notes; editor: NoteEditor; options: OverlayOpt
 function openNote(note: Note, owner = notes): void {
 	if (!kit || editing) return;
 	const editor = new NoteEditor(kit.tui, kit.theme, kit.kb, note, closeNote);
-	const options: OverlayOptions = { row: 0, col: 0, width: 40 };
+	const options: OverlayOptions = { row: 0, col: 0, width: MAX_NOTE_WIDTH };
 	editing = { note, owner, editor, options, handle: kit.tui.showOverlay(editor, options) };
 }
 
@@ -888,29 +1020,19 @@ function editingFor(owner: Notes): Editing | undefined {
 let hardwareCursor = false;
 let cursorShape = "";
 
-// The fullscreen renderer runs every frame through applySearchHighlights after
-// laying it out; the reading highlight is painted in the same pass. The hook goes
-// in once per TUI and calls the latest painter, so /reload swaps in new code.
-const READER_PAINT = Symbol.for("dotfiles.pi.reader-paint");
-const READER_HOOK = Symbol.for("dotfiles.pi.reader-hook");
-function paintReaderOn(host: any): void {
-	host[READER_PAINT] = (screen: string[], layout: any) => {
-		const painted = screen.map(line => line.replaceAll(BODY_MARK, "").replaceAll(SKIP_MARK, ""));
-		const theme = liveTheme();
-		if ((!reader.active && !notes.list.length) || !theme) return painted;
-		const found = transcript(host, layout);
-		if (!found?.box.rect) return painted;
-		const { box, rows, view } = found;
-		const frame = { rows, rect: box.rect, top: view.scrollTop, theme };
-		let out = notes.highlight(painted, frame);
-		if (reader.active && !editing) out = reader.paint(out, rows, box, view.scrollTop, theme, hardwareCursor);
-		const hover = reader.active && reader.cursor && !editing ? notes.at(reader.cursor) : undefined;
-		return notes.decorate(out, frame, hover, editingFor(notes));
-	};
-	if (host[READER_HOOK] || typeof host.applySearchHighlights !== "function") return;
-	const original = host.applySearchHighlights.bind(host);
-	host.applySearchHighlights = (screen: string[], layout: any) => host[READER_PAINT](original(screen, layout), layout);
-	host[READER_HOOK] = true;
+function paintReader(screen: string[], found: Transcript | undefined): string[] {
+	const theme = liveTheme();
+	if ((!reader.active && !reader.jump && !notes.list.length) || !theme || !found?.box.rect) return screen;
+	const { box, rows, view } = found;
+	// Reserve the auto scrollbar's column for tags even between wheel events.
+	const scrollbar = view.isScrollbarVisible || (view.scrollbar === "auto" && rows.length > box.rect.height);
+	const frame = { rows, rect: box.rect, top: view.scrollTop, theme, scrollbar };
+	let out = notes.highlight(screen, frame);
+	if (reader.active && !editing) out = reader.paint(out, rows, box, view.scrollTop, theme, hardwareCursor);
+	const hover = reader.active && reader.cursor && !editing ? notes.at(reader.cursor) : undefined;
+	out = notes.decorate(out, frame, hover, editingFor(notes));
+	if (reader.jump && view.getContentWidth) frame.rect = { ...box.rect, width: view.getContentWidth(box.rect.width) };
+	return reader.paintJump(out, frame);
 }
 
 // Reading and search can pause auto-scroll even at the bottom. An empty label also clears Pi's click target.
@@ -963,18 +1085,27 @@ export default function (pi: ExtensionAPI) {
 	pi.events?.on(CHECK_DRAFTS, hold => {
 		if (typeof hold === "function" && (editing || notes.pending.length)) hold();
 	});
-	const takeBack = takeBackOnEscape(pi, text => mainEditor?.captureDraft(text));
+	const takeBack = takeBackOnEscape(pi, text => mainEditor?.captureDraft(text), () => !!notes.pending.length);
 	(globalThis as any)[VIM_BOX] = chatBox;
 	(globalThis as any)[NOTE_BOX] = { open: (owner: Notes, note: Note) => openNote(note, owner), editing: editingFor };
 	let restore: (() => void) | undefined;
 	let undock: (() => void) | undefined;
-	let restoreSelection: (() => void) | undefined;
+	let restoreInput: (() => void) | undefined;
+	let unpaint: (() => void) | undefined;
 
 	pi.on("session_start", (_event, ctx) => {
 		closeNote();
 		notes.clear();
 		ctx.ui.setEditorComponent((tui, theme, kb) => {
-			restoreSelection ??= dismissTranscriptSelectionOnAction();
+			restoreInput ??= watchTranscriptInput((data, wheel) => {
+				if (!reader.active || editing || !mainEditor?.focused) return;
+				if (wheel) return mainEditor.afterScroll(true, 0);
+				const kb = getKeybindings();
+				if (kb.matches(data, "tui.altScreen.pageUp")) mainEditor.afterScroll(false, -1);
+				else if (kb.matches(data, "tui.altScreen.pageDown")) mainEditor.afterScroll(false, 1);
+				else if (kb.matches(data, "tui.altScreen.halfPageUp")) mainEditor.afterScroll(false, -0.5);
+				else if (kb.matches(data, "tui.altScreen.halfPageDown")) mainEditor.afterScroll(false, 0.5);
+			});
 			kit = { tui: tui as TUI, theme, kb };
 			const host = tui as any;
 			if (typeof host.setShowHardwareCursor === "function" && typeof host.terminal?.write === "function") {
@@ -982,22 +1113,36 @@ export default function (pi: ExtensionAPI) {
 				hardwareCursor = true;
 				restore = () => host.terminal.write(CURSOR_SHAPE_RESET);
 			}
-			paintReaderOn(host);
+			unpaint?.();
+			const painting = onTranscriptPaint(host, "reader", paintReader);
+			unpaint = painting.dispose;
 			hideJumpAtBottom(host);
 			dropTitlePrefix(host.terminal);
 			// Draw pi's working indicator on the top border instead of on a row of its own.
 			const editor = mainEditor = new ModalEditor(tui, theme, kb, { embedWorkingStatus: true });
+			// Pi can swap the renderer behind the same TUI proxy, then invalidate the tree.
+			const invalidate = editor.invalidate.bind(editor);
+			editor.invalidate = () => {
+				painting.invalidate();
+				if (!host[END_LABEL]) hideJumpAtBottom(host);
+				invalidate();
+			};
+			editor.cwd = ctx.cwd ?? process.cwd();
 			undock?.();
 			undock = dockCopyFeedback(host, editor);
 			editor.takeBack = () => takeBack(ctx);
+			editor.idle = () => ctx.isIdle?.() ?? true;
 			(globalThis as any)[HEAR] = editor.hear;
 			return editor;
 		});
 	});
 
 	pi.on("session_shutdown", (event) => {
-		restoreSelection?.();
-		restoreSelection = undefined;
+		clearFiles();
+		unpaint?.();
+		unpaint = undefined;
+		restoreInput?.();
+		restoreInput = undefined;
 		undock?.();
 		undock = undefined;
 		reader.stop();

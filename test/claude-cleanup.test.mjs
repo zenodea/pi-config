@@ -41,7 +41,7 @@ function parent(t, { harness = "claude", owner = "main", tree = false } = {}) {
 	const state = { file, files, checkout, add, status, probes, session, closes, exit: 0, dirty: false };
 	const ok = (data) => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
 	const pi = {
-		on: (name, fn) => { events[name] = fn; }, events: { emit() {} }, registerTool: tool => { state.tool = tool; }, registerCommand: (name, cmd) => { commands[name] = cmd; },
+		on: (name, fn) => { events[name] = fn; }, events: { emit() {}, on() {} }, registerTool: tool => { state.tool = tool; }, registerCommand: (name, cmd) => { commands[name] = cmd; },
 		async exec(cmd, args) {
 			if (tree && cmd === "git" && (args.includes("status") || args.includes("symbolic-ref"))) {
 				if (args.includes("status")) await state.onStatus?.();
@@ -57,7 +57,7 @@ function parent(t, { harness = "claude", owner = "main", tree = false } = {}) {
 		},
 	};
 	t.after(() => assert.deepEqual(unexpected, []));
-	const ctx = { cwd: dir, isProjectTrusted: () => false, sessionManager: { getSessionId: () => "aaaa" }, ui: { notify() {} } };
+	const ctx = { cwd: dir, isProjectTrusted: () => false, sessionManager: { getSessionId: () => "aaaa", getBranch: () => [] }, ui: { notify() {} } };
 	const start = () => { worker(pi); events.session_start({}, ctx); };
 	start();
 	return Object.assign(state, {

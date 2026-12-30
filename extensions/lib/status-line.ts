@@ -1,4 +1,5 @@
 export const STATUS_LINE = Symbol.for("dotfiles.pi.status-line");
+export const OPEN_BLOCKED = "dotfiles.pi.chat.open-blocked";
 export const OPEN_UNREAD_DM = "dotfiles.pi.chat.open-unread-dm";
 /** True while the full-screen chat covers the transcript and editor. */
 export const CHAT_VISIBLE = "dotfiles.pi.chat.visible";

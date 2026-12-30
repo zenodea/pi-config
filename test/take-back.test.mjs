@@ -5,7 +5,7 @@ import { takeBackOnEscape } from "../extensions/lib/take-back.ts";
 const text = "Same prompt.\nSecond line.";
 const user = (id) => ({ id, type: "message", message: { role: "user", content: [{ type: "text", text }] } });
 const assistant = (content = [], stopReason = "aborted") => ({ role: "assistant", content, stopReason });
-function fixture(input = {}, { captureDraft, navigation } = {}) {
+function fixture(input = {}, { captureDraft, navigation, hasNotes } = {}) {
 	const events = {}, commands = {}, jumps = [];
 	const rows = [user("earlier")];
 	let settled, handler, busy = true, draft = "", queued = false, aborts = 0;
@@ -15,7 +15,7 @@ function fixture(input = {}, { captureDraft, navigation } = {}) {
 	};
 	const esc = takeBackOnEscape({ on: (name, fn) => events[name] = fn, registerCommand: (name, cmd) => commands[name] = cmd,
 		sendUserMessage: (command, options) => { assert.equal(options.expandPromptTemplates, true); handler = commands[command.slice(1)].handler("", ctx); },
-	}, captureDraft);
+	}, captureDraft, hasNotes);
 	events.input({ source: "interactive", text, ...input }, ctx);
 	events.before_agent_start({ messageType: "user", prompt: text }, ctx);
 	return { esc: () => esc(ctx), events, rows, jumps, aborts: () => aborts, draft: t => { draft = t; }, queued: () => { queued = true; },
@@ -39,6 +39,18 @@ test("an unused background draft's usage does not strand an unanswered prompt on
 	f.rows.push({ id: "empty", type: "message", message: assistant() }, { id: "draft", type: "usage", kind: "unused_compaction" });
 	await f.settle();
 	assert.deepEqual(f.jumps, ["current"]);
+});
+
+test("pending comments prevent take-back before and while waiting for idle", async () => {
+	let pending = true;
+	const f = fixture({}, { hasNotes: () => pending });
+	f.rows.push(user("current"));
+	assert.equal(f.esc(), false);
+	pending = false;
+	assert.ok(f.esc());
+	pending = true;
+	await f.settle();
+	assert.deepEqual(f.jumps, []);
 });
 
 test("a late reply, a new draft, session changes or a missing submission cannot rewind history", async () => {

@@ -31,6 +31,14 @@ function boot(view, parent, {staged = false, reuse = {}, fetch} = {}) {
 }
 const child = (shell, view, opts) => boot({...view, mode:'page'},shell,opts);
 
+test('only the historical shell offers restore and checks the latest version it showed',async()=>{
+  const view = {...live,historical:true}, shell = boot(view), page = child(shell,view);
+  assert.equal(page.window.pi.versions.restore,undefined);
+  await shell.window.pi.versions.restore(4,7);
+  assert.equal(shell.requests[0].url,'/a/artifact/_restore/4');
+  assert.equal(shell.requests[0].headers['X-Pi-Version'],'7');
+});
+
 test('retired live requests, queued saves, subscriptions and late events cannot reach the new view',async()=>{
   let resolve;
   const shell = boot(live,undefined,{fetch:()=>new Promise(done=>{resolve=done;})}), old=shell.window.pi;

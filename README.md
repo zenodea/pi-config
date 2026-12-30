@@ -5,7 +5,7 @@
 
 ## One chat for the whole project
 
-I run Pi, Claude Code, Codex and Antigravity side by side in [Rex](https://www.superlogical.com/rex/docs). Each agent gets a tab and can edit in a separate Git worktree. `/chat` brings their tasks, threads and direct messages together.
+Start `pi` as usual. Pi workers run in the background and ask for permissions in the main session. `/agents` shows their activity. Claude Code, Codex and Antigravity still use [Rex](https://www.superlogical.com/rex/docs) tabs. Each worker can edit in a separate Git worktree. `/chat` brings their tasks, threads and direct messages together.
 
 ![Daylight project chat with a task list, active agents, and a thread showing the sun’s path over a lake](docs/images/chat.webp)
 
@@ -49,9 +49,8 @@ In `/chat`, I can click *solar elevation* for a definition or choose **More** fo
 - **Permissions:** secrets such as `.env` files and SSH keys are blocked. A small model judges risky commands and asks me when it isn’t sure.
 - **Vim keys:** they work in the prompt, and a reading cursor moves through the conversation so I can comment on a sentence.
 - **Voice typing:** <kbd>Alt</kbd> + <kbd>V</kbd> writes what I say. Speech recognition runs on my machine.
-- **A browser for the agent:** `/browser` gives Pi an empty Chromium of its own, and I can watch it work.
 
-The [full guide](docs/guide.md#extensions) lists every extension, down to the Tetris.
+The [full guide](docs/guide.md#extensions) lists every extension, including Tetris (`Alt+R`).
 
 ## Install
 
@@ -63,6 +62,6 @@ cd pi-config
 pi
 ```
 
-The installer links files into `~/.pi/agent`, including the agent profiles, and merges [my settings](settings.json), including my display name and model defaults. Workers need Rex, and pictures need Chromium or Chrome and ImageMagick. Already using Pi? [Try it in a separate folder](docs/guide.md#install).
+The installer links files into `~/.pi/agent`, including the agent profiles, and merges [my settings](settings.json), including my display name and model defaults. Only guest workers need Rex. Pictures need Chromium or Chrome and ImageMagick. Already using Pi? [Try it in a separate folder](docs/guide.md#install).
 
 [Vim controls](docs/guide.md#editing-and-reading) · [Voice typing](docs/guide.md#voice-typing) · [Artifact gallery](docs/guide.md#artifacts) · [Tests](docs/guide.md#check-and-test)

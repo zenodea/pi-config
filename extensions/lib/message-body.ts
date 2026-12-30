@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, type MarkdownOptions, type MarkdownTheme, Spacer, type TuiMouseEvent, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, Container, Markdown, type MarkdownOptions, type MarkdownTheme, Spacer, stripTerminalSequences, type TuiMouseEvent, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { noteInk, parseSent } from "./notes.ts";
-import { BODY_MARK, CODE_MARK, SKIP_MARK } from "./reader.ts";
+import { BODY_MARK, CODE_MARK, GLUED, SKIP_MARK } from "./reader.ts";
 
 export interface Paint extends Partial<Pick<Theme, "colors" | "getColorMode">> {
 	fg(color: any, text: string): string;
@@ -42,14 +42,17 @@ export function clipPicture(line: string, picture: { rows: number; height: numbe
 }
 
 const CODE = new RegExp(`${CODE_MARK}(\\d+)\x07`);
+// Extensions load separately. Share only the counter; the source stays with its message.
+const sequence = (globalThis as any)[Symbol.for("dotfiles.pi.code-ids")] ??= { next: 0 };
+const BOXES = Symbol.for("dotfiles.pi.code-boxes");
 export class CodeBoxes {
 	private codes = new Map<number, string>();
 	private ids = new Map<string, number>();
-	private next = 0;
 	mark(code: string): string {
 		if (!this.ids.has(code)) {
-			this.ids.set(code, this.next);
-			this.codes.set(this.next++, code);
+			const id = sequence.next++;
+			this.ids.set(code, id);
+			this.codes.set(id, code);
 		}
 		return `${CODE_MARK}${this.ids.get(code)}\x07`;
 	}
@@ -65,7 +68,35 @@ export class CodeBoxes {
 	}
 }
 
+// A full transcript can have many independent MessageBodies, unlike /chat's shared boxes.
+export function transcriptCode(component: Component, line: string): string | undefined {
+	if (BOXES in component) return (component as MessageBody)[BOXES].at(line);
+	if (component instanceof Container) {
+		for (const child of component.children) {
+			const code = transcriptCode(child, line);
+			if (code !== undefined) return code;
+		}
+	}
+}
+
 const bodyIndent = (width: number) => Math.max(0, Math.min(4, width - 2));
+
+/** Remember where Pi split a word before padding makes a wrap look like a space. */
+function wrapForReading(line: string, width: number): string[] {
+	const rows = wrapTextWithAnsi(line, width);
+	if (rows.length < 2) return rows;
+	const source = stripTerminalSequences(line);
+	let end = 0;
+	return rows.map(row => {
+		const text = stripTerminalSequences(row).trim();
+		if (!text) return row;
+		const start = source.indexOf(text, end);
+		if (start < 0) return row;
+		const joined = end > 0 && start === end;
+		end = start + text.length;
+		return joined ? GLUED + row : row;
+	});
+}
 
 /** Let Pi parse, highlight and wrap Markdown. Only a code token gets a box in place of its fences. */
 class BodyText {
@@ -73,7 +104,7 @@ class BodyText {
 	private theme: Paint;
 	private boxes: CodeBoxes;
 	private copy?: (text: string) => void;
-	private last?: { source: readonly string[]; width: number; lines: string[] };
+	private last?: { source: readonly string[]; width: number; lines: string[]; offsets: number[] };
 	private updated = false;
 	private readonly readable: boolean;
 
@@ -88,9 +119,15 @@ class BodyText {
 		const native = md.renderToken;
 		if (typeof native !== "function") return;
 		md.renderToken = function (token: { type: string; text: string; lang?: string }, width: number, next?: string, style?: unknown) {
-			if (token.type !== "code" || width < 6) return native.call(this, token, width, next, style);
+			if (token.type !== "code" || width < 6) {
+				const source: string[] = native.call(this, token, width, next, style);
+				// Nested quotes supply their own wrapping and style context.
+				if (!readable || style || !["paragraph", "text", "heading"].includes(token.type)) return source;
+				return source.flatMap(line => visibleWidth(line) > width ? wrapForReading(line, width) : line);
+			}
 			const source: string[] = native.call(this, token, width, undefined, style);
-			const rows = source.slice(1, -1).flatMap(line => wrapTextWithAnsi(line, width - 4));
+			const wrap = readable ? wrapForReading : wrapTextWithAnsi;
+			const rows = source.slice(1, -1).flatMap(line => wrap(line, width - 4));
 			const lang = /^([\w.+#-]+)(?:\s|$)/.exec(token.lang?.trim() ?? "")?.[1] ?? "";
 			const label = truncateToWidth(lang, width - 6, "…");
 			const wide = Math.min(width - 4, rows.reduce((n, row) => Math.max(n, visibleWidth(row)), Math.max(8, visibleWidth(label) + 2)));
@@ -112,9 +149,21 @@ class BodyText {
 		const source = this.md.render(width - indent);
 		if (this.updated) { this.boxes.keep(source); this.updated = false; }
 		if (this.last?.source === source && this.last.width === width) return this.last.lines;
-		const prefix = (this.readable ? BODY_MARK : "") + " ".repeat(indent);
-		const lines = source.map(line => prefix + line.replace(/(^|[\s(])@([a-z0-9_-]+)/gi, (_, pre, name) => pre + this.theme.fg("mdLink", `@${name}`)));
-		this.last = { source, width, lines };
+		const mark = this.readable ? BODY_MARK : "";
+		const offsets: number[] = [];
+		const lines = source.map(line => {
+			// Markdown pads every row to the prose width. Redistribute that padding around standalone frames.
+			let left = indent;
+			if (line.startsWith(CODE_MARK) || /^[┌├│└].*[┐┤│┘] *$/.test(line)) {
+				const frame = line.trimEnd();
+				const space = width - visibleWidth(frame);
+				left = Math.max(0, Math.floor(space / 2));
+				line = frame + " ".repeat(Math.max(0, space - left));
+			}
+			offsets.push(left);
+			return mark + " ".repeat(left) + line.replace(/(^|[\s(])@([a-z0-9_-]+)/gi, (_, pre, name) => pre + this.theme.fg("mdLink", `@${name}`));
+		});
+		this.last = { source, width, lines, offsets };
 		return lines;
 	}
 	handleMouse(event: TuiMouseEvent) {
@@ -123,13 +172,14 @@ class BodyText {
 			if (code !== undefined) { this.copy(code); return { handled: true }; }
 		}
 		const indent = bodyIndent(event.width);
-		return (this.md as any).handleMouse?.({ ...event, width: event.width - indent, x: event.x - indent });
+		return (this.md as any).handleMouse?.({ ...event, width: event.width - indent, x: event.x - (this.last?.offsets[event.y] ?? indent) });
 	}
 	invalidate() { this.md.invalidate(); this.last = undefined; }
 }
 
 /** The content below an author, including the wire format of sent reading-mode comments. */
 export class MessageBody extends Container {
+	readonly [BOXES]: CodeBoxes;
 	private streaming?: BodyText;
 	/** Keep Pi's parsed and highlighted blocks when only the tail of an assistant reply changes. */
 	updateText(text: string): boolean {
@@ -140,8 +190,8 @@ export class MessageBody extends Container {
 
 	constructor(text: string, theme: Paint, markdown: MarkdownTheme, sharedBoxes?: CodeBoxes, copy?: (text: string) => void, options?: MarkdownOptions, readable = false) {
 		super();
-		const boxes = sharedBoxes ?? new CodeBoxes();
-		const body = (s: string) => new BodyText(s, theme, markdown, boxes, copy, options, readable);
+		this[BOXES] = sharedBoxes ?? new CodeBoxes();
+		const body = (s: string) => new BodyText(s, theme, markdown, this[BOXES], copy, options, readable);
 		const sent = parseSent(text);
 		if (!sent) {
 			const child = body(text);

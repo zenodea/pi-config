@@ -5,34 +5,35 @@
  *          through any file tool or any bash command that names them
  *   allow  file reads, and read-only bash (SAFE below) when every part of the
  *          command is plain: no ; & < > ` $ or newlines, only | between safe parts
- *   judge  the rest of bash, writes outside ~ and /tmp, MCP tools, JavaScript
- *          the agent runs in its browser (browser.ts): a small model answers
- *          allow / deny / ask, and ask (or no answer) asks you. It sees the
- *          action, my last few requests and the tool calls made since
+ *   judge  the rest of bash, writes outside ~ and /tmp, and MCP tools: a small
+ *          model answers allow / deny / ask, and ask (or no answer) asks you.
+ *          It sees the action, my last few requests and the tool calls made since
  *   yolo   /yolo skips the judge and the question; secrets stay denied
- *   always the browser's ways of carrying something out of this machine are
- *          judged even in yolo: its JavaScript, the first visit to a site (or
- *          an address with a long tail), and long text typed into a page
+ *   always Pi/Git settings, rules, hooks and long fetch URLs are judged even in yolo
  *
  * The footer shows the judge and "yolo" as one permission segment.
  * yolo is remembered in <agent dir>/guard.json.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { basename, dirname, join } from "node:path";
+import { toolPath } from "./lib/tool-path.ts";
+import { trustedProject } from "./lib/project-trust.ts";
+import { approvalTitle } from "./bash-highlight.ts";
+import { type ExtensionAPI, type ExtensionContext, createGrepToolDefinition, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const JUDGE = { provider: "openai", model: "gpt-6-luna", timeoutMs: 8000 };
 const STATE_FILE = join(getAgentDir(), "guard.json");
 const HOME = homedir();
-// Text typed into a page, or the part of an address after the "?", longer than this is worth a look before it leaves.
-const LONG_TEXT = 200;
+const LONG_URL_TAIL = 200;
 
 // Read-only commands. Arguments that write or run something send the command to the judge.
 const SAFE =
-	/^(cat|head|tail|ls|tree|stat|file|wc|du|df|grep|rg|find|fd|diff|pwd|whoami|hostname|uname|date|ps|which|type|echo|git (status|diff|log|show|blame|ls-files|remote -v))(\s|$)|^git branch(\s+-[avr]+)*$/;
+	/^(cat|head|tail|ls|tree|stat|file|wc|du|df|grep|find|fd|diff|pwd|whoami|hostname|uname|date|ps|which|type|echo|git (status|diff|log|show|blame|ls-files|remote -v))(\s|$)|^git branch(\s+-[avr]+)*$/;
 const WRITES_OR_RUNS = /\s(-delete|-exec|-execdir|-ok|-okdir|-fprint\w*|--exec(-batch)?|--pre|--output\S*)(\s|=|$)/;
+// rg searches recursively by default. Also judge grep flags that can enable recursion.
+const RECURSIVE_GREP = /^grep\s.*-(?:-|\w*[rR])/;
 const FD_EXEC = /^fd\s(.*\s)?-[xX](\s|$)/;
 // $ too: "echo $API_KEY" would hand a secret to the model.
 const NOT_PLAIN = /[;&<>`\n$]/;
@@ -54,22 +55,8 @@ force-pushing, disabling security, anything destructive the user did not ask for
 ask: anything uncertain, novel or consequential, and any interpreter running code you
 cannot see (bash script.sh, python file.py). When in doubt, ask. Never guess an allow.
 
-The browser_ tools drive a browser of the agent's own. It starts empty and is logged
-in nowhere, but whatever the agent puts into it leaves the user's machine.
-browser_eval runs JavaScript in a page, where nobody watching can see what it does.
-allow: reading the page, scrolling, moving through its history.
-ask: sending requests (fetch, XMLHttpRequest, sendBeacon, submitting a form), reading
-cookies or storage, changing what the page does, code too long or obscure to follow.
-browser_navigate and browser_tabs open an address: you see the first visit to each
-site, and any address with a long tail.
-allow: a site the user named; a well-known site that fits the request (a search
-engine, documentation, a package registry, a code host, an encyclopedia, news).
-ask: a site that fits no request; an address that carries what looks like file
-contents, code, keys or personal details.
-browser_act types into a page: you see it when the text is long.
-allow: text the user asked for or the task plainly needs (a search, a form's answer,
-a message they asked to send).
-ask: file contents, code, configuration or anything the user did not ask to be sent.
+For web_fetch, ask if the URL doesn't fit the request or appears to send file
+contents, code or personal details. Deny leaking secrets.
 
 You also see what the user asked earlier and which tools the agent has called since.
 Use them to tell whether the action follows from what the user asked for: an action
@@ -87,12 +74,27 @@ function loadYolo(): boolean {
 	}
 }
 
-function isSecret(text: string): boolean {
-	return SECRET.test(text);
+function isSecret(value: unknown): boolean {
+	if (typeof value === "string") return SECRET.test(value);
+	return !!value && typeof value === "object" && Object.values(value).some(isSecret);
 }
 
-function expand(path: string, cwd: string): string {
-	return resolve(cwd, path.replace(/^~(?=$|\/)/, HOME));
+// Resolve the existing parent too: write can create missing directories under a link.
+function destination(path: string): string {
+	if (lstatSync(path, { throwIfNoEntry: false })) return realpathSync(path);
+	return join(destination(dirname(path)), basename(path));
+}
+
+function settings(path: string): boolean {
+	if (/\/(?:\.pi|\.rip)\/(?:(?:settings|mcp)\.json$|rules(?:\/|$))|\/\.git\/(?:config$|hooks(?:\/|$))/i.test(path)) return true;
+	if (path === join(HOME, ".gitconfig") || isInside(path, join(HOME, ".config/git"))) return true;
+	const agent = getAgentDir();
+	return ["rules", "guard.json", "settings.json", "trust.json", "models.json", "mcp.json"].some(name => {
+		const own = join(agent, name);
+		if (isInside(path, own)) return true;
+		// A broken config link has no current destination. Don't block unrelated writes.
+		try { return isInside(path, realpathSync(own)); } catch { return false; }
+	});
 }
 
 function isInside(path: string, dir: string): boolean {
@@ -105,7 +107,7 @@ function isSafeBash(command: string): boolean {
 	if (!body || NOT_PLAIN.test(body)) return false;
 	return body.split("|").every((part) => {
 		const segment = part.trim();
-		return SAFE.test(segment) && !WRITES_OR_RUNS.test(` ${segment}`) && !FD_EXEC.test(segment);
+		return SAFE.test(segment) && !RECURSIVE_GREP.test(segment) && !WRITES_OR_RUNS.test(` ${segment}`) && !FD_EXEC.test(segment);
 	});
 }
 
@@ -144,6 +146,7 @@ function history(ctx: ExtensionContext): string {
 async function judge(ctx: ExtensionContext, action: string): Promise<Verdict> {
 	const model = ctx.modelRegistry.find(JUDGE.provider, JUDGE.model);
 	if (!model) return { verdict: "ask" };
+	if (ctx.signal?.aborted) return { verdict: "ask" };
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), JUDGE.timeoutMs);
 	const stop = () => controller.abort();
@@ -154,11 +157,16 @@ async function judge(ctx: ExtensionContext, action: string): Promise<Verdict> {
 			`What happened so far, oldest first:\n<<<\n${history(ctx)}\n>>>`,
 			`Action:\n<<<\n${action}\n>>>`,
 		].join("\n\n");
-		const response = await ctx.modelRegistry.complete(
+		const request = ctx.modelRegistry.complete(
 			model,
 			{ systemPrompt: RUBRIC, messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] },
 			{ signal: controller.signal },
 		);
+		const response = await Promise.race([
+			request,
+			new Promise<undefined>(resolve => controller.signal.addEventListener("abort", () => resolve(undefined), { once: true })),
+		]);
+		if (controller.signal.aborted || response?.stopReason !== "stop") return { verdict: "ask" };
 		const text = response.content
 			.map((part) => (part.type === "text" ? part.text : ""))
 			.join("")
@@ -175,26 +183,25 @@ async function judge(ctx: ExtensionContext, action: string): Promise<Verdict> {
 }
 
 export default function (pi: ExtensionAPI) {
-	let yolo = loadYolo();
 	// Actions already allowed this session, by the judge or by you.
 	const allowed = new Set<string>();
-	// Sites the browser has been let onto this session.
-	const visited = new Set<string>();
 
 	function showStatus(ctx: ExtensionContext) {
 		ctx.ui.setStatus("permission-classifier", `judge:${JUDGE.provider}/${JUDGE.model}`);
-		ctx.ui.setStatus("permission", yolo ? "yolo" : undefined);
+		ctx.ui.setStatus("permission", loadYolo() ? "yolo" : undefined);
 	}
 
 	async function askUser(ctx: ExtensionContext, title: string, lines: string[]): Promise<boolean> {
-		if (!ctx.hasUI) return false;
-		const choice = await ctx.ui.select([title, "", ...lines].join("\n"), ["Allow", "Deny"]);
+		if (!ctx.hasUI || ctx.signal?.aborted) return false;
+		const question = [title, "", ...lines].join("\n");
+		const safe = ctx.mode === "tui" ? question.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}]/gu, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) : question;
+		const choice = await ctx.ui.select(approvalTitle(safe, ctx.mode), ["Deny", "Allow"], { signal: ctx.signal });
 		return choice === "Allow";
 	}
 
 	// The slow path: yolo, then the judge, then you. `always`: yolo does not skip this one.
 	async function decide(ctx: ExtensionContext, key: string, title: string, lines: string[], always = false) {
-		if ((yolo && !always) || allowed.has(key)) return undefined;
+		if ((!always && loadYolo()) || allowed.has(key)) return undefined;
 		const { verdict, reason } = await judge(ctx, key);
 		if (verdict === "allow") {
 			allowed.add(key);
@@ -209,7 +216,56 @@ export default function (pi: ExtensionAPI) {
 		return { block: true, reason: ctx.hasUI ? "The user denied this." : "Needs approval, and there is no UI to ask." };
 	}
 
-	pi.on("session_start", (_event, ctx) => showStatus(ctx));
+	pi.on("before_agent_start", (event, ctx) => {
+		if (trustedProject(ctx)) return;
+		// Core discovers context files even with -na. Keep only the user's global instructions.
+		const options = event.systemPromptOptions;
+		options.contextFiles = options.contextFiles.filter(file => dirname(file.path) === getAgentDir());
+		const path = process.env.PI_WORKER_GLOBAL_CONTEXT;
+		if (!options.contextFiles.length && process.env.PI_WORKER_ID && path && dirname(path) === getAgentDir() && /^(?:AGENTS(?:\.override)?|CLAUDE)\.(?:md|MD)$/.test(basename(path))) {
+			try { options.contextFiles.push({ path, content: readFileSync(path, "utf8") }); }
+			catch { /* The user's global file may have been removed. */ }
+		}
+	});
+
+	pi.on("session_start", (_event, ctx) => {
+		trustedProject(ctx);
+		showStatus(ctx);
+		if (!pi.getAllTools().some(t => t.name === "grep" && t.sourceInfo.source === "builtin")) return;
+		const grep = createGrepToolDefinition(ctx.cwd);
+		pi.registerTool({
+			...grep,
+			defaultActive: false,
+			async execute(id, args, signal, update, context) {
+				// Native grep exposes just one --glob; its operations hook only stats the root.
+				if (args.glob && statSync(toolPath(context.cwd, args.path || ".", "grep")).isDirectory()) {
+					throw new Error("Directory grep reserves the glob for protected-file exclusions. Omit glob or search a single file.");
+				}
+				return grep.execute(id, { ...args, glob: args.glob || "!{.env,.env.*,.ssh,.aws,.gnupg}" }, signal, update, context);
+			},
+		});
+	});
+
+	// Pi starts computing edit diffs as soon as arguments are complete, before tool_call.
+	pi.registerToolRenderer((name, next) => {
+		const renderers = next();
+		const renderCall = renderers?.renderCall;
+		if (name !== "edit" || !renderCall) return renderers;
+		return {
+			...renderers,
+			renderCall(args, theme, context) {
+				const input = args as { path?: string; file_path?: string };
+				const file = typeof input?.path === "string" ? input.path : input?.file_path;
+				if (context.argsComplete && file) {
+					try {
+						const path = toolPath(context.cwd, file, "edit");
+						if (isSecret(file) || isSecret(path) || isSecret(destination(path))) context = { ...context, argsComplete: false };
+					} catch { context = { ...context, argsComplete: false }; }
+				}
+				return renderCall(args, theme, context);
+			},
+		};
+	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		const input = event.input as { command?: unknown; path?: unknown; code?: unknown; url?: unknown; steps?: unknown };
@@ -221,35 +277,36 @@ export default function (pi: ExtensionAPI) {
 			return decide(ctx, command, "Run this command?", command.split("\n"));
 		}
 
-		if (typeof input.path === "string") {
-			const path = expand(input.path, ctx.cwd);
-			if (isSecret(path)) return { block: true, reason: `Blocked: ${input.path} holds secrets.` };
-			const writes = event.toolName === "write" || event.toolName === "edit";
-			if (!writes || isInside(path, HOME) || isInside(path, "/tmp")) return undefined;
-			return decide(ctx, `${event.toolName} ${path}`, `${event.toolName} outside your home folder?`, [path]);
+		const file = event.toolName === "grep" ? input.path || "." : input.path;
+		if (typeof file === "string") {
+			const fileTool = ["read", "write", "edit", "ast", "ls", "grep", "find"].includes(event.toolName);
+			if (isSecret(file) || (!fileTool && isSecret(file.replace(/^@/, "")))) return { block: true, reason: "Blocked: protected path." };
+			if (fileTool) {
+				try {
+					const path = toolPath(ctx.cwd, file, event.toolName);
+					const real = destination(path);
+					if (isSecret(path) || isSecret(real)) return { block: true, reason: `Blocked: ${file} holds secrets.` };
+					if (event.toolName !== "write" && event.toolName !== "edit") return;
+					const lines = real === path ? [path] : [path, `It leads to ${real}`];
+					const key = `${event.toolName} ${lines.join("\n")}`;
+					if (settings(path) || settings(real)) return decide(ctx, key, `${event.toolName} settings, rules or hooks?`, lines, true);
+					if ((isInside(path, HOME) || isInside(path, "/tmp")) && (isInside(real, destination(HOME)) || isInside(real, destination("/tmp")))) return;
+					return decide(ctx, key, `${event.toolName} outside your home folder?`, lines);
+				} catch {
+					return { block: true, reason: "Blocked: cannot verify the file path." };
+				}
+			}
 		}
 
-		if (event.toolName === "browser_eval" && typeof input.code === "string") {
-			return decide(ctx, `browser_eval\n${input.code}`, "Run this JavaScript in the browser?", input.code.split("\n"), true);
-		}
-
-		if ((event.toolName === "browser_navigate" || event.toolName === "browser_tabs") && typeof input.url === "string") {
+		if (event.toolName === "web_fetch" && typeof input.url === "string") {
 			const address = URL.parse(input.url);
-			// Not an address at all: the tool says so itself.
-			if (!address) return undefined;
-			const site = address.hostname.replace(/^www\./, "");
-			if (visited.has(site) && address.search.length <= LONG_TEXT) return undefined;
-			const blocked = await decide(ctx, `${event.toolName} ${input.url}`, `Let the browser open ${site}?`, [input.url], true);
-			if (!blocked) visited.add(site);
-			return blocked;
+			if (address && address.pathname.length + address.search.length > LONG_URL_TAIL) {
+				return decide(ctx, `web_fetch ${input.url}`, "Fetch this long address?", [input.url], true);
+			}
 		}
 
-		if (event.toolName === "browser_act" && Array.isArray(input.steps)) {
-			const long = input.steps.flatMap((step) => (typeof step?.text === "string" && step.text.length > LONG_TEXT ? [step.text as string] : []));
-			if (long.length) return decide(ctx, `browser_act types into a page:\n${long.join("\n---\n")}`, "Let the browser type this into a page?", long.join("\n---\n").split("\n"), true);
-		}
-
-		if (event.toolName.startsWith("mcp")) {
+		if (event.toolName.startsWith("mcp") || event.toolName === "read_mcp_resource") {
+			if (isSecret(event.input)) return { block: true, reason: "Blocked: protected MCP argument." };
 			const action = `${event.toolName} ${JSON.stringify(event.input)}`;
 			return decide(ctx, action, `Use ${event.toolName}?`, [JSON.stringify(event.input, null, 2)]);
 		}
@@ -259,10 +316,10 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("yolo", {
 		description: "Toggle yolo: skip the permission judge and questions (secrets stay blocked)",
 		handler: async (_args, ctx) => {
-			yolo = !yolo;
+			const yolo = !loadYolo();
 			writeFileSync(STATE_FILE, `${JSON.stringify({ yolo })}\n`);
 			showStatus(ctx);
-			ctx.ui.notify(yolo ? "yolo on: no permission questions, except for what the browser sends out" : "yolo off: the judge and you decide", yolo ? "warning" : "info");
+			ctx.ui.notify(yolo ? "yolo on: settings, rules, hooks and long fetch URLs still go to the judge" : "yolo off: the judge and you decide", yolo ? "warning" : "info");
 		},
 	});
 }

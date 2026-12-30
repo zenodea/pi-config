@@ -228,7 +228,7 @@
     }),
     versions: Object.freeze({
       list: () => request('_versions'),
-      restore: n => request(`_restore/${encodeURIComponent(n)}`, 'POST', undefined, { root: current, restore: true }),
+      ...(!readOnly || mode === 'shell' ? {restore: (n, version) => request(`_restore/${encodeURIComponent(n)}`, 'POST', {}, { root: current, restore: true, version })} : {}),
     }),
     focusPi: () => request('_focus', 'POST'),
     send: (text, data) => request('_message', 'POST', { text, data }),

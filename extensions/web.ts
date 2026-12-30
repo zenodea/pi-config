@@ -13,6 +13,7 @@ import { Type } from "typebox";
 
 const EXA_MCP = "https://mcp.exa.ai/mcp";
 const TIMEOUT_MS = 30_000;
+const MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_CHARS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
 
@@ -26,6 +27,23 @@ function clip(text: string, max: number): string {
 	return text.length <= max ? text : `${text.slice(0, max)}\n\n[… cut at ${max} of ${text.length} characters; ask for more with a larger maxChars]`;
 }
 
+async function readText(response: Response): Promise<string> {
+	if (!response.body) return "";
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let bytes = 0, text = "";
+	while (true) {
+		const { value, done } = await reader.read();
+		if (done) return text + decoder.decode();
+		bytes += value.byteLength;
+		if (bytes > MAX_BYTES) {
+			await reader.cancel();
+			throw new Error("Web response exceeds 10 MiB");
+		}
+		text += decoder.decode(value, { stream: true });
+	}
+}
+
 async function exaSearch(query: string, numResults: number, signal?: AbortSignal): Promise<string> {
 	const response = await fetch(`${EXA_MCP}?tools=web_search_exa`, {
 		method: "POST",
@@ -33,7 +51,7 @@ async function exaSearch(query: string, numResults: number, signal?: AbortSignal
 		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "web_search_exa", arguments: { query, numResults } } }),
 		signal: withTimeout(signal),
 	});
-	const body = await response.text();
+	const body = await readText(response);
 	if (!response.ok) throw new Error(`Exa search failed (${response.status}): ${body.slice(0, 300)}`);
 
 	// The reply is either JSON or server-sent events with JSON in "data:" lines.
@@ -74,8 +92,10 @@ function htmlToText(html: string, base: string): string {
 		.replace(/<li[^>]*>/gi, "\n- ")
 		.replace(/<(pre|code)[^>]*>/gi, "`")
 		.replace(/<\/(pre|code)>/gi, "`")
-		.replace(/<a\s[^>]*href="([^"#][^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, text: string) => {
+		.replace(/<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*>([\s\S]*?)<\/a>/gi, (_m, double, single, bare, text: string) => {
 			const label = text.replace(/<[^>]+>/g, "").trim();
+			const href = double ?? single ?? bare;
+			if (!href || href.startsWith("#")) return label;
 			try {
 				return label ? `${label} (${new URL(decode(href), base).href})` : "";
 			} catch {
@@ -101,7 +121,7 @@ async function fetchPage(url: string, signal?: AbortSignal): Promise<{ text: str
 	if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText} for ${url}`);
 	const type = response.headers.get("content-type") ?? "";
 	if (/pdf|image\/|audio\/|video\/|octet-stream|zip/i.test(type)) throw new Error(`${url} is ${type}, not a text page`);
-	const raw = await response.text();
+	const raw = await readText(response);
 	const html = /html|xml/i.test(type) || /^\s*<(!doctype|html)/i.test(raw);
 	return { text: html ? htmlToText(raw, response.url || url) : raw, type, finalUrl: response.url || url };
 }

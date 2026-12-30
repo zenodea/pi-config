@@ -61,14 +61,16 @@ function page(body: string, { variables }: Palette): string {
 }
 
 class FigureView extends Box {
+	readonly key: string;
 	constructor(
-		readonly key: string,
+		key: string,
 		figure: Figure,
 		caption: string,
 		view: { showImages: boolean; expanded: boolean; pad: number },
 		theme: Theme,
 	) {
 		super(view.pad, 0);
+		this.key = key;
 		if (view.showImages) {
 			this.addChild(
 				new Image(
@@ -89,7 +91,15 @@ class FigureView extends Box {
 	}
 
 	render(width: number): string[] {
-		return super.render(width).map((line) => line + SKIP_MARK);
+		return super.render(width).map(line => {
+			// The image occupies terminal cells even though its control sequence measures zero.
+			const columns = Number(/(?:\x1b_G[^;\x1b]*\bc|\x1b\]1337;File=[^:]*\bwidth)=(\d+)/.exec(line)?.[1]);
+			if (columns) {
+				const left = Math.max(0, Math.floor((width - columns) / 2));
+				line = " ".repeat(left) + line.trim() + " ".repeat(width - left);
+			}
+			return line + SKIP_MARK;
+		});
 	}
 }
 

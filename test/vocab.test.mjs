@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, getOsc8LinkAtColumn, Markdown, setCapabilities, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { getCapabilities, getKeybindings, getOsc8LinkAtColumn, Markdown, setCapabilities, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { liveTheme } from "../extensions/lib/live.ts";
+import { MessageBody } from "../extensions/lib/message-body.ts";
 import { Chat } from "../extensions/lib/chat.ts";
 import { ChatScreen } from "../extensions/lib/chat-screen.ts";
 import { OPEN_VOCAB } from "../extensions/lib/shortcuts.ts";
@@ -42,10 +43,11 @@ test("only specific phrases and deliberately bold terms get vocabulary links in 
 	await handlers.before_agent_start({ systemPromptOptions: { sections } }, { hasUI: false });
 	assert.equal(sections.vocab, undefined);
 	const popups = [];
+	let popup;
 	let reads = 0;
 	const branch = [{ type: "message", message: { role: "assistant", content: [{ type: "text", get text() { reads++; return "plain mutex and latch"; } }] } }];
 	await handlers.session_start({}, { mode: "tui", sessionManager: { getBranch: () => branch },
-		ui: { custom: factory => { const popup = factory({requestRender() {}}, liveTheme(), {}, () => {}); popups.push(popup.render(48).map(stripTerminalSequences).join("\n")); } } });
+		ui: { custom: factory => { popup = factory({requestRender() {}}, liveTheme(), getKeybindings(), () => {}); popups.push(popup.render(48).map(stripTerminalSequences).join("\n")); } } });
 	const click = async (component, x, y, width) => {
 		const handled = component.handleMouse({ type: "click", button: "left", x, y, width });
 		await Promise.resolve();
@@ -79,6 +81,12 @@ test("only specific phrases and deliberately bold terms get vocabulary links in 
 	const literal = new Markdown("**C\\+\\+**", 0, 0, theme, undefined, { preserveBackslashEscapes: true });
 	assert.equal(stripTerminalSequences(literal.render(80)[0]).trim(), "C\\+\\+");
 	assert.deepEqual(underlined(literal.render(80)), []);
+
+	const table = new MessageBody("| name | value |\n| --- | --- |\n| vector clock | ok |", liveTheme(), theme);
+	const lines = table.render(80).map(stripTerminalSequences);
+	const y = lines.findIndex(line => line.includes("vector clock"));
+	assert.equal(await click(table, 6, y, 80), undefined, "the centered table margin is not a link");
+	assert.ok((await click(table, lines[y].indexOf("vector clock"), y, 80))?.handled);
 
 	const joined = md("*vector clock* and vector clock.");
 	assert.deepEqual(underlined(joined.render(80)), ["vector clock"]);
@@ -185,4 +193,14 @@ test("only specific phrases and deliberately bold terms get vocabulary links in 
 	assert.deepEqual(underlined(learned.render(40)), ["latch"]);
 	await click(learned, 1, 0, 40);
 	assert.match(popups.at(-1), /▸ Lock •/, "a changed alias file refreshes both links and chat marks");
+
+	const terms = Array.from({ length: 15 }, (_, i) => [`T${i}`, "definition"]);
+	writeFileSync(join(dir, "vocab.json"), JSON.stringify(Object.fromEntries(terms)));
+	await events.emit(OPEN_VOCAB);
+	const count = () => stripTerminalSequences(popup.render(48).at(-1)).match(/\d+\/15/)[0];
+	assert.equal(count(), "1/15");
+	popup.handleInput("\x1b[6~");
+	assert.equal(count(), "7/15");
+	popup.handleInput("\x1b[5~");
+	assert.equal(count(), "1/15");
 });

@@ -54,6 +54,17 @@ export function highlightCommand(command: string): string[] {
 	return out;
 }
 
+// Keep RPC text plain. Only the terminal that will draw the question adds colour.
+export function approvalTitle(title: string, mode: string): string {
+	const prefix = "Run this command?\n\n";
+	if (mode !== "tui" || !title.startsWith(prefix)) return title;
+	const body = title.slice(prefix.length);
+	const at = body.lastIndexOf("\nJudge: ");
+	const command = at < 0 ? body : body.slice(0, at);
+	const warning = at < 0 ? "" : body.slice(at);
+	return prefix + highlightCommand(command).join("\n") + warning;
+}
+
 const ORIGINAL = Symbol.for("dotfiles.pi.bash-highlight.original");
 const HIGHLIGHTED = Symbol.for("dotfiles.pi.bash-highlight.highlighted");
 

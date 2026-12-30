@@ -1,20 +1,20 @@
 /**
  * Grouped - consecutive tool calls drawn as one tree instead of one box each.
  *
- *   ● 6 tool calls · 1 failed
- *   ├ Searched cache_warm
- *   ├ Read interactive-mode.js, fork_picker.zig, sessions.zig
- *   ├ Thought
- *   ├ Edited src/session.zig +58 / -18
- *   └ Exited 1 zig fmt, zig build test
+ *   ●  6 tool calls · 1 failed
+ *   ├─ Searched cache_warm
+ *   ├─ Read interactive-mode.js, fork_picker.zig, sessions.zig
+ *   ├─ Thought
+ *   ├─ Edited src/session.zig +58 / -18
+ *   └─ Exited 1 zig fmt, zig build test
  *
  * A turn is one group: everything the agent does between my message and its
  * answer, in order. Its thoughts are lines of the tree; pi's own rows for those
  * are left out. What it says on the way breaks the tree: the words are drawn in
  * full, as pi draws them, and a new tree starts below. Neighbouring
- * calls of one kind share a line. A running call spins and says how long it has
- * run. Click a line to open that entry: the call and its output as pi would
- * have drawn them (a thought: its text). ctrl+o opens every entry.
+ * calls of one kind share a line. While work is running the count previews just
+ * the current step. Chats and compactions separate batches. Click the count,
+ * then a step to inspect it. Ctrl+O opens every tool, including scripts.
  *
  * ask_user, figure and codemode end a group. A todo update only does so on error. A
  * published artifact is a line of its own, with its address as a link. With
@@ -26,16 +26,16 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AssistantMessageComponent, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, ToolExecutionComponent, type ToolRenderers } from "@earendil-works/pi-coding-agent";
-import { type Component, Container, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { AssistantMessageComponent, CustomMessageComponent, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme, ToolExecutionComponent, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { type Component, Container, foregroundAnsi, mixColors, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { label as chatLabel } from "./lib/chat-act.ts";
+import { codemode, trackScriptImages } from "./lib/codemode.ts";
 import { SKIP_MARK } from "./lib/reader.ts";
 import { liveTheme } from "./lib/live.ts";
 import { CHAT_VISIBLE } from "./lib/status-line.ts";
-import { type Call, describe, draw, folds, groupItems, type Groups, type Item, oneLine, publishes, type Row, scan, STANDALONE, thoughtRows, visibleTodoError, withoutThoughts } from "./lib/grouped.ts";
-import { THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
+import { ACTIVITY, type Attach, type Call, chatId, describe, draw, folds, groupItems, type Groups, type Item, type Notice, oneLine, type Paint, publishes, type Row, scan, STANDALONE, thoughtRows, visibleTodoError, withoutThoughts } from "./lib/grouped.ts";
+import { elapsed, THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
-const STATE_FILE = join(getAgentDir(), "grouped.json");
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ORIGINAL_RENDER = Symbol.for("pi-config.grouped.render");
 const ORIGINAL_MOUSE = Symbol.for("pi-config.grouped.mouse");
@@ -76,6 +76,7 @@ interface Entry {
 	partial: boolean;
 	isError: boolean;
 	startedAt?: number;
+	endedAt?: number;
 	/** Opened by a click. */
 	open: boolean;
 	/** pi's own renderers for this tool, used for the body of an open entry. */
@@ -85,19 +86,26 @@ interface Entry {
 	innerCall?: Component;
 	innerResult?: Component;
 	imageSlot?: GroupResult;
+	notice?: Notice;
+	component?: Component;
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 
 function subagentLabel(args: any, details: any, done: boolean): string {
 	const name = text(args?.agent);
-	switch (args?.action) {
+	switch (args?.action ?? "message") {
+		case "help":
+			return "Read subagent help";
+		case "dispatch":
+			return `${done ? "Dispatched" : "Dispatching"} ${Array.isArray(args.workers) ? args.workers.map((w: { agent?: string }) => w?.agent).join(", ") : "workers"}`;
 		case "message":
-			return `Messaged ${name}  ${text(args.message).trim().split("\n")[0]}`;
+			return `Messaged ${name}  ${text(args?.message).trim().split("\n")[0]}`;
 		case "wait": {
 			const agents = Array.isArray(details?.agents) ? details.agents.filter((agent: unknown) => typeof agent === "string") : [];
 			return `${done ? "Waited" : "Waiting"} for ${name || agents.join(", ") || "subagents"}`;
 		}
+		case "list":
 		case "status":
 			return `Checked ${name || "subagents"}`;
 		case "stop":
@@ -127,7 +135,11 @@ function artifactLabel(args: any, details: any, finished: boolean): string {
 function fallback(entry: Entry, done: boolean): string {
 	const { name, args } = entry;
 	const details = entry.result?.details as any;
-	if (name === "chat") return chatLabel(args ?? {});
+	if (name === "chat") {
+		if (args?.action === "help") return "Read chat help";
+		// Invalid calls still reach the renderer, before or without schema validation.
+		return chatLabel({ ...args, text: text(args?.text), to: Array.isArray(args?.to) ? args.to.filter((v: unknown) => typeof v === "string") : [] });
+	}
 	if (name === "subagent") return subagentLabel(args, details, done);
 	if (name === "artifact") return artifactLabel(args, details, done && !entry.isError);
 	const first = Object.values(args ?? {}).find((value) => typeof value === "string" && value.length > 0) as string | undefined;
@@ -136,6 +148,8 @@ function fallback(entry: Entry, done: boolean): string {
 
 export default function (pi: ExtensionAPI) {
 	routeGroupedImages();
+	trackScriptImages(pi);
+	const STATE_FILE = join(getAgentDir(), "grouped.json");
 	let enabled = true;
 	try {
 		enabled = JSON.parse(readFileSync(STATE_FILE, "utf8")).enabled !== false;
@@ -145,6 +159,13 @@ export default function (pi: ExtensionAPI) {
 
 	const entries = new Map<string, Entry>();
 	const openThoughts = new Set<string>();
+	const branches = new Map<string, Set<string>>();
+	let task: string | undefined;
+	const noteTodo = (message: { toolName: string; details?: unknown }) => {
+		if (message.toolName !== "todo") return;
+		const tasks = (message.details as { tasks?: { status: string; activeForm?: string }[] })?.tasks;
+		if (Array.isArray(tasks)) task = oneLine(text(tasks.find(t => t.status === "in_progress")?.activeForm));
+	};
 	/** Finished messages, then the reply being streamed. */
 	let committed: Item[] = [];
 	let streaming: Item[] = [];
@@ -154,7 +175,17 @@ export default function (pi: ExtensionAPI) {
 	let groups: Groups | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	const running = new Set<string>();
+	const interrupted = new Set<string>();
+	const interrupt = (entry: Entry) => {
+		entry.result = { ...entry.result, content: [...entry.result?.content ?? [], { type: "text", text: "Operation interrupted" }] };
+		entry.partial = false;
+		entry.isError = true;
+		entry.revision = ++revision;
+	};
 	let covered = false;
+	let boundary = 0;
+	let compacting: string | undefined;
+	let compactions = 0;
 	const pause = () => {
 		clearInterval(timer);
 		timer = undefined;
@@ -164,21 +195,48 @@ export default function (pi: ExtensionAPI) {
 		running.clear();
 	};
 
-	const grouping = (): Groups => (groups ??= groupItems([...committed, ...streaming], thoughtsInTree));
+	const grouping = (): Groups => (groups ??= groupItems([...committed, ...streaming].map(item =>
+		item !== "break" && item.notice && !entries.has(item.id) ? "break" : item), thoughtsInTree));
+	const noticeItem = (id: string, kind: Notice): Item => ({ id, tool: kind, notice: true });
 
 	/** The transcript as it is stored: after a resume, a fork, or a jump in the tree. */
-	const rebuild = (ctx: ExtensionContext) => {
+	const rebuild = (ctx: ExtensionContext, compacted = false) => {
+		stopAnimation();
+		interrupted.clear();
+		if (!compacted) {
+			entries.clear();
+			openThoughts.clear();
+			branches.clear();
+		}
 		committed = [];
 		streaming = [];
-		for (const entry of ctx.sessionManager.getBranch()) {
+		task = undefined;
+		// The model sees the summary first. Pi puts a newly completed one after
+		// the retained messages on screen. Never build a tree under an omitted head.
+		if (compacting) { entries.delete(compacting); compacting = undefined; }
+		const context = ctx.sessionManager.buildContextEntries?.() ?? ctx.sessionManager.getBranch();
+		const shown = compacted && context[0]?.type === "compaction" ? [...context.slice(1), context[0]] : context;
+		for (const entry of shown) {
 			if (entry.type === "message") {
 				const { message } = entry;
-				if (message.role === "assistant") committed.push(...scan(message));
-				else if (message.role !== "toolResult" || visibleTodoError(message)) committed.push("break");
+				if (message.role === "toolResult") {
+					noteTodo(message);
+					interrupted.delete(message.toolCallId);
+				}
+				if (message.role === "assistant") {
+					const items = scan(message);
+					for (const item of items) if (item !== "break" && item.tool) interrupted.add(item.id);
+					if (enabled) committed.push(...items);
+				} else if (message.role !== "toolResult" || visibleTodoError(message)) committed.push("break");
+			} else if (enabled && entry.type === "custom_message" && entry.customType === "chat" && entry.display) {
+				committed.push(noticeItem(chatId(entry), "chat"));
+			} else if (enabled && entry.type === "compaction") {
+				committed.push(noticeItem(`compaction:${entry.id}`, "compaction"));
 			} else if (entry.type === "custom_message" || entry.type === "compaction" || entry.type === "branch_summary") {
 				committed.push("break");
 			}
 		}
+		if (!compacted) committed.push("break"); // Replayed trees aren't still growing.
 		groups = undefined;
 	};
 
@@ -192,7 +250,11 @@ export default function (pi: ExtensionAPI) {
 			const heads = new Set<string>();
 			if (liveHead) heads.add(liveHead);
 			for (const id of running) heads.add(byTool.get(id)?.find(item => item.tool)?.id ?? id);
-			for (const head of heads) entries.get(head)?.context?.invalidate?.();
+			for (const head of heads) {
+				const entry = entries.get(head);
+				const context = entry?.notice ? byTool.get(head)?.map(item => entries.get(item.id)?.context).find(c => c?.invalidate) : entry?.context;
+				context?.invalidate?.();
+			}
 		}, 120);
 		timer.unref();
 	};
@@ -210,7 +272,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			// Pi's edit result fills in the diff on the call component. Build both before drawing either.
 			entry.innerCall = inner?.renderCall?.(entry.args, theme, { ...context, expanded, lastComponent: entry.innerCall });
-			entry.innerResult = entry.result && inner?.renderResult?.(entry.result as any, { expanded, isPartial: entry.partial }, theme, { ...context, expanded, lastComponent: entry.innerResult });
+			entry.innerResult = entry.result && inner?.renderResult?.(entry.result as any, { expanded, isPartial: entry.partial }, theme, { ...context, isError: entry.isError, expanded, lastComponent: entry.innerResult });
 			if (entry.innerCall) lines.push(...entry.innerCall.render(width));
 			if (entry.innerResult) lines.push(...entry.innerResult.render(width));
 			else if (entry.result) {
@@ -232,7 +294,11 @@ export default function (pi: ExtensionAPI) {
 	/** The row of one tool call: the whole tree when it is the first call of its group, nothing otherwise. */
 	class GroupRow implements Component {
 		private rows: Row[] = [];
-		private cached?: { width: number; items: Item[]; thoughtsInTree: boolean; revision: number; lines: string[] };
+		private branches = new Set<string>();
+		private growing = false;
+		private fadeUntil = 0;
+		private frame?: ReturnType<typeof setTimeout>;
+		private cached?: { width: number; items: Item[]; finished: boolean; thoughtsInTree: boolean; revision: number; lines: string[] };
 		private readonly id: string;
 		private readonly theme: Theme;
 		constructor(id: string, theme: Theme) {
@@ -241,31 +307,44 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		render(width: number): string[] {
-			const { byTool, thoughtHeads } = grouping();
+			const { byTool, thoughtHeads, tail } = grouping();
 			const group = byTool.get(this.id) ?? thoughtHeads.get(this.id) ?? [{ id: this.id, tool: entries.get(this.id)?.name }];
 			if ((group.find((item) => item.tool) ?? group[0])?.id !== this.id) {
 				this.cached = undefined;
 				return this.rows = [];
 			}
 			// Regrouping a streaming tail makes new arrays, but keeps the finished items themselves.
+			const finished = group !== tail;
 			const cached = this.cached;
-			if (cached?.width === width && cached.thoughtsInTree === thoughtsInTree && cached.items.length === group.length &&
+			if (cached?.width === width && cached.finished === finished && cached.thoughtsInTree === thoughtsInTree && cached.items.length === group.length &&
 				group.every((item, i) => item === cached.items[i] && (entries.get(item.id)?.revision ?? 0) <= cached.revision)) return cached.lines;
 			this.cached = undefined;
-			const expanded = entries.get(this.id)?.context?.expanded === true;
+			const head = entries.get(this.id);
+			const expanded = head?.context?.expanded === true;
+			const showSteps = !thoughtsInTree && group.some(item => item.thought !== undefined);
+			const root = group[0]!.id;
+			this.branches = branches.get(root) ?? new Set();
+			branches.set(root, this.branches);
+			const script = head?.name === "codemode";
 			const calls: Call[] = [];
-			for (const item of group) {
+			for (const item of script ? [] : group) {
 				if (item.thought !== undefined) {
 					if (!thoughtsInTree) continue;
 					const open = openThoughts.has(item.id);
 					const ms = thoughtMs(item.at, item.index ?? 0, item.index ?? 0);
-					calls.push({ id: item.id, kind: "thinking", values: [], done: !item.live, failed: false, elapsedMs: ms ?? -1, open, body: open ? wrapTextWithAnsi(this.theme.fg("thinkingText", item.thought), Math.max(10, width - 2)) : [] });
+					calls.push({ id: item.id, kind: "thinking", values: [], done: !item.live, failed: false, elapsedMs: ms ?? -1, open, body: [],
+						detailsAt: room => wrapTextWithAnsi(this.theme.fg("thinkingText", item.thought!), room) });
 					continue;
 				}
 				const entry = entries.get(item.id);
 				// A call pi has not drawn yet (its row comes later in this same frame).
 				if (!entry) {
-					calls.push({ id: item.id, elapsedMs: 0, open: false, body: [], done: false, ...describe({ name: item.tool ?? "", args: {}, done: false, isError: false, output: "" }) });
+					calls.push({ id: item.id, elapsedMs: 0, open: false, body: [], done: false, ...describe({ name: item.tool ?? "", args: {}, done: false, waiting: true, isError: false, output: "" }) });
+					continue;
+				}
+				if (entry.notice) {
+					calls.push({ id: item.id, kind: "other", values: [], notice: entry.notice, component: entry.component,
+						done: !entry.partial, failed: entry.isError, elapsedMs: 0, open: false, body: [] });
 					continue;
 				}
 				const done = !!entry.result && !entry.partial;
@@ -276,26 +355,69 @@ export default function (pi: ExtensionAPI) {
 					done,
 					elapsedMs: entry.startedAt === undefined ? 0 : Date.now() - entry.startedAt,
 					open,
-					body: open ? body(entry, expanded, Math.max(1, width - 2)) : [],
-					...describe({ name: entry.name, args: entry.args, done, isError: entry.isError, details: entry.result?.details, output }, oneLine(fallback(entry, done))),
+					body: [], detailsAt: room => body(entry, expanded || entry.name === "bash", room),
+					...describe({ name: entry.name, args: entry.args, done, waiting: !done && entry.context?.executionStarted === false, isError: entry.isError, details: entry.result?.details, output }, oneLine(fallback(entry, done))),
 					address: done && !entry.isError && publishes(entry.name, entry.args) ? text((entry.result?.details as any)?.url) || undefined : undefined,
 				});
 			}
+			const spinner = SPINNER[Math.floor(Date.now() / 120) % SPINNER.length]!;
+			const done = script ? !!head.result && !head.partial : calls.every(call => call.done);
+			// Start on the boundary event, never when scrolling back to an old group.
+			const active = script ? !done && head.startedAt !== undefined : group === tail;
+			if (this.growing && !active) this.fadeUntil = (script ? head.endedAt ?? 0 : boundary) + 160;
+			this.growing = active && !covered && !expanded && thoughtsInTree;
+			if (covered || expanded || !thoughtsInTree || this.branches.has("root") || head?.isError || calls.some(c => c.failed || c.standalone)) this.fadeUntil = 0;
+			const fade = done && head && this.theme.colors ? Math.max(0, this.fadeUntil - Date.now()) / 160 : 0;
 			// Colour only: the theme's italics for dim text stay out of the tree.
-			const paint = { fg: (color: Parameters<Theme["fg"]>[0], text: string) => this.theme.fg(color, text).replace(/\x1b\[2?3m/g, ""), bold: (text: string) => this.theme.bold(text) };
-			this.rows = draw(paint, calls, width, SPINNER[Math.floor(Date.now() / 120) % SPINNER.length]!);
+			const theme = this.theme;
+			const paint: Paint = { fg: (color, text) => theme.fg(color, text).replace(/\x1b\[2?3m/g, ""), bold: text => theme.bold(text) };
+			const mix = (from: keyof Theme["colors"], to: keyof Theme["colors"], t: number, text: string) => foregroundAnsi(mixColors(theme.colors[from], theme.colors[to], t, "srgb"), theme.getColorMode()) + text + "\x1b[39m";
+			if (theme.colors && !done) paint.highlight = (text, amount) => mix("text", "accent", amount, text);
+			if (fade && head) {
+				paint.finish = (color, text) => mix(color, "success", fade * 0.55, text);
+				if (!script) paint.fg = (color, text) => color === "success" ? theme.fg(color, text) : mix(color, "border", 1 - fade * 0.8, text);
+				this.frame ??= setTimeout(() => {
+					this.frame = undefined;
+					if (!covered && entries.get(this.id) === head) head.context?.invalidate?.();
+				}, 40).unref();
+			}
+			this.rows = script ? codemode(paint, {
+				code: text(head.args?.code), result: head.result, images: head.imageSlot?.[GROUP_IMAGES] ?? [],
+				done, failed: head.isError, expanded, branches: this.branches,
+				elapsedMs: head.context?.durationMs ?? (head.startedAt === undefined ? undefined : (head.endedAt ?? Date.now()) - head.startedAt),
+			}, width, spinner) : draw(paint, calls, width, { finished: finished && !fade, expanded: expanded || showSteps, branches: this.branches, task });
 			const lines = this.rows.map((row) => (row.body ? row.text : SKIP_MARK + row.text));
-			if (calls.every(call => call.done)) this.cached = { width, items: group, thoughtsInTree, revision, lines };
+			if (done && !fade) this.cached = { width, items: group, finished, thoughtsInTree, revision, lines };
 			return lines;
 		}
 
 		handleMouse(event: TuiMouseEvent) {
 			if (event.type !== "click" || event.button !== "left") return undefined;
-			const ids = this.rows[event.y]?.ids ?? [];
-			if (!ids.length) return undefined;
-			// A merged line opens all its calls; any open one closes them all.
+			const row = this.rows[event.y];
+			if (!row) return undefined;
+			// Consume clicks on forced-open headers too: Pi's outer region would toggle the whole tool.
+			if (row.branch) {
+				if (entries.get(this.id)?.context?.expanded) return { handled: true };
+				if (!this.branches.delete(row.branch)) this.branches.add(row.branch);
+				this.invalidate();
+				return { handled: true, render: true };
+			}
+			if (row.notice) {
+				const { id, x, y, width, height } = row.notice;
+				if (y === 0 && entries.get(this.id)?.context?.expanded) return { handled: true };
+				const component = entries.get(id)?.component;
+				const revealed = row.preview && component && component.render(width).length > 1;
+				if (row.preview || y === 0) this.branches.add("root");
+				if (!revealed) component?.handleMouse?.({ ...event, x: (event.x ?? 0) - x, y, width, height });
+				this.invalidate();
+				return { handled: true, render: true };
+			}
+			const ids = row.ids ?? [];
+			if (!ids.length || (entries.get(this.id)?.context?.expanded && entries.has(ids[0]!))) return { handled: true };
+			if (row.batch) { this.branches.add("root"); this.branches.add(row.batch); }
+			// Merged rows split into individual calls once open.
 			const isOpen = (id: string) => openThoughts.has(id) || entries.get(id)?.open === true;
-			const open = !ids.some(isOpen);
+			const open = row.preview || !ids.some(isOpen);
 			for (const id of ids) {
 				const entry = entries.get(id);
 				if (entry) entry.open = open;
@@ -308,18 +430,39 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		invalidate(): void {
+			this.cached = undefined;
 			const entry = entries.get(this.id);
 			if (entry) entry.revision = ++revision;
 		}
 	}
 
+	// Pi gives every custom message a leading spacer, even if its renderer
+	// returned no rows. A notice drawn higher up must leave no blank line here.
+	const custom = CustomMessageComponent?.prototype as any;
+	if (custom?.render) {
+		const render = custom[ORIGINAL_RENDER] ??= custom.render;
+		custom.render = function (width: number) {
+			const lines = render.call(this, width);
+			return this.customComponent instanceof GroupRow && lines.length === 1 && !lines[0].trim() ? [] : lines;
+		};
+	}
+
+	const attach: Attach = (id, kind, component, theme, expanded) => {
+		if (!enabled) return;
+		entries.set(id, { revision: ++revision, name: kind, args: {}, open: false, partial: false, isError: false,
+			notice: kind, component, context: { expanded } });
+		groups = undefined;
+		return new GroupRow(id, theme);
+	};
+
 	pi.registerToolRenderer((toolName, next) => {
 		const inner = next();
-		if (!enabled || STANDALONE.has(toolName)) return inner;
+		if (toolName !== "codemode" && (!enabled || STANDALONE.has(toolName))) return inner;
 		const note = (id: string, args: any, theme: Theme, context: any): Entry => {
 			let entry = entries.get(id);
 			if (!entry) {
 				entry = { revision: 0, name: toolName, args, partial: false, isError: false, open: false };
+				if (interrupted.delete(id)) interrupt(entry);
 				entries.set(id, entry);
 				groups = undefined;
 			}
@@ -332,7 +475,7 @@ export default function (pi: ExtensionAPI) {
 			renderShell: "self",
 			renderCall(args, theme, context) {
 				const entry = note(context.toolCallId, args, theme, context);
-				if (entry.startedAt !== undefined && (!entry.result || entry.partial)) {
+				if (context.executionStarted !== undefined && (!entry.result || entry.partial)) {
 					running.add(context.toolCallId);
 					animate();
 				}
@@ -341,7 +484,10 @@ export default function (pi: ExtensionAPI) {
 			renderResult(result, options, theme, context) {
 				const entry = note(context.toolCallId, context.args, theme, context);
 				Object.assign(entry, { result, partial: options.isPartial, isError: context.isError === true });
-				if (!options.isPartial) running.delete(context.toolCallId);
+				if (!options.isPartial) {
+					running.delete(context.toolCallId);
+					entry.endedAt ??= Date.now();
+				}
 				entry.imageSlot = context.lastComponent instanceof GroupResult ? context.lastComponent : new GroupResult();
 				return entry.imageSlot;
 			},
@@ -369,15 +515,16 @@ export default function (pi: ExtensionAPI) {
 			let pendingHead = false;
 			try {
 				const message = this.lastMessage;
-				if (enabled && message && Array.isArray(message.content)) {
+				if (message && Array.isArray(message.content)) {
 					if (thoughtsInTree !== (this.hideThinkingBlock === true)) {
 						thoughtsInTree = !thoughtsInTree;
 						groups = undefined;
 					}
 					const opened = [...(this.thinkingVisibilityOverrides?.values?.() ?? [])].some((hidden) => hidden === false);
 					if (thoughtsInTree && !opened) {
-						if (folds(message)) return [];
-						const { inTree, thoughtHeads } = grouping(), runs = thoughtRows(message);
+						const { byTool, inTree, thoughtHeads } = grouping();
+						if (folds(message, byTool)) return [];
+						const runs = thoughtRows(message);
 						heads = runs.map(ids => ids.find(id => thoughtHeads.has(id)));
 						hide = runs.map((ids, i) => !heads[i] && ids.every(id => inTree.has(id)));
 						// At thinking_start Pi has not made a native row yet: anchor the tree before the first delta.
@@ -432,36 +579,93 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		// thinking.ts keeps thoughts closed by default; the reply's own rows correct this if I open them all.
 		thoughtsInTree = true;
-		stopAnimation();
-		entries.clear();
-		openThoughts.clear();
+		(globalThis as any)[ACTIVITY] = attach;
 		rebuild(ctx);
 	});
 	pi.on("session_tree", (_event, ctx) => rebuild(ctx));
-	pi.on("session_compact", (_event, ctx) => rebuild(ctx));
+	// Pi owns the status indicator and cancellation. An existing activity tree
+	// also shows the in-flight step until Pi replaces the retained transcript.
+	const reasonLabel = (reason: string) => reason === "threshold" || reason === "overflow" ? ` · ${reason}` : "";
+	pi.on("session_before_compact", (event, ctx) => {
+		if (!enabled || compacting || !grouping().tail?.some(item => item.tool && entries.has(item.id))) return;
+		const id = compacting = `compacting:${++compactions}`;
+		const start = Date.now(), theme = ctx.ui.theme;
+		const entry: Entry = { revision: ++revision, name: "compaction", notice: "compaction", args: {}, open: false, partial: true, isError: false };
+		entry.component = { invalidate() {}, render: () => [theme.fg("accent", " ≡  ") + "Compacting context" + reasonLabel(event.reason),
+			theme.fg("dim", ` └─ Summarizing conversation · ${elapsed(Date.now() - start)}`)] };
+		entries.set(id, entry);
+		committed.push(noticeItem(id, "compaction"));
+		groups = undefined;
+		running.add(id);
+		animate();
+	});
+	pi.on("session_compact_failed", event => {
+		if (!compacting) return;
+		const entry = entries.get(compacting);
+		running.delete(compacting);
+		compacting = undefined;
+		if (!entry) return;
+		entry.revision = ++revision;
+		entry.partial = false;
+		entry.isError = !event.aborted;
+		const label = event.aborted ? "Compaction cancelled" : "Compaction failed";
+		const error = !event.aborted && event.errorMessage;
+		entry.component = { invalidate() {}, render: width => [` ≡  ${label}${reasonLabel(event.reason)}`,
+			...(error ? wrapTextWithAnsi(error, Math.max(1, width - 1)).map(line => ` ${line}`) : [])] };
+	});
+	pi.on("session_compact", (_event, ctx) => rebuild(ctx, true));
 	pi.on("message_update", (event) => {
-		if (event.message.role !== "assistant") return;
+		if (!enabled || event.message.role !== "assistant") return;
 		const shape = (items: Item[]) => items.map((item) => (item === "break" ? "|" : `${item.id}${item.live ? "*" : ""}`)).join(" ");
 		const before = shape(streaming);
 		streaming = scan(event.message, event.assistantMessageEvent.type !== "thinking_end");
 		// Pi already schedules a frame for message changes. Recompute the grouping on
 		// that frame instead of re-running every historical tool's renderer.
-		if (shape(streaming) !== before || streaming.some(item => item !== "break" && openThoughts.has(item.id))) groups = undefined;
+		const changed = shape(streaming) !== before;
+		if (changed && streaming.includes("break")) boundary = Date.now();
+		if (changed || streaming.some(item => item !== "break" && openThoughts.has(item.id))) groups = undefined;
 		animate();
 	});
 	pi.on("message_end", (event) => {
 		const { message } = event;
-		if (message.role === "toolResult" && !visibleTodoError(message)) return;
-		committed.push(...(message.role === "assistant" ? scan(message) : ["break" as const]));
+		if (message.role === "toolResult") {
+			noteTodo(message);
+			if (!visibleTodoError(message)) return;
+		}
+		const items = enabled && message.role === "assistant" ? scan(message) :
+			enabled && message.role === "custom" && message.customType === "chat" && message.display ? [noticeItem(chatId(message), "chat")] : ["break" as const];
+		if (items.includes("break")) boundary = Date.now();
+		committed.push(...items);
 		streaming = [];
 		groups = undefined;
 	});
-	pi.on("session_shutdown", stopAnimation);
+	pi.on("agent_settled", () => {
+		for (const id of running) {
+			const entry = entries.get(id);
+			if (!entry || entry.notice) continue;
+			interrupt(entry);
+			running.delete(id);
+		}
+		if (!running.size) pause();
+		streaming = [];
+		if (committed.at(-1) !== "break") {
+			boundary = Date.now();
+			committed.push("break");
+		}
+		groups = undefined;
+	});
+	pi.on("session_shutdown", () => {
+		stopAnimation();
+		if ((globalThis as any)[ACTIVITY] === attach) delete (globalThis as any)[ACTIVITY];
+	});
 
 	pi.registerCommand("grouped", {
 		description: "Toggle the grouped tool tree: consecutive tool calls as one tree, or pi's own row per call",
 		handler: async (_args, ctx) => {
 			enabled = !enabled;
+			// A native tool row drawn while grouping is off cannot host a later tree.
+			committed.push("break");
+			groups = undefined;
 			writeFileSync(STATE_FILE, `${JSON.stringify({ enabled })}\n`);
 			ctx.ui.notify(enabled ? "Grouped tool tree on, for the calls from here on" : "Grouped tool tree off, for the calls from here on", "info");
 		},

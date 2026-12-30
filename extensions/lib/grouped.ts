@@ -2,15 +2,18 @@
 // Pure functions from calls to text, so they can be tested without a terminal.
 
 import { basename, dirname } from "node:path";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { thinkingRuns, thoughtLabel } from "./thoughts.ts";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { elapsed, thinkingRuns, thoughtLabel } from "./thoughts.ts";
 
 export type Kind = "read" | "search" | "list" | "bash" | "edit" | "write" | "web_search" | "web_fetch" | "mcp" | "other" | "subagent" | "chat" | "artifact" | "thinking";
-export type Color = "accent" | "success" | "error" | "dim" | "text";
+export type Color = "accent" | "success" | "error" | "dim" | "text" | "border" | "toolTitle" | "toolOutput" | "muted";
 /** The two things the drawing needs from a theme. */
 export interface Paint {
 	fg(color: Color, text: string): string;
 	bold(text: string): string;
+	finish?(color: "dim" | "toolTitle", text: string): string;
+	highlight?(text: string, amount: number): string;
 }
 
 const VERB: Record<Kind, string> = {
@@ -40,13 +43,28 @@ export function kindOf(name: string): Kind {
 	return ["read", "bash", "edit", "write", "web_search", "web_fetch", "subagent", "chat", "artifact"].includes(name) ? (name as Kind) : "other";
 }
 
+// Each extension loads its own modules. Hand the tree the actual Pi component so
+// expanded Markdown, nested section clicks and code-copy targets stay native.
+export const ACTIVITY = Symbol.for("pi-config.grouped.activity");
+export type Notice = "chat" | "compaction";
+export type Attach = (id: string, kind: Notice, component: Component, theme: Theme, expanded: boolean) => Component | undefined;
+export function activity(): Attach | undefined { return (globalThis as any)[ACTIVITY]; }
+export function chatId(message: { timestamp: string | number; details?: unknown }): string {
+	return `chat:${new Date(message.timestamp).getTime()}:${(message.details as { seq?: number })?.seq ?? ""}`;
+}
+
 export interface Call {
+	notice?: Notice;
+	component?: Component;
+	detailsAt?: (width: number) => readonly string[];
 	id: string;
 	kind: Kind;
 	/** What the line names: file names, patterns, or the programs a command runs. */
 	values: string[];
 	done: boolean;
 	failed: boolean;
+	waiting?: boolean;
+	activity?: string;
 	/** How long it has been running, for a call that is not done; how long a thought took (-1: not known). */
 	elapsedMs: number;
 	exitCode?: number;
@@ -64,7 +82,7 @@ export function oneLine(raw: string): string {
 	return raw
 		.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
 		.replace(/[\t\r\n]/g, " ")
-		.replace(/[\x00-\x1f\x7f]/g, "")
+		.replace(/[\x00-\x1f\x7f-\x9f]/g, "")
 		.trim();
 }
 
@@ -121,7 +139,19 @@ export function commands(command: string): string[] {
 		else if (c === ";" || c === "\n" || c === "|" || c === "&") take(i);
 	}
 	take(command.length);
-	return names.length ? names : ["…"];
+	return names.length ? counted(names) : ["…"];
+}
+
+/** Keep first-use order, including for repeated stages of a pipeline. */
+export function counted(names: string[]): string[] {
+	const counts = new Map<string, number>();
+	for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+	return [...counts].map(([name, count]) => count === 1 ? name : `${name} ×${count}`);
+}
+
+export function readLabel(path: string): string {
+	const parent = basename(dirname(path));
+	return basename(path) === "SKILL.md" && parent && ![".", "..", "/"].includes(parent) ? `skill ${parent}` : basename(path);
 }
 
 export interface Tool {
@@ -129,13 +159,14 @@ export interface Tool {
 	args: any;
 	done: boolean;
 	isError: boolean;
+	waiting?: boolean;
 	details?: any;
 	/** The text of the result. */
 	output: string;
 }
 
 /** What a tool call's line says. `fallback` labels the tools this file has no words for. */
-export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values" | "failed" | "exitCode" | "standalone"> {
+export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values" | "failed" | "exitCode" | "standalone" | "waiting" | "activity"> {
 	const kind = kindOf(tool.name);
 	const args = tool.args ?? {};
 	const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
@@ -144,8 +175,7 @@ export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values
 	let value: string;
 	switch (kind) {
 		case "read": {
-			const parent = basename(dirname(path));
-			const label = basename(path) === "SKILL.md" && parent && ![".", "..", "/"].includes(parent) ? `skill ${parent}` : basename(path);
+			const label = readLabel(path);
 			const first = Number.isInteger(args.offset) ? args.offset : 1;
 			value = Number.isInteger(args.limit) ? `${label} L${first}-${first + Math.max(0, args.limit - 1)}` : Number.isInteger(args.offset) ? `${label} L${first}` : label;
 			break;
@@ -188,10 +218,31 @@ export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values
 		default:
 			value = fallback || tool.name;
 	}
+	const values = kind === "bash" ? commands(text("command")) : [oneLine(value) || "…"];
+	let activity: string | undefined;
+	if (!tool.done) {
+		// Don't show arbitrary arguments (e.g. file contents) in a running tool's label.
+		const target = values[0] === "…" ? "" : values.join(", ");
+		switch (kind) {
+			case "read": activity = `Reading ${readLabel(path)}`; break;
+			case "search": activity = target ? `Searching for ${target}` : "Searching"; break;
+			case "list": activity = `Listing ${path}`; break;
+			case "edit": activity = `Editing ${path}`; break;
+			case "write": activity = `Writing ${path}`; break;
+			case "bash": activity = `Running ${target || "a command"}`; break;
+			case "web_search": activity = target ? `Searching the web for ${target}` : "Searching the web"; break;
+			case "web_fetch": activity = `Fetching ${target}`; break;
+			case "chat": case "subagent": activity = target; break;
+			default: activity = `Running ${tool.name}`;
+		}
+		activity = oneLine(tool.waiting ? `Waiting · ${tool.name}` : activity);
+	}
 	return {
 		kind,
+		waiting: tool.waiting,
+		activity,
 		standalone: publishes(tool.name, args),
-		values: kind === "bash" ? commands(text("command")) : [oneLine(value) || "…"],
+		values,
 		failed,
 		exitCode: failed && kind === "bash" ? exitCode(tool.details, tool.output) : undefined,
 	};
@@ -244,26 +295,42 @@ interface Run {
 	ids: string[];
 }
 
-function runLine(paint: Paint, run: Run, width: number, spinner: string, suffix: string, header: boolean): string {
+export function commandPreview(paint: Paint, command: string, running: boolean, width: number): string {
+	return fitted({ paint, color: "dim", commandNames: true }, running ? "Running " : "Ran ", commands(command), "", width);
+}
+
+const letters = new Intl.Segmenter();
+function signal(paint: Paint, text: string, width: number): string {
+	const label = truncateToWidth(text, width, "…");
+	if (!paint.highlight) return paint.fg("text", label);
+	const center = Math.floor(Date.now() / 120) % 14 / 14 * (visibleWidth(label) + 10) - 5;
+	let col = 0, out = "";
+	for (const { segment } of letters.segment(label)) {
+		const cells = visibleWidth(segment);
+		const amount = 1 - Math.abs(col + cells / 2 - center) / 5;
+		out += paint.highlight(segment, Math.max(0, amount));
+		col += cells;
+	}
+	return out;
+}
+
+function runLine(paint: Paint, run: Run, width: number, task?: string): string {
 	const call = run.first;
 	if (call.kind === "thinking") {
-		const spin = call.done ? "" : `${paint.fg("accent", spinner)} `;
-		return spin + paint.fg(call.done ? "dim" : "text", truncateToWidth(thoughtLabel(!call.done, call.elapsedMs < 0 ? undefined : call.elapsedMs), Math.max(0, width - visibleWidth(spin)), "…"));
+		const label = thoughtLabel(!call.done, call.elapsedMs < 0 ? undefined : call.elapsedMs);
+		return call.done ? paint.fg("dim", truncateToWidth(label, width, "…")) : signal(paint, label, width);
 	}
-	let prefix = VERB[call.kind];
-	let spin = "";
 	if (!call.done) {
-		spin = `${paint.fg("accent", spinner)} `;
-		if (call.kind !== "subagent" && call.kind !== "chat") {
-			prefix = "Running";
-			const seconds = Math.floor(call.elapsedMs / 1000);
-			if (call.elapsedMs > 2000) suffix = (seconds < 60 ? ` (${seconds}s)` : ` (${Math.floor(seconds / 60)}m${seconds % 60}s)`) + suffix;
-		}
-	} else if (call.failed) {
-		prefix = call.kind === "bash" && call.exitCode !== undefined ? `Exited ${call.exitCode}` : "Failed";
+		if (call.waiting) return signal(paint, call.activity ?? "Waiting", width);
+		const label = ((call.kind === "subagent" || call.kind === "chat") ? call.activity : task || call.activity) ?? "Running";
+		const time = elapsed(call.elapsedMs), room = width - time.length;
+		if (room < 12) return signal(paint, label, width);
+		const action = signal(paint, label, room - 2);
+		return action + " ".repeat(Math.max(0, room - visibleWidth(action))) + paint.fg("dim", time);
 	}
-	const style: Style = { paint, color: call.failed ? "error" : header && !call.done ? "text" : "dim", commandNames: call.kind === "bash" };
-	const line = spin + fitted(style, prefix ? `${prefix} ` : "", run.values, suffix, Math.max(0, width - visibleWidth(spin)));
+	const prefix = !call.failed ? VERB[call.kind] : call.kind === "bash" && call.exitCode !== undefined ? `Exited ${call.exitCode}` : "Failed";
+	const style: Style = { paint, color: call.failed ? "error" : "dim", commandNames: call.kind === "bash" };
+	const line = fitted(style, prefix ? `${prefix} ` : "", run.values, "", width);
 	// Only a complete address is shown, as a link the terminal can open.
 	const url = call.address;
 	if (!url || /[\x00-\x1f\x7f]/.test(url) || visibleWidth(line) + 3 + visibleWidth(url) > width) return line;
@@ -273,49 +340,115 @@ function runLine(paint: Paint, run: Run, width: number, spinner: string, suffix:
 export interface Row {
 	text: string;
 	/** The calls a click on this row opens or closes; empty for a row that does nothing. */
-	ids: string[];
+	ids?: string[];
+	branch?: string;
+	batch?: string;
+	preview?: boolean;
+	notice?: { id: string; x: number; y: number; width: number; height: number };
 	body?: true;
 }
 
-/**
- * A tree starts with a summary and its first entry, even when no other event follows.
- * Each entry opens on its own; the group as a whole does not.
- */
-export function draw(paint: Paint, calls: Call[], width: number, spinner: string): Row[] {
-	if (!calls.length) return [];
-	let toolCount = 0;
+export const GUTTER = 4;
+export const gutter = (mark: string) => ` ${mark}${mark === "├" || mark === "└" ? "─" : " "} `;
+// With less than two cells after the gutter, even one wide glyph can overflow.
+export const detailLine = (line: string, width: number) => width < GUTTER + 2 ? truncateToWidth(line, width, "") : line;
+
+function runsOf(calls: Call[], merge: boolean): Run[] {
 	const runs: Run[] = [];
-	let pending = false;
-	let failed = 0;
+	const joins = (one: Call) => one.done && !one.failed && !one.open;
 	for (const call of calls) {
-		if (call.kind !== "thinking") toolCount++;
-		pending ||= !call.done;
-		if (call.failed) failed++;
 		const previous = runs.at(-1);
-		const joins = (one: Call) => one.done && !one.failed && !one.open;
-		if (previous && MERGES.has(call.kind) && previous.first.kind === call.kind && joins(call) && joins(previous.first)) {
+		if (merge && previous && MERGES.has(call.kind) && previous.first.kind === call.kind && joins(call) && joins(previous.first)) {
 			previous.values.push(...call.values);
 			previous.ids.push(call.id);
-		} else {
-			runs.push({ first: call, values: [...call.values], ids: [call.id] });
-		}
+		} else runs.push({ first: call, values: [...call.values], ids: [call.id] });
 	}
-	const status = failed ? ` · ${failed} failed` : "";
-	const bullet = paint.fg(pending ? "accent" : failed ? "error" : "success", "● ");
+	return runs;
+}
+
+function counts(calls: Call[]): string {
+	const tools = calls.filter(c => !c.notice && c.kind !== "thinking").length;
+	const count = (n: number, what: string) => n ? `${n} ${what}${n === 1 ? "" : "s"}` : "";
+	return [count(tools, "tool call"), count(calls.filter(c => c.notice === "chat").length, "chat"),
+		count(calls.filter(c => c.notice === "compaction").length, "compaction"),
+		!tools && count(calls.filter(c => c.kind === "thinking").length, "thought")].filter(Boolean).join(" · ");
+}
+
+interface Options { finished?: boolean; expanded?: boolean; branches?: Set<string>; task?: string }
+
+/** Folded trees show one live action or the last result. Only open branches render bodies. */
+export function draw(paint: Paint, calls: Call[], width: number, options: Options = {}): Row[] {
+	if (!calls.length) return [];
 	const rows: Row[] = [];
-	const branched = !(calls.length === 1 && calls[0]!.standalone);
-	if (!branched) {
-		rows.push({ text: bullet + runLine(paint, runs[0]!, width - 2, spinner, status, true), ids: runs[0]!.ids });
-	} else {
-		const title = toolCount ? `${toolCount} tool call${toolCount === 1 ? "" : "s"}` : runs.length === 1 ? "Thought" : `${runs.length} thoughts`;
-		rows.push({ text: bullet + fitted({ paint, color: pending ? "text" : "dim" }, "", [title], status, width - 2), ids: [] });
-	}
-	for (const [i, run] of runs.entries()) {
-		const last = i + 1 === runs.length;
-		if (branched) rows.push({ text: paint.fg("accent", last ? "└ " : "├ ") + runLine(paint, run, width - 2, spinner, "", false), ids: run.ids });
-		const pad = last ? "  " : paint.fg("accent", "│ ");
-		// A click in an open entry's output closes it.
-		if (run.first.open) for (const line of run.first.body) rows.push({ text: pad + line, ids: run.ids, body: true });
+	const border = (mark: string) => paint.fg("border", gutter(mark));
+	const cut = (line: string) => truncateToWidth(line, width, "…");
+	const status = (part: Call[]) => {
+		const failed = part.filter(c => c.failed).length;
+		return failed ? paint.fg("error", ` · ${failed} failed`) : "";
+	};
+	const open = (key: string) => options.expanded || options.branches?.has(key);
+	const first = calls[0]!;
+	const mixed = calls.some(c => c.notice);
+	const live = calls.findLast(c => !c.done);
+	const bullet = paint.fg(calls.some(c => c.failed) ? "error" : live ? "accent" : "success", gutter("●"));
+	const single = calls.length === 1 && (first.standalone || first.kind === "thinking");
+	const steps = (part: Call[], prefix = "", preview = false, batch = `batch:${part[0]!.id}`) => {
+		const inner = Math.max(0, width - visibleWidth(prefix) - GUTTER);
+		const runs = runsOf(part, !mixed);
+		for (const [i, run] of runs.entries()) {
+			const last = i === runs.length - 1;
+			const call = run.first;
+			const badge = preview && call.done && call.kind !== "thinking" ? paint.fg(call.failed ? "error" : "success", call.failed ? "✗ " : "✓ ") : "";
+			const line = runLine(paint, run, Math.max(0, inner - visibleWidth(badge)), last ? options.task : undefined);
+			rows.push({ text: cut(prefix + (single ? bullet : border(last ? "└" : "├")) + badge + line), ids: run.ids, batch, preview });
+			if (preview || !call.open) continue;
+			const pad = prefix + border(last ? " " : "│");
+			for (const line of call.detailsAt?.(Math.max(1, inner)) ?? call.body) {
+				rows.push({ text: width - visibleWidth(pad) < 2 ? cut(pad + line) : pad + line, ids: run.ids, body: true });
+			}
+		}
+	};
+	const notice = (call: Call, stem?: string, preview = false) => {
+		const indent = stem ? (call.notice === "chat" ? GUTTER : GUTTER - 1) : 0;
+		const room = Math.max(1, width - indent);
+		const lines = call.component!.render(room);
+		const prefix = paint.fg("border", gutter(stem === "├" ? "│" : " ").slice(0, indent));
+		for (const [y, line] of lines.entries()) {
+			if (y && preview && call.done) break;
+			const head = stem ? line.replace(/[○≡] /, `${stem}─`) : line;
+			rows.push({ text: y ? cut(prefix + line) : cut(head), body: y ? true : undefined, preview,
+				notice: { id: call.id, x: y ? indent : 0, y, width: room, height: lines.length } });
+		}
+	};
+	if (single) steps(calls);
+	else if (calls.length === 1 && first.notice) notice(first);
+	else {
+		const title = counts(calls);
+		const label = live ? paint.fg("text", title) : paint.finish?.("dim", title) ?? paint.fg("dim", title);
+		rows.push({ text: cut(bullet + label + status(calls)), branch: "root" });
+		if (!open("root")) {
+			if (live || !options.finished) {
+				const current = live ?? calls.at(-1)!;
+				if (current.notice) notice(current, "└", true);
+				else {
+					let start = calls.indexOf(current);
+					while (start && !calls[start - 1]!.notice) start--;
+					steps([current], "", true, `batch:${calls[start]!.id}`);
+				}
+			}
+		} else if (!mixed) steps(calls);
+		else for (let i = 0; i < calls.length;) {
+			const at = i++, call = calls[at]!;
+			if (!call.notice) while (i < calls.length && !calls[i]!.notice) i++;
+			const last = i === calls.length, stem = last ? "└" : "├";
+			if (call.notice) { notice(call, stem); continue; }
+			const part = calls.slice(at, i), branch = `batch:${call.id}`;
+			rows.push({ text: cut(border(stem) + paint.fg("dim", counts(part)) + status(part)), branch });
+			const prefix = paint.fg("border", gutter(last ? " " : "│").slice(0, GUTTER - 1));
+			const current = part.findLast(c => !c.done);
+			if (open(branch)) steps(part, prefix);
+			else if (current) steps([current], prefix, true, branch);
+		}
 	}
 	return rows;
 }
@@ -350,19 +483,19 @@ export interface Reply {
 }
 
 /** What the transcript holds, in order: tool calls, thoughts, and the things that end a group. */
-type GroupItem = { id: string; tool?: string; thought?: string; /** A thought's reply and place in it, for its timing. */ at?: unknown; index?: number; live?: boolean };
+type GroupItem = { id: string; tool?: string; notice?: boolean; thought?: string; /** A thought's reply and place in it, for its timing. */ at?: unknown; index?: number; live?: boolean };
 export type Item = GroupItem | "break";
 
 /**
  * A reply with no words that goes on to call tools, all of them lines of the tree: it draws
  * nothing itself. A reply with words draws them, so they break the tree. A failed reply is drawn as pi draws it.
  */
-export function folds(reply: Reply): boolean {
-	if (!Array.isArray(reply.content) || reply.stopReason === "error" || reply.stopReason === "aborted") return false;
+export function folds(reply: Reply, byTool: Groups["byTool"]): boolean {
+	if (!Array.isArray(reply.content) || reply.stopReason === "error" || reply.stopReason === "aborted" || reply.stopReason === "length") return false;
 	const parts = reply.content as Part[];
 	if (parts.some((part) => part.type === "text" && part.text?.trim())) return false;
 	const tools = parts.filter((part) => part.type === "toolCall");
-	return tools.length > 0 && tools.every((part) => !STANDALONE.has(part.name ?? "") && !publishes(part.name ?? "", part.arguments));
+	return tools.length > 0 && tools.every((part) => part.id && byTool.has(part.id) && !STANDALONE.has(part.name ?? "") && !publishes(part.name ?? "", part.arguments));
 }
 
 /** One assistant reply as items. `streaming`: its last thought is still being written. */
@@ -374,8 +507,8 @@ export function scan(reply: Reply, streaming = false): Item[] {
 	for (const [index, part] of parts.entries()) {
 		if (part.type === "text" && part.text?.trim()) items.push("break");
 		else if (part.type === "toolCall" && part.name === "todo") continue;
+		else if (part.type === "toolCall" && part.id && (part.name === "codemode" || publishes(part.name ?? "", part.arguments))) items.push("break", { id: part.id, tool: part.name }, "break");
 		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
-		else if (part.type === "toolCall" && part.id && publishes(part.name ?? "", part.arguments)) items.push("break", { id: part.id, tool: part.name }, "break");
 		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
 		else if (part.type === "thinking" && !failed) {
 			const live = streaming && index === parts.length - 1, thought = part.thinking?.trim() ?? "";
@@ -392,6 +525,8 @@ export interface Groups {
 	thoughtHeads: Map<string, GroupItem[]>;
 	/** The thoughts that are lines of some tree, so nothing else draws them. */
 	inTree: Set<string>;
+	/** The only group that can still grow. */
+	tail?: GroupItem[];
 	/** The first tool call of the group whose last thought is still being written. */
 	liveHead?: string;
 }
@@ -415,8 +550,12 @@ export function groupItems(items: readonly Item[], thoughtsInTree: boolean): Gro
 	};
 	for (const item of items) {
 		if (item === "break") close();
-		else current.push(item);
+		else {
+			if (!thoughtsInTree && item.thought !== undefined) close();
+			current.push(item);
+		}
 	}
+	if (current.length) groups.tail = current;
 	close();
 	return groups;
 }

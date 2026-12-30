@@ -10,9 +10,8 @@
 //   - no subagent in it still has a tab, and no process has it as its working folder
 //   - nothing happened in it for a week
 //   - its last commit is on a branch
-//   - what is uncommitted came from the main checkout when the worker started, is unchanged, and is
-//     still kept by the repository or the main checkout
-//   - what git ignores in it can be made again, or is the same in the main checkout
+//   - Pi created the checkout and its identity, branch and index are unchanged
+//   - no uncommitted or ignored files are present, even inherited copies
 //
 // Branches are never deleted. Prints one JSON line: what was removed, and what was kept and why.
 
@@ -22,13 +21,11 @@ import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { Worktree } from "./chat.ts";
-import { onlyCopied, uncommitted } from "./worktree.ts";
+import { onlyCopied, sameCheckout, uncommitted } from "./worktree.ts";
 
 export const OLD_MS = 7 * 24 * 60 * 60_000;
 /** The exit code of a rex command whose target does not exist. */
 const REX_MISSING = 3;
-/** Ignored names that a build or an install makes again. */
-const REBUILT = /(^|\/)(node_modules|dist|build|target|out|coverage|result|__pycache__|\.(cache|venv|next|turbo|direnv|pytest_cache|ruff_cache|mypy_cache|gradle|kotlin|parcel-cache|svelte-kit))(\/|$)|\.(pyc|tsbuildinfo|log)$|(^|\/)\.DS_Store$/;
 
 const exec = promisify(execFile);
 const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
@@ -59,7 +56,7 @@ export function given(agentDir: string): Left[] {
 		if (!file.endsWith(".jsonl")) continue;
 		const open = new Map<string, { path?: string; block: string }>();
 		for (const line of readFileSync(join(chats, file), "utf8").split("\n")) {
-			let event: { type?: string; name?: string; at?: number; block?: string; worktree?: Worktree };
+			let event: { type?: string; name?: string; at?: number; block?: string; worktree?: Worktree; resumable?: boolean };
 			try {
 				event = JSON.parse(line);
 			} catch {
@@ -77,7 +74,7 @@ export function given(agentDir: string): Left[] {
 			} else if (event.type === "gone") {
 				const left = found.get(open.get(event.name)?.path ?? "");
 				if (left) left.at = Math.max(left.at, event.at ?? 0);
-				open.delete(event.name);
+				if (!event.resumable) open.delete(event.name);
 			}
 		}
 		for (const { path, block } of open.values()) found.get(path ?? "")?.blocks.push(block);
@@ -88,6 +85,8 @@ export function given(agentDir: string): Left[] {
 /** Whether Rex still has the tab. When Rex does not answer, it counts as open. */
 async function tabOpen(block: string): Promise<boolean> {
 	if (!block) return false;
+	// Background Pi workers keep their checkout while asleep; only a gone event releases it.
+	if (block.startsWith("pi:")) return true;
 	try {
 		await exec("rex", ["block", "inspect", "-s", block, block], { timeout: 15_000, maxBuffer: 1 << 26 });
 		return true;
@@ -131,18 +130,29 @@ export function reasonToKeep({ worktree, at }: Left, now: number, folders: strin
 	if (now - Math.max(at, ...touched) < OLD_MS) return "used in the last 7 days";
 	if (existsSync(join(gitDir, "locked"))) return "locked";
 	if (!git(root, "for-each-ref", "--contains", git(path, "rev-parse", "HEAD").trim(), "--count=1", "refs/heads").trim()) return "its last commit is on no branch";
+	if (!worktree.created || !worktree.identity) return "no record of creating this checkout";
+	return filesToKeep(worktree);
+}
+
+/** Manual close must not discard the only copy either, even when it was inherited. */
+export function filesToKeep(worktree: Worktree): string | undefined {
+	const { path, root } = worktree;
+	if (!sameCheckout(worktree)) return "the original checkout or branch changed";
+	// -v lowercases assume-unchanged entries; S means skip-worktree. In
+	// both cases even unforced git worktree remove can erase edited bytes.
+	if (git(path, "ls-files", "-v", "-z").split("\0").some(line => line && !line.startsWith("H "))) return "its index can hide changes";
 	if (git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").trim()) {
 		if (!onlyCopied(worktree)) return "it has uncommitted changes";
 		for (const [name, hash] of Object.entries(uncommitted(path))) {
 			// "" is a file that was deleted: nothing to lose.
 			if (hash && !same(join(path, name), join(root, name)) && !committed(root, name, hash.replace(/^x:/, ""))) return `it has the last copy of ${name}`;
 		}
+		// Removing an inherited copy requires --force, which would also discard
+		// any edits made between this check and the actual removal.
+		return "it still has uncommitted copies from the parent";
 	}
-	for (const line of git(path, "status", "--porcelain", "--ignored", "-z").split("\0")) {
-		if (!line.startsWith("!! ")) continue;
-		const name = line.slice(3);
-		if (REBUILT.test(name) || lstatSync(join(path, name.replace(/\/$/, ""))).isSymbolicLink() || same(join(path, name), join(root, name))) continue;
-		return `git ignores ${name}, which is only here`;
+	for (const line of git(path, "status", "--porcelain", "--ignored", "--untracked-files=all", "-z").split("\0")) {
+		if (line.startsWith("!! ")) return `git ignores ${line.slice(3)}`;
 	}
 	return undefined;
 }
@@ -164,9 +174,7 @@ export async function clean(agentDir: string, { dry = false, now = Date.now() } 
 			// The folders are read for each one: an agent may start in it while the others are looked at.
 			why = open.includes(true) ? "its subagent still has a tab" : reasonToKeep(left, now, workingFolders());
 			if (!why && !dry) {
-				// Forced only for the copies that were just checked: without them git itself refuses when anything is there.
-				const copies = git(path, "status", "--porcelain").trim() !== "";
-				if (!gitOk(root, "worktree", "remove", ...(copies ? ["--force"] : []), path)) why = "git would not remove it";
+				if (!sameCheckout(left.worktree) || !gitOk(root, "worktree", "remove", path)) why = "git would not remove it";
 				else {
 					try {
 						rmdirSync(dirname(path));

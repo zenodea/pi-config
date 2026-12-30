@@ -319,6 +319,16 @@ test("artifact server: one server authenticates, serves, receives and watches", 
 		assert.match((await c.ask(200, "POST", `${path}_live/test-file`)).text, /Declared file/);
 		await c.ask(404, "POST", `${path}_live/printf%20not-declared`);
 
+		await c.ask(400, "POST", `${path}_restore/1`, "{}");
+		c.state.headers = { "x-pi-version": "2" };
+		await c.ask(409, "POST", `${path}_restore/1`, "{}");
+		assert.equal(store.readMeta(id).current, 3);
+		c.state.headers = { "x-pi-version": "3" };
+		await c.ask(200, "POST", `${path}_restore/1`, "{}");
+		await c.ask(409, "POST", `${path}_restore/1`, "{}");
+		assert.equal(store.readMeta(id).current, 4);
+		assert.match((await c.ask(200, "GET", path)).text, /First version/);
+
 		await store.stopServer();
 		assert.equal(store.serverInfo(), null);
 	} finally {

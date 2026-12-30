@@ -1,5 +1,5 @@
 /**
- * Tetris — the third toy in fidget.ts (formerly Strata).
+ * Tetris (formerly Strata).
  *
  * Seven tetrominoes, a 10×20 well, seven-bag randomizer, hold, ghost, five
  * previews, and modern line-clear / T-spin / combo scoring.
@@ -163,8 +163,6 @@ type Row = (Tone | undefined)[];
 type Phase = "title" | "play" | "paused" | "over" | "tune";
 
 export class Tetris {
-	readonly width = WIDTH;
-	readonly wantsRelease = true;
 
 	private parse: (data: string) => KeyEvent | undefined;
 	private bests: Bests;
@@ -240,11 +238,6 @@ export class Tetris {
 		return this.ups.has(key.length === 1 ? "letter" : key);
 	}
 
-	/** While a game is running, or handling is being set, the arrow keys are the game's. */
-	busy(): boolean {
-		return this.phase === "play" || this.phase === "tune";
-	}
-
 	/** Opening the overlay starts or resumes immediately. */
 	focus(now: number): void {
 		if (this.phase === "title") this.start(now);
@@ -258,7 +251,7 @@ export class Tetris {
 		this.fallAt = now + this.interval();
 	}
 
-	/** The overlay is closing or switching toy. */
+	/** Pause when the overlay closes. */
 	blur(): void {
 		if (this.phase === "play") this.phase = "paused";
 		this.heldKeys.clear();

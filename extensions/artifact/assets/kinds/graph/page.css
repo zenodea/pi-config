@@ -61,8 +61,8 @@ html,body { margin:0; height:100%; overflow:hidden; overscroll-behavior:none; co
 #ask { outline:none; touch-action:manipulation; }
 #ask:focus { border-color:var(--accent); }
 #ask::placeholder { color:var(--quiet); }
-#reply { margin:0; border-left:3px solid var(--accent); white-space:pre-wrap; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; cursor:pointer; }
-#reply.status { color:var(--quiet); border-left-color:var(--border); }
+#reply { margin:0; white-space:pre-wrap; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; cursor:pointer; }
+#reply.status { color:var(--quiet); }
 .edit.node-label { background:transparent; }
 @media(forced-colors:active) { .edit:focus-visible { outline:1px dotted CanvasText; } }
 .edit { position:fixed; z-index:2; padding:0 6px; border:1px solid transparent; caret-color:var(--ink); border-radius:4px; background:var(--paper); color:var(--ink); font:15px var(--sketch); text-align:center; outline:none; }

@@ -44,12 +44,12 @@ const TOGGLE = shortcut("todo", "alt+t");
 
 const TodoParams = Type.Object({
 	action: StringEnum(["create", "update", "delete", "list", "clear"] as const),
-	subject: Type.Optional(Type.String({ description: "Task subject line (create)" })),
-	subjects: Type.Optional(Type.Array(Type.String(), { description: "Several task subjects at once (create)" })),
-	id: Type.Optional(Type.Number({ description: "Task id (update, delete)" })),
-	status: Type.Optional(StringEnum(["pending", "in_progress", "completed"] as const, { description: "New status (update)" })),
+	subject: Type.Optional(Type.String()),
+	subjects: Type.Optional(Type.Array(Type.String())),
+	id: Type.Optional(Type.Number()),
+	status: Type.Optional(StringEnum(["pending", "in_progress", "completed"] as const)),
 	activeForm: Type.Optional(
-		Type.String({ description: "Present-continuous label shown while in_progress, e.g. 'writing tests' (create, update)" }),
+		Type.String({ description: "Progress label, e.g. 'writing tests'." }),
 	),
 });
 
@@ -144,7 +144,7 @@ export default function (pi: ExtensionAPI) {
 		name: "todo",
 		label: "Todo",
 		description:
-			"Track multi-step work as a task list the user sees above the editor. create (subject or subjects), update (id, status, activeForm), delete (id), list, clear. Keep exactly one task in_progress while working.",
+			"User-visible task list for multi-step work. create: subject or subjects. update: id, status, activeForm. delete by id. Keep one task in_progress while working.",
 		parameters: TodoParams,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -195,8 +195,9 @@ export default function (pi: ExtensionAPI) {
 		renderCall() {
 			return new Container();
 		},
-		renderResult(result, _options, theme) {
-			const error = (result.details as TodoDetails | undefined)?.error;
+		renderResult(result, _options, theme, context) {
+			const error = (result.details as TodoDetails | undefined)?.error || (context.isError &&
+				(result.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n") || "Operation failed"));
 			return error ? new Text(theme.fg("error", `todo: ${error}`), 0, 0) : new Container();
 		},
 	});

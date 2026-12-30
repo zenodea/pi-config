@@ -54,9 +54,11 @@ test("without sleep, a silent claim still runs out", () => {
 	}
 });
 
-test("a restarted agent of the same name settles the task its earlier session claimed", () => {
+test("a different session with the same name must reclaim before settling", () => {
 	const { dir, file } = chatWithClaim(60_000);
 	try {
+		assert.throws(() => act(file, restarted, false, { action: "complete", id: 1, outcome: "succeeded", text: "done" }), /Claim it first/);
+		assert.match(act(file, restarted, false, { action: "claim", id: 1 }), /again/);
 		assert.match(act(file, restarted, false, { action: "complete", id: 1, outcome: "succeeded", text: "done" }), /completed/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -108,6 +110,7 @@ test("a worktree starts with the uncommitted changes, and only those do not keep
 		assert.deepEqual(Object.keys(copied).sort(), ["gone.txt", "kept.txt", "link", "new/file.txt"]);
 		assert.equal(readFileSync(join(path, "kept.txt"), "utf8"), "one\ntwo\n");
 		assert.equal(readFileSync(join(path, "new", "file.txt"), "utf8"), "fresh\n");
+		assert.equal(copied.link, "link:kept.txt", "a relative link must not lead back to the parent");
 
 		const worktree = { root, path, branch: "pi/wt", cwd: path, copied };
 		writeFileSync(join(path, "mine.txt"), "work\n");

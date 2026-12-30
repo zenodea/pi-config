@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { teamDir } from "./team-dir.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { basename } from "node:path";
@@ -10,7 +10,7 @@ import { NO_PROJECT, selectedProject } from "./chat-route.ts";
 
 /** Selection is separate from discovery: listing never opens a chat, takes a lead name, or acknowledges a DM. */
 export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContext, p: Project) => Promise<void>) {
-	const dir = getAgentDir();
+	const dir = teamDir();
 	const summary = (p: Project) => {
 		const chat = readChat(chatFile(dir, p.key)), now = Date.now();
 		const tasks = chat.threads.filter(t => t.task && isOpen(chat.state(t, now)));
@@ -46,9 +46,9 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 
 	pi.registerTool({
 		name: "project", label: "Chat project", executionMode: "sequential",
-		description: "Shared chat: list local projects and open tasks, resume by exact id or create with a short title. Joining claims nothing.",
+		description: "List projects and tasks, resume by exact id or create with a short title. Joining claims nothing.",
 		promptSnippet: "Select a chat project",
-		promptGuidelines: ["Before chat or workers in an unbound session, use project list. Resume only a clear match, ask if ambiguous, create for new work. Never take over claims just by joining. No project for ordinary conversation."],
+		promptGuidelines: ["If unbound, use project list before chat or workers. Resume a clear match, ask if ambiguous, create for new work. Skip for ordinary conversation."],
 		parameters: Type.Object({ action: StringEnum(["list", "resume", "create"] as const), id: Type.Optional(Type.String()), title: Type.Optional(Type.String()) }),
 		async execute(_id, args, _signal, _update, ctx) {
 			const current = selectedProject(ctx);
@@ -69,7 +69,7 @@ export function registerProjects(pi: ExtensionAPI, attach: (ctx: ExtensionContex
 		return choose(ctx, "create", title);
 	};
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName === "chat" || (event.toolName === "subagent" && process.env.REX_BLOCK)) {
+		if (event.toolName === "chat" || event.toolName === "subagent") {
 			if (event.input.action === "help") return;
 			try { await firstUse(ctx); } catch (e) { return { block: true, reason: String(e) }; }
 		}

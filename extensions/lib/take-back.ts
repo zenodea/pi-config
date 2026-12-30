@@ -8,7 +8,7 @@ function hasOutput(message: AssistantMessage): boolean {
 
 type Submitted = { text: string; restore?: () => string };
 
-export function takeBackOnEscape(pi: ExtensionAPI, captureDraft?: (prompt: string) => Submitted["restore"]) {
+export function takeBackOnEscape(pi: ExtensionAPI, captureDraft?: (prompt: string) => Submitted["restore"], hasNotes = () => false) {
 	let input: Submitted | undefined;
 	let turn: (Submitted & { previous: string | null; taking: boolean }) | undefined;
 	const clear = () => { input = undefined; turn = undefined; };
@@ -31,7 +31,7 @@ export function takeBackOnEscape(pi: ExtensionAPI, captureDraft?: (prompt: strin
 	pi.on("tool_execution_start", clear);
 	pi.on("agent_settled", ({ aborted }) => { if (!aborted || !turn?.taking) clear(); });
 
-	const eligible = (ctx: ExtensionContext) => !!turn && !ctx.isIdle() && !ctx.hasPendingMessages() && ctx.ui.getEditorText() === "";
+	const eligible = (ctx: ExtensionContext) => !!turn && !ctx.isIdle() && !ctx.hasPendingMessages() && !hasNotes() && ctx.ui.getEditorText() === "";
 	// Tree navigation is a command-context operation. Dispatch the command without submitting editor text.
 	pi.registerCommand("take-back", {
 		description: "Return the unanswered prompt to the editor",
@@ -43,7 +43,7 @@ export function takeBackOnEscape(pi: ExtensionAPI, captureDraft?: (prompt: strin
 			await ctx.waitForIdle();
 			if (turn !== sent) return; // another input, output, or session switch won the race
 			clear();
-			if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText() !== "") return;
+			if (!ctx.isIdle() || ctx.hasPendingMessages() || hasNotes() || ctx.ui.getEditorText() !== "") return;
 			// Only leave this submission and its empty aborted reply, never a previous identical prompt.
 			for (const entry of ctx.sessionManager.getBranch().reverse()) {
 				if (entry.id === sent.previous) return;

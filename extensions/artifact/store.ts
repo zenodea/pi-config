@@ -633,10 +633,11 @@ export class Store {
 		});
 	}
 
-	restoreVersion(id: string, n: number): number {
+	restoreVersion(id: string, n: number, expected: number): number {
 		return this.lockedArtifact(id, (dir) => {
 			const meta = this.meta(dir);
 			if (n === 0 || n > meta.current) throw new StoreError("FileNotFound");
+			if (expected !== meta.current) throw new StoreError("StaleVersion");
 			return this.publish(dir, meta, { label: `Restored version ${n}` }, [], { n });
 		});
 	}

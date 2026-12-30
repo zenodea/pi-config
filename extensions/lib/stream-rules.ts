@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, join, matchesGlob, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { trustedProject } from "./project-trust.ts";
+import { basename, join, matchesGlob, relative } from "node:path";
+import { toolPath } from "./tool-path.ts";
 import { Script } from "node:vm";
 import { CONFIG_DIR_NAME, type ExtensionContext, generateUnifiedPatch, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
@@ -79,7 +79,7 @@ export function ruleDir(ctx: ExtensionContext, project: boolean): string {
 		const dir = join(getAgentDir(), "rules");
 		return lstatSync(dir, { throwIfNoEntry: false }) ? realpathSync(dir) : dir;
 	}
-	if (!ctx.isProjectTrusted()) throw Error("Project is not trusted");
+	if (!trustedProject(ctx)) throw Error("Project is not trusted");
 	const config = join(ctx.cwd, CONFIG_DIR_NAME);
 	const dir = join(config, "rules");
 	for (const path of [config, dir]) {
@@ -90,7 +90,7 @@ export function ruleDir(ctx: ExtensionContext, project: boolean): string {
 
 export function loadRules(ctx: ExtensionContext): Rule[] {
 	const rules: Rule[] = [];
-	for (const project of ctx.isProjectTrusted() ? [true, false] : [false]) {
+	for (const project of trustedProject(ctx) ? [true, false] : [false]) {
 		const origin = project ? "project" : "global";
 		try {
 			const dir = ruleDir(ctx, project);
@@ -119,16 +119,9 @@ export function changedLines({ oldText, newText }: { oldText: string; newText: s
 	return patch.split("\n@@ ").slice(1).map(hunk => hunk.split("\n").filter(line => line.startsWith("+")).map(line => line.slice(1)).join("\n"));
 }
 
-// Pi's tool path resolver is internal. Decode URLs before matching cwd-relative globs, just as edit and write do.
-function toolPath(cwd: string, input: string) {
-	const path = input.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-	const local = path.startsWith("file://") ? fileURLToPath(path) : path.replace(/^~(?=\/|$)/, homedir());
-	return relative(cwd, resolve(cwd, local));
-}
-
 export async function correction(rules: Rule[], target: Target, ctx: ExtensionContext): Promise<string | undefined> {
 	const { tool, sources } = target;
-	const path = target.path && toolPath(ctx.cwd, target.path);
+	const path = target.path && relative(ctx.cwd, toolPath(ctx.cwd, target.path, tool));
 	for (const rule of rules) {
 		try {
 			if (rule.disabled || !rule.targets.some(t => t.tool === tool && (!t.glob || (path && matchesGlob(t.glob.includes("/") ? path : basename(path), t.glob))))) continue;

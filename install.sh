@@ -47,8 +47,6 @@ link "$repo/rules" "$agent/rules"
 link "$repo/keybindings.json" "$agent/keybindings.json"
 link "$repo/models.json" "$agent/models.json"
 link "$repo/shortcuts.json" "$agent/shortcuts.json"
-# Legacy manual command. An older running pi may still overwrite this path, so never link it to the source.
-[[ -e "$agent/browser-watch.mjs" || -L "$agent/browser-watch.mjs" ]] || cp -n "$repo/extensions/lib/browser-watch.mjs" "$agent/browser-watch.mjs"
 for item in "$repo"/extensions/*; do
   link "$item" "$agent/extensions/$(basename "$item")"
 done
@@ -62,13 +60,17 @@ unlink_ours "$agent/extensions" dead
 unlink_ours "$agent/agents" dead
 
 # settings.json is merged, not linked: pi writes its own keys into it
-# (/settings, the last changelog seen). The keys in this repo's settings.json win.
+# (/settings, the last changelog seen). Match the dotfiles renderer: seed maps
+# without dropping saved preferences; manage only the common display and tool defaults.
 node -e '
 const fs = require("fs");
 const [target, source] = process.argv.slice(1);
 let current = {};
 try { current = JSON.parse(fs.readFileSync(target, "utf8")); } catch (error) { if (error.code !== "ENOENT") throw error; }
-const merged = { ...current, ...JSON.parse(fs.readFileSync(source, "utf8")) };
+const defaults = JSON.parse(fs.readFileSync(source, "utf8"));
+const merged = { ...defaults, ...current };
+for (const key of ["modelThinkingLevels", "subagentTiers", "retry"]) merged[key] = { ...defaults[key], ...current[key] };
+for (const key of ["theme", "quietStartup", "collapseChangelog", "defaultTools"]) merged[key] = defaults[key];
 if (JSON.stringify(merged) !== JSON.stringify(current)) {
   fs.writeFileSync(target + ".tmp", JSON.stringify(merged, null, 2) + "\n");
   fs.renameSync(target + ".tmp", target);

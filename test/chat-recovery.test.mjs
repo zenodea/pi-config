@@ -4,8 +4,11 @@ import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import register from "../extensions/chat.ts";
-import { change, chatFile, readEvents, say } from "../extensions/lib/chat.ts";
+import { liveTheme } from "../extensions/lib/live.ts";
+import { change, chatFile, POLL, readEvents, report, say } from "../extensions/lib/chat.ts";
 import { CHAT_VISIBLE } from "../extensions/lib/status-line.ts";
 
 function temp(t) {
@@ -56,6 +59,67 @@ test("chat resumes animations before close paints and a previous close cannot un
 	screen.handleInput("tui.select.cancel");
 	await second;
 	assert.deepEqual(visibility, [true, false, true, false]);
+});
+
+test("chat notices show one sender-colored ring; clicks and Ctrl+O reveal the original body", t => {
+	initTheme("dark", false);
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	let renderer;
+	register({ events: new EventEmitter(), on() {}, registerTool() {}, registerShortcut() {}, registerCommand() {},
+		registerMessageRenderer(_name, fn) { renderer = fn; } });
+	const theme = liveTheme();
+	const message = { timestamp: 1, details: { from: "you", seq: 2, brief: "msg\n\x1b[31mfrom you" }, content: "[chat #2 from you]\nHello" };
+	const view = renderer(message, { expanded: false }, theme);
+	const lines = () => view.render(80).map(stripTerminalSequences);
+	assert.ok(view.render(80)[0].startsWith(theme.fg("syntaxKeyword", " ○  ")));
+	assert.deepEqual(lines(), [" ○  chat · msg from you"]);
+	const click = { type: "click", button: "left", y: 0 };
+	view.handleMouse(click);
+	assert.equal(lines()[1].trim(), "Hello");
+	view.handleMouse(click);
+	const forced = renderer(message, { expanded: true }, theme);
+	assert.equal(forced.render(80).length, 2);
+	forced.handleMouse(click);
+	assert.equal(lines().length, 1);
+	const legacy = renderer({ timestamp: 2, content: "No prefix" }, { expanded: false }, theme);
+	legacy.handleMouse(click);
+	assert.equal(stripTerminalSequences(legacy.render(80)[1]).trim(), "No prefix");
+});
+
+test("idle workers share one turn for nearby reports, never hold a question or carry a timer into a new session", async t => {
+	const dir = temp(t), env = process.env;
+	process.env = { ...env, PI_CODING_AGENT_DIR: dir, PI_CHAT_PROJECT: dir, PI_SUBAGENT: "worker" };
+	t.after(() => { process.env = env; });
+	t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+	const file = chatFile(dir, dir), events = new EventEmitter(), handlers = {}, delivered = [];
+	register({
+		on: (name, fn) => { handlers[name] = fn; }, events,
+		registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, registerShortcut() {},
+		sendMessage({ content }, options) { delivered.push([content.split("\n").at(-1), options.deliverAs ?? (options.triggerTurn ? "trigger" : "retained")]); },
+	});
+	const ctx = { cwd: dir, sessionManager: { getSessionId: () => "abcd" }, isIdle: () => true };
+	await handlers.session_start({ reason: "startup" }, ctx);
+	const send = async text => { await report(file, sender, "worker", text); events.emit(POLL); };
+	await send("one");
+	t.mock.timers.tick(70);
+	await send("two");
+	t.mock.timers.tick(29);
+	assert.deepEqual(delivered, []);
+	t.mock.timers.tick(1);
+	assert.deepEqual(delivered, [["two", "nextTurn"], ["one", "steer"]]);
+	for (const result of ["What's next?", "more？", "Failed: stopped", "Outcome: failed"]) {
+		const before = delivered.length;
+		await send(result);
+		assert.equal(delivered.length, before + 1);
+	}
+	await send("three");
+	const count = delivered.length;
+	await handlers.session_shutdown({ reason: "reload" }, ctx);
+	assert.deepEqual(delivered.slice(count), [["three", "retained"]]);
+	await handlers.session_start({ reason: "reload" }, ctx);
+	t.mock.timers.tick(1000);
+	assert.equal(delivered.length, count + 1);
+	await handlers.session_shutdown({}, ctx);
 });
 
 test("a transient send error retries pending messages, not already delivered ones, and polling continues", async t => {

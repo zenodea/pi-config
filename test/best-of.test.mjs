@@ -1,10 +1,20 @@
-// The attempts here are real children in a Rex session of the test's own, each in a real worktree.
+// The attempts here are background Pi children, each in a real worktree.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { test } from "node:test";
-import { hasRex, lastReply, startPi, toolResults } from "./harness.mjs";
+import { lastReply, startPi, toolResults } from "./harness.mjs";
+import bestOf from "../extensions/best-of.ts";
+
+test("best-of does not guess branch names if listing fails", async () => {
+	let handler, warning;
+	bestOf({ registerMessageRenderer() {}, registerCommand(_, command) { handler = command.handler; },
+		exec: async (_, [op]) => ({ code: Number(op === "for-each-ref"), stdout: "" }),
+		sendMessage() { assert.fail("must not start attempts"); } });
+	await handler("build it", { ui: { notify: message => warning = message } });
+	assert.match(warning, /Could not list local branches/);
+});
 
 const git = (cwd, ...args) => {
 	const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" });
@@ -12,9 +22,9 @@ const git = (cwd, ...args) => {
 	return result.stdout.trim();
 };
 
-test("best-of: large requests use fresh names without listing every attempt", { skip: !hasRex }, async () => {
+test("best-of: large requests use fresh names without listing every attempt", async () => {
 	let asked;
-	const pi = await startPi(({ last }) => { asked = last.text; return { text: "received" }; }, { rex: true });
+	const pi = await startPi(({ last }) => { asked = last.text; return { text: "received" }; });
 	try {
 		git(pi.cwd, "init", "-q");
 		git(pi.cwd, "commit", "-q", "--allow-empty", "-m", "start");
@@ -26,7 +36,7 @@ test("best-of: large requests use fresh names without listing every attempt", { 
 	}
 });
 
-test("best-of: every attempt gets its own worktree, and the user is asked before anything is merged", { skip: !hasRex }, async () => {
+test("best-of: every attempt gets its own worktree, and the user is asked before anything is merged", async () => {
 	let asked = "";
 	const pi = await startPi(({ system, messages, last }) => {
 		if (system.includes("<subagent_role>")) return { text: "Outcome: succeeded" };
@@ -35,7 +45,7 @@ test("best-of: every attempt gets its own worktree, and the user is asked before
 		const started = messages.filter((message) => message.text.includes("Started subagent")).length;
 		if (started < names.length && last.role !== "assistant") return { tool: "subagent", args: { action: "message", agent: names[started], message: "the spec", profile: "general", tier: "quick", worktree: "new" } };
 		return { text: "Which one should I keep?" };
-	}, { rex: true });
+	});
 	try {
 		git(pi.cwd, "init", "-q");
 		git(pi.cwd, "commit", "-q", "--allow-empty", "-m", "start");

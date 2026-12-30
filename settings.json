@@ -4,7 +4,9 @@
   "quietStartup": true,
   "collapseChangelog": true,
   "hideThinkingBlock": true,
-  "fullscreenWheelScrollLines": 1,
+  "fullscreenWheelScrollLines": "auto",
+  "fullscreenCopyOnSelect": true,
+  "fullscreenExitOutput": "transcript",
   "showHardwareCursor": true,
   "modelThinkingLevels": {
     "openai/gpt-6.1-sol": "xhigh",

@@ -25,13 +25,13 @@ interface AskDetails {
 }
 
 const AskParams = Type.Object({
-	question: Type.String({ description: "The question to ask the user" }),
+	question: Type.String(),
 	options: Type.Array(
 		Type.Object({
-			label: Type.String({ description: "Short label for the option" }),
-			description: Type.Optional(Type.String({ description: "One line explaining the option" })),
+			label: Type.String(),
+			description: Type.Optional(Type.String()),
 		}),
-		{ description: "2-6 options; put the recommended one first" },
+		{ description: "2–6 short labels, recommended first. Optional one-line explanations." },
 	),
 });
 
@@ -42,7 +42,7 @@ export default function (pi: ExtensionAPI) {
 		name: "ask_user",
 		label: "Ask",
 		description:
-			"Ask the user one question with options to pick from. Use it when you are blocked on a decision only the user can make; put the recommended option first.",
+			"Ask one question when blocked on a decision only the user can make.",
 		parameters: AskParams,
 		executionMode: "sequential",
 
@@ -53,12 +53,22 @@ export default function (pi: ExtensionAPI) {
 				details: { question: params.question, options: labels, answer: null, ...details } as AskDetails,
 			});
 
-			if (ctx.mode !== "tui") return reply("Error: no UI to ask the user (non-interactive mode)");
+			if (!ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return reply("Error: no UI to ask the user (non-interactive mode)");
 			if (params.options.length === 0) return reply("Error: no options given");
 
 			const options: Option[] = [...params.options, { label: "Type something", isOther: true }];
 
-			const result = await ctx.ui.custom<Answer>(
+			async function askRpc(): Promise<Answer> {
+				const choices = options.map((o, i) => `${i + 1}. ${o.label}${o.description ? ` — ${o.description}` : ""}`);
+				const choice = await ctx.ui.select(params.question, choices, { signal: _signal });
+				const index = choices.indexOf(choice ?? "");
+				if (index < 0) return null;
+				if (!options[index]!.isOther) return { answer: labels[index]!, index: index + 1, wasCustom: false };
+				const answer = (await ctx.ui.input(params.question, undefined, { signal: _signal }))?.trim();
+				return answer ? { answer, wasCustom: true } : null;
+			}
+
+			const result = ctx.mode === "rpc" ? await askRpc() : await ctx.ui.custom<Answer>(
 				(tui, theme, _kb, done) => {
 					let index = 0;
 					let editing = false;

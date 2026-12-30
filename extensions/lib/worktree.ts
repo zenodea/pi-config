@@ -1,9 +1,26 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, lstatSync, mkdirSync, readlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { cpSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import type { Worktree } from "./chat.ts";
 
-const gitOut = (dir: string, args: string[], input?: Buffer | string) => execFileSync("git", ["-C", dir, ...args], { input, maxBuffer: 1 << 30 });
+const gitOut = (dir: string, args: string[], input?: Buffer | string) => execFileSync("git", ["-C", dir, ...args], { input, maxBuffer: 1 << 30, stdio: "pipe" });
+
+/** A path and branch can both be reused while a worker sleeps. */
+export function checkoutIdentity(path: string) {
+	const stat = lstatSync(path, { bigint: true });
+	return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+export function sameCheckout({ root, path, cwd, branch, identity }: Worktree): boolean {
+	try {
+		if (!path.startsWith(`${root}-wt${sep}`) || realpathSync(path) !== path || (identity && identity !== checkoutIdentity(path))) return false;
+		if (cwd !== path && !realpathSync(cwd).startsWith(path + sep)) return false;
+		const listed = gitOut(root, ["worktree", "list", "--porcelain", "-z"]).toString().split("\0\0");
+		if (!listed.some(record => record.startsWith(`worktree ${path}\0`) && record.split("\0").includes(`branch refs/heads/${branch}`))) return false;
+		const common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+		return gitOut(cwd, [...common, "--show-toplevel"]).toString() === `${gitOut(root, common)}${path}\n`;
+	} catch { return false; }
+}
 
 export function uncommitted(dir: string): Record<string, string> {
 	const entries = gitOut(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"])
@@ -43,7 +60,8 @@ export function copyChanges(root: string, path: string): Record<string, string> 
 			.filter((one) => one && !one.endsWith("/"));
 		for (const one of untracked) {
 			mkdirSync(dirname(join(path, one)), { recursive: true });
-			cpSync(join(root, one), join(path, one));
+			// Rewriting a relative symlink to an absolute one would point the worker back into the parent.
+			cpSync(join(root, one), join(path, one), { verbatimSymlinks: true, force: false, errorOnExist: true });
 		}
 		return uncommitted(path);
 	} catch (error) {

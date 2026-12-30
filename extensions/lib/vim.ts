@@ -18,6 +18,36 @@ export interface Target {
 }
 export type Range = [from: number, to: number, linewise?: boolean];
 
+// Vim counts characters, Pi stores UTF-16 offsets. Give each grapheme (including
+// Pi's live paste markers) one position; translate only at the editor boundary.
+export function characters(source: string, segments?: Iterable<Intl.SegmentData>) {
+	let text = source;
+	const offsets: number[] = [];
+	if (segments) {
+		text = "";
+		for (const { index, segment } of segments) {
+			offsets.push(index);
+			text += segment.startsWith("[paste #") || segment.codePointAt(0)! > 0xffff ? "\ufffc" : segment[0];
+		}
+		offsets.push(source.length);
+	}
+	const index = (p: number) => segments ? offsets.findLastIndex(n => n <= p) : p;
+	const offset = (i: number) => segments ? offsets[Math.max(0, i)] ?? source.length : Math.max(0, Math.min(i, source.length));
+	return {
+		step: (p: number, n = 0) => offset(index(p) + n),
+		column: (p: number) => toLineCol(text, index(p)).col,
+		motion(p: number, key: string, count: number, hasCount: boolean, goal: number, lastFind?: Find) {
+			const target = motion(text, index(p), key, count, hasCount, goal, lastFind);
+			if (target) target.pos = offset(target.pos);
+			return target;
+		},
+		object(p: number, key: string): Range | undefined {
+			const range = textObject(text, index(p), key);
+			return range && [offset(range[0]), offset(range[1]), range[2]];
+		},
+	};
+}
+
 const BULLET = /^\s*([-*•+]|\d+[.)])\s+/;
 const isSpace = (ch?: string) => ch === undefined || /\s/.test(ch);
 // 0 space, 1 word, 2 punctuation; a WORD (big) is anything that is not space.

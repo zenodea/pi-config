@@ -43,7 +43,7 @@ function fixture(t, { tree = false, ephemeral = false, git } = {}) {
 	const ctx = {
 		cwd: base, mode: "tui", isProjectTrusted: () => false, isIdle: () => state.idle,
 		hasPendingMessages: () => state.pending, shutdown: () => state.shutdowns++,
-		sessionManager: { getSessionId: () => "abcd", getSessionFile: () => ephemeral ? undefined : session },
+		sessionManager: { getSessionId: () => "abcd", getBranch: () => [], getSessionFile: () => ephemeral ? undefined : session },
 		ui: { getEditorText: () => state.draft, onTerminalInput: (fn) => { state.key = fn; return () => {}; }, notify() {} },
 	};
 	const add = (event) => change(file, (chat, record, at) => { record({ by: "main@aaaa", at, ...event }); return chat.seq; });
@@ -55,7 +55,7 @@ function fixture(t, { tree = false, ephemeral = false, git } = {}) {
 	const send = () => add({ type: "message", id: readChat(file).nextId(), to: ["worker"], text: "do work" });
 	const start = (seq, from = "main") => {
 		bus.get(TOLD)({ from, seq, work: true });
-		emit("before_agent_start", { messageType: "custom", message: { customType: "chat", details: { seq } } });
+		emit("before_agent_start", { messageType: "custom", message: { customType: "chat", details: { seq } }, systemPromptOptions: { skills: [] } });
 	};
 	const end = () => {
 		emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Outcome: succeeded" }] } });
@@ -121,6 +121,21 @@ for (const from of ["you", "peer"]) {
 		assert.equal(f.state.shutdowns, 1);
 	});
 }
+
+test("a stopped DM survives reload; a failed retry answers the user, not the parent", async t => {
+	const f = fixture(t);
+	const seq = f.add({ type: "message", by: "you", id: 1, dm: true, to: ["worker"], text: "Are you there?" });
+	const details = { seq, from: "you", userDM: 1, work: false };
+	f.bus.get(TOLD)(details);
+	f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "incomplete" }], stopReason: "aborted" } });
+	f.emit("agent_settled", { aborted: true });
+	f.reload([{ type: "custom_message", customType: "chat", details }, { type: "message", message: { role: "assistant", stopReason: "aborted" } }]);
+	f.emit("message_end", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "no more tokens" } });
+	f.emit("agent_before_settle", { outcome: "error" });
+	await f.tick(0);
+	f.emit("agent_settled");
+	assert.deepEqual(readChat(f.file).threads.map(t => t.replies.map(r => r.text)), [["Failed: no more tokens"]]);
+});
 
 for (const answered of [false, true]) {
 	test(`a question delivered after the previous report needs its own answer (answered: ${answered})`, async (t) => {

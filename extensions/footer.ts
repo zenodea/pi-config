@@ -1,7 +1,7 @@
 /** The local session's footer, drawn by modal-editor.ts in the bottom border. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { OPEN_GALLERY, OPEN_UNREAD_DM, STATUS_LINE, type StatusHit } from "./lib/status-line.ts";
+import { OPEN_BLOCKED, OPEN_GALLERY, OPEN_UNREAD_DM, STATUS_LINE, type StatusHit } from "./lib/status-line.ts";
 
 function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -71,11 +71,15 @@ export default function (pi: ExtensionAPI) {
 				let line = [theme.italic(model), theme.italic(stats), permissions].filter(Boolean).join(separator);
 				for (const { key, text } of others) {
 					line += separator;
-					const badge = key === "artifacts" ? 0 : key === "chat" ? text.indexOf("●") : -1;
-					if (badge >= 0) {
+					const badge = (event: string, from: number, to = text.length) => {
+						if (from < 0) return;
 						const col = visibleWidth(line);
-						const event = key === "artifacts" ? OPEN_GALLERY : OPEN_UNREAD_DM;
-						hits.push({ start: col + visibleWidth(text.slice(0, badge)), end: col + visibleWidth(text), open: () => pi.events.emit(event, undefined) });
+						hits.push({ start: col + visibleWidth(text.slice(0, from)), end: col + visibleWidth(text.slice(0, to)), open: () => pi.events.emit(event, undefined) });
+					};
+					if (key === "artifacts") badge(OPEN_GALLERY, 0);
+					if (key === "chat") {
+						badge(OPEN_BLOCKED, text.indexOf("⚑"), text.indexOf("blocked") + "blocked".length);
+						badge(OPEN_UNREAD_DM, text.indexOf("●"));
 					}
 					line += text;
 				}

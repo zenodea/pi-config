@@ -1,19 +1,20 @@
 /** Search one code file and preview an ast-grep rewrite. All content goes through Pi's guarded tools. */
 import { createHmac, randomBytes } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import { DEFAULT_MAX_BYTES, type ExtensionAPI, truncateHead } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { astLanguage, findAst } from "./lib/ast.ts";
+import { literalPaths, toolPath } from "./lib/tool-path.ts";
 
 function target(cwd: string, input: string) {
 	const root = realpathSync(cwd);
-	const path = resolve(root, input.replace(/^@/, ""));
+	const path = toolPath(root, input, "ast");
 	if (!astLanguage(path)) throw new Error("No bundled ast-grep language for this file extension.");
 	if (/[\\/](?:\.env(?:\.[^\\/]*)?|\.ssh|\.aws|\.gnupg|\.git)(?:[\\/]|$)/i.test(path)) throw new Error("Blocked: protected path.");
-	// Pi normalizes Unicode spaces in tool paths. Don't check one spelling and read another.
+	// Older Pi versions normalize spaces even in the absolute path passed to read.
 	const local = relative(root, path);
-	if (isAbsolute(local) || /^\.\.[\\/]/.test(local) || /[^\S ]/.test(path) || realpathSync(path) !== path) {
+	if (isAbsolute(local) || /^\.\.[\\/]/.test(local) || /[\r\n\t]/.test(path) || (!literalPaths && /[^\S ]/.test(input + path)) || realpathSync(path) !== path) {
 		throw new Error("ast needs a file inside the working directory without symlinks or unusual whitespace.");
 	}
 	const stat = statSync(path, { bigint: true });

@@ -1,5 +1,5 @@
 // The project's chat: the file and its rules, shared by chat.ts (the tool and the
-// delivery) and subagent.ts (the agents in their Rex tabs).
+// delivery) and subagent.ts (Pi workers and guest tabs).
 //
 // Every pi session and subagent working in one project appends to one file,
 // <agent dir>/chats/--<project>--.jsonl, one JSON line per event. A change holds a
@@ -113,6 +113,8 @@ export interface Thread {
 	/** When it was written. */
 	at: number;
 	task: boolean;
+	/** A planned worker owns this task; its first offer follows checkout preparation. */
+	dispatch?: boolean;
 	/** The channel it is in; empty for a direct message. */
 	channel: string;
 	/** A task's title; empty for a message. */
@@ -149,6 +151,7 @@ export interface Thread {
 	options: string[];
 	/** The option picked when it was unblocked. */
 	choice?: string;
+	question?: string;
 	failures: number;
 	replies: Reply[];
 }
@@ -176,6 +179,9 @@ export interface Worktree {
 	path: string;
 	branch: string;
 	cwd: string;
+	identity?: string;
+	created?: boolean;
+	createdBranch?: boolean;
 	copied?: Record<string, string>;
 }
 
@@ -191,15 +197,22 @@ export interface Lead {
 	gone: boolean;
 }
 
-/** A subagent: a pi in its own Rex tab. */
+/** A worker, either supervised by Pi or running in a Rex tab. */
 export interface Agent {
 	name: string;
 	/** Its place in the chat: the count of events up to its start. */
 	seq: number;
 	/** The name of the agent that started it; its reports go there. */
 	parent: string;
-	/** The Rex pane it runs in. */
+	/** A background worker id, or the Rex pane for a guest or older Pi worker. */
 	block: string;
+	transcript?: string;
+	ownerSession?: string;
+	profileKey?: string;
+	resumable?: boolean;
+	interrupted?: boolean;
+	/** Byte offset from which the next process must read chat after idle shutdown. */
+	sleep?: number;
 	/** The program it is: pi, claude for Claude Code, codex, or agy for Antigravity. */
 	harness: string;
 	/** The profile it was started with; empty for one from before profiles were noted. */
@@ -207,7 +220,11 @@ export interface Agent {
 	purpose: string;
 	model: string;
 	thinking: string;
+	/** Total reported by Pi for this transcript at the end of its last run. */
+	cost?: number;
 	worktree?: Worktree;
+	/** The task that started this incarnation of a batch worker. */
+	dispatch?: number;
 	/** The folder that holds what it was started with (its role prompt, another program's launcher and hooks); removed when it is closed. */
 	files: string;
 	startedAt: number;
@@ -286,6 +303,11 @@ export class Chat {
 		return to.filter((name) => !this.agents.has(name) || name === free);
 	}
 
+	/** Reserve the name through checkout and tab creation, until the first offer. */
+	reserved(name: string): Thread | undefined {
+		return this.threads.find(t => t.dispatch && t.to[0] === name && !t.told.length && (t.base === "open" || t.base === "claimed"));
+	}
+
 	/**
 	 * The next task for an agent that has finished: one that is for it, that nobody has claimed, and
 	 * that it was not told of before. Not one that an agent still at work was told of: that one may be
@@ -296,7 +318,7 @@ export class Chat {
 			const agent = this.agents.get(told);
 			return agent !== undefined && isWorking(agent);
 		};
-		return this.threads.find((thread) => thread.task && thread.to.includes(name) && !thread.told.includes(name) && !thread.told.some(atWork) && this.state(thread, now) === "ready");
+		return this.threads.find((thread) => thread.task && !thread.dispatch && thread.to.includes(name) && !thread.told.includes(name) && !thread.told.some(atWork) && this.state(thread, now) === "ready");
 	}
 
 	/**
@@ -306,7 +328,7 @@ export class Chat {
 	 */
 	overdue(now: number): { thread: Thread; name: string } | undefined {
 		for (const thread of this.threads) {
-			if (!thread.task || this.state(thread, now) !== "ready") continue;
+			if (!thread.task || thread.dispatch || this.state(thread, now) !== "ready") continue;
 			if (thread.told.some((name) => this.agents.has(name)) && now - thread.toldAt < OFFER_MS) continue;
 			const name = thread.to.find((one) => {
 				const agent = this.agents.get(one);
@@ -429,6 +451,18 @@ export class Chat {
 			: "ready";
 	}
 
+	private readonly mail = new Map<string, number>();
+	hasMail(who: Who, since: number): boolean {
+		return (this.mail.get(who.id) ?? 0) > since || (this.mail.get(who.name) ?? 0) > since;
+	}
+
+	holds(thread: Thread, me: Who, block?: string): boolean {
+		const agent = this.agents.get(me.name);
+		if (thread.base !== "claimed" || (block && (agent?.block !== block || agent.gone))) return false;
+		if (thread.holder === me.id) return true;
+		return !!thread.dispatch && thread.holder === me.name && !!agent && !agent.gone && agent.dispatch === thread.id;
+	}
+
 	private thread(event: ChatEvent): Thread | undefined {
 		return this.find(numberOf(event, "task") ?? numberOf(event, "on") ?? -1);
 	}
@@ -471,6 +505,7 @@ export class Chat {
 		this.seq++;
 		const kind = textOf(event, "type");
 		const by = textOf(event, "by") ?? "";
+		for (const who of woken) if (nameOf(who) !== nameOf(by) || kind === "offer") this.mail.set(who, this.seq);
 		for (const agent of this.agents.values()) {
 			// An agent that takes the next task itself is at work again, though the offer is its own.
 			const told = (agent.name !== nameOf(by) || kind === "offer") && woken.some((who) => nameOf(who) === agent.name);
@@ -479,7 +514,7 @@ export class Chat {
 				if (kind === "task" || kind === "offer" || (kind === "message" && !event.dm && !event.report && this.nameNow(nameOf(by)) === agent.parent)) agent.workFrom = this.seq;
 			}
 			// A stopped agent that is told something, or does something, is at work again: its tasks go on, claimed anew.
-			if (agent.stopped && (told || (agent.name === nameOf(by) && kind !== "gone" && kind !== "prompt" && event.stopped !== true))) {
+			if (agent.stopped && (told || (agent.name === nameOf(by) && !["gone", "prompt", "got", "cost"].includes(kind ?? "") && event.stopped !== true))) {
 				agent.stopped = false;
 				for (const thread of this.threads) if (thread.base === "claimed" && nameOf(thread.holder ?? "") === agent.name) thread.until = (numberOf(event, "at") ?? 0) + LEASE_MS;
 			}
@@ -521,6 +556,7 @@ export class Chat {
 				seq: this.seq,
 				at: numberOf(event, "at") ?? 0,
 				task: kind === "task",
+				...(event.dispatch === true ? { dispatch: true } : {}),
 				channel: event.dm === true ? "" : (textOf(event, "channel") ?? MAIN),
 				title: textOf(event, "title") ?? "",
 				text: textOf(event, "text") ?? "",
@@ -544,6 +580,7 @@ export class Chat {
 			});
 			const reporter = event.report === true ? this.agents.get(nameOf(by)) : undefined;
 			if (reporter) {
+				reporter.cost = numberOf(event, "cost") ?? reporter.cost;
 				reporter.reported = this.seq;
 				reporter.reportedAt = numberOf(event, "at") ?? 0;
 				reporter.running = false;
@@ -558,12 +595,16 @@ export class Chat {
 				name,
 				parent: textOf(event, "parent") ?? nameOf(by),
 				block: textOf(event, "block") ?? "",
+				transcript: textOf(event, "transcript"),
+				ownerSession: textOf(event, "ownerSession"),
+				profileKey: textOf(event, "profileKey"),
 				harness: textOf(event, "harness") ?? "pi",
 				profile: textOf(event, "profile") ?? "",
+				dispatch: numberOf(event, "dispatch"),
 				purpose: textOf(event, "purpose") ?? "",
 				model: textOf(event, "model") ?? "",
 				thinking: textOf(event, "thinking") ?? "",
-				worktree: tree && typeof tree.root === "string" && typeof tree.path === "string" && typeof tree.branch === "string" && typeof tree.cwd === "string" ? { root: tree.root, path: tree.path, branch: tree.branch, cwd: tree.cwd, ...(tree.copied && typeof tree.copied === "object" ? { copied: tree.copied } : {}) } : undefined,
+				worktree: tree && typeof tree.root === "string" && typeof tree.path === "string" && typeof tree.branch === "string" && typeof tree.cwd === "string" ? { root: tree.root, path: tree.path, branch: tree.branch, cwd: tree.cwd, identity: tree.identity, created: tree.created === true, createdBranch: tree.createdBranch === true, ...(tree.copied && typeof tree.copied === "object" ? { copied: tree.copied } : {}) } : undefined,
 				files: textOf(event, "files") ?? "",
 				seq: this.seq,
 				startedAt: numberOf(event, "at") ?? 0,
@@ -633,6 +674,16 @@ export class Chat {
 			for (const told of this.got.values()) if (told.delete(from)) told.add(to);
 			return;
 		}
+		if (kind === "cost") {
+			const agent = this.agents.get(textOf(event, "name") ?? "");
+			if (agent) agent.cost = numberOf(event, "cost") ?? agent.cost;
+			return;
+		}
+		if (kind === "sleep" || kind === "awake") {
+			const agent = this.agents.get(textOf(event, "name") ?? "");
+			if (agent) agent.sleep = kind === "sleep" ? numberOf(event, "cursor") : undefined;
+			return;
+		}
 		if (kind === "prompt" || kind === "pin" || kind === "run" || kind === "idle" || kind === "gone" || kind === "stop") {
 			const agent = this.agents.get(textOf(event, "name") ?? "");
 			if (agent && kind === "prompt") agent.waiting = event.waiting === true;
@@ -650,12 +701,18 @@ export class Chat {
 				agent.running = true;
 			}
 			if (agent && kind === "idle") {
+				agent.cost = numberOf(event, "cost") ?? agent.cost;
 				agent.reported = this.seq;
 				agent.reportedAt = numberOf(event, "at") ?? 0;
 				agent.running = false;
 			}
-			if (agent && kind === "gone") agent.gone = true;
-			// Stopped by who started it, or (an idle that says so) in its own tab.
+			if (agent && kind === "gone") {
+				agent.gone = true;
+				agent.resumable = event.resumable === true;
+				agent.interrupted = event.lost === true || agent.running || agent.stopped;
+			}
+			// A stop can overtake an undelivered assignment, in which case no agent_settled will follow.
+			if (agent && kind === "stop" && !agent.running) agent.reported = this.seq;
 			if (agent && (kind === "stop" || event.stopped === true)) agent.stopped = true;
 			return;
 		}
@@ -684,6 +741,7 @@ export class Chat {
 			thread.worker = event.worker as WorkerResult | undefined;
 			if (thread.base === "failed") thread.failures++;
 			if (thread.base === "blocked") {
+				thread.question = thread.outcome;
 				thread.options = namesOf(event, "options");
 				thread.choice = undefined;
 			}
@@ -699,6 +757,7 @@ export class Chat {
 			thread.blocker = undefined;
 			if (wasBlocked && thread.base === "open") thread.choice = textOf(event, "choice");
 			if (thread.base === "open" && !wasBlocked) {
+				if (!thread.dispatch) thread.told = [];
 				thread.outcome = "";
 				thread.worker = undefined;
 			}
@@ -820,14 +879,29 @@ function commit<T>(file: string, lock: string, act: Transaction<T>): T | Promise
 			if (pending.length) appendFileSync(file, pending.join(""));
 			return value;
 		};
-		result = act(
-			chat,
-			(event) => {
-				chat.apply(event);
-				pending.push(`${JSON.stringify(event)}\n`);
-			},
-			Date.now(),
-		);
+		const now = Date.now();
+		const add = (event: ChatEvent) => {
+			const task = typeof event.task === "number" ? chat.find(event.task) : undefined;
+			const reopened = event.type === "set" && event.state === "open" && task?.base !== "blocked";
+			chat.apply(event);
+			pending.push(`${JSON.stringify(event)}\n`);
+			// Persist the consequences under the same lock, not when a session replays history.
+			if (event.type === "gone" && (!event.resumable || event.lost)) {
+				for (const held of chat.threads) {
+					if (held.base !== "claimed" || nameOf(held.holder ?? "") !== event.name) continue;
+					add({ type: "settle", at: now, by: held.holder, task: held.id, epoch: held.epoch,
+						...(held.dispatch ? { state: "failed", text: "Worker exited without a result." } : { state: "released" }) });
+				}
+			}
+			if (!task || (!reopened && !(event.type === "settle" && task.base === "completed"))) return;
+			for (const next of chat.threads) {
+				if (next.dispatch || !next.task || !(reopened ? next === task : next.needs.includes(task.id))) continue;
+				if (chat.state(next, now) !== "ready") continue;
+				const to = chat.offerTo(next.to.filter(name => !next.told.includes(name)));
+				if (to.length) add({ type: "offer", at: now, by: KEEPER, task: next.id, to });
+			}
+		};
+		result = act(chat, add, now);
 		return result instanceof Promise ? result.then(save).finally(release) : save(result);
 	} finally {
 		if (!(result instanceof Promise)) release();
@@ -844,18 +918,30 @@ export function say(file: string, me: Who, text: string, to: string[], report = 
 }
 
 /** A subagent's result, for the agent that started it: said in that agent's team channel, or in main to the first agent. */
-export function report(file: string, me: Who, parent: string, text: string, evidence?: WorkerEvidence) {
+export function report(file: string, me: Who, parent: string, text: string, evidence?: WorkerEvidence, cost?: number, block?: string) {
 	return change(file, (chat, add, now) => {
+		const agent = chat.agents.get(me.name);
+		if (block && (agent?.block !== block || agent.gone)) return;
+		// A dispatched worker can finish explicitly via chat, or with a final labelled answer.
+		const task = chat.find(agent?.dispatch ?? -1);
+		if (task && chat.holds(task, me, block)) {
+			const result = workerResult(text, evidence);
+			if (!result.worker.outcome) result.text = `The worker gave no explicit outcome. ${result.text}`;
+			const state = result.worker.outcome === "succeeded" ? "completed" : "failed";
+			add({ type: "settle", task: task.id, epoch: task.epoch, by: me.id, at: now, state, ...result });
+			add({ type: "idle", by: me.id, at: now, name: me.name, cost });
+			return task.id;
+		}
 		const id = chat.nextId();
 		// The parent may have taken its session's name since this subagent was told who started it.
 		const to = chat.nameNow(parent);
 		const channel = chat.teamOf(to) ?? MAIN;
-		add({ type: "message", by: me.id, at: now, id, ...workerResult(text, evidence), ...(channel !== MAIN ? { channel } : {}), to: [to], report: true });
+		add({ type: "message", by: me.id, at: now, id, cost, ...workerResult(text, evidence), ...(channel !== MAIN ? { channel } : {}), to: [to], report: true });
 		return id;
 	});
 }
 
-const isRunning = (pid: number) => {
+export const isRunning = (pid: number) => {
 	try {
 		process.kill(pid, 0);
 		return true;
@@ -903,7 +989,7 @@ export function renameLead(file: string, me: Who, sessionName: string) {
 	if (!wanted || wanted === me.name) return me.name;
 	const name = change(file, (chat, add, now) => {
 		if (chat.leads.get(me.name)?.pid !== process.pid) return me.name;
-		const taken = (one: string) => one === MAIN || one === EVERYONE || one === "you" || chat.leads.has(one) || chat.agents.has(one) || chat.channels.has(one) || chat.aliases.has(one);
+		const taken = (one: string) => one === MAIN || one === EVERYONE || one === "you" || chat.leads.has(one) || chat.agents.has(one) || chat.channels.has(one) || chat.aliases.has(one) || chat.reserved(one);
 		let free = wanted;
 		for (let n = 2; taken(free); n++) free = `${wanted}-${n}`;
 		add({ type: "rename", by: me.id, at: now, from: me.name, to: free });
@@ -943,7 +1029,7 @@ export function offerNext(file: string, me: Who) {
  * passed on to the next free agent it is for. Returns whether anything was written. Each of these is
  * decided under the chat's lock from what the chat says then, so two pis keeping do not say it twice.
  */
-export function keep(file: string, closed: Pick<Agent, "name" | "block">[], slept = 0) {
+export function keep(file: string, closed: Pick<Agent, "name" | "block" | "resumable">[], slept = 0) {
 	const missing = (chat: Chat, { name, block }: Pick<Agent, "name" | "block">) => {
 		const current = chat.agents.get(name);
 		return current && !current.gone && current.block === block ? current : undefined;
@@ -955,7 +1041,7 @@ export function keep(file: string, closed: Pick<Agent, "name" | "block">[], slep
 		if (slept > 0) add({ type: "wake", by: KEEPER, at: now, from: now - slept });
 		for (const one of closed) {
 			const agent = missing(chat, one);
-			if (agent) add({ type: "gone", by: KEEPER, at: now, name: agent.name, ...(chat.busy(agent, now) ? { lost: true } : {}) });
+			if (agent) add({ type: "gone", by: KEEPER, at: now, name: agent.name, resumable: one.resumable, ...(chat.busy(agent, now) ? { lost: true } : {}) });
 		}
 		for (const thread of chat.lapsed(now)) add({ type: "lapse", by: KEEPER, at: now, task: thread.id, epoch: thread.epoch, holder: nameOf(thread.holder ?? "") });
 		for (let next = chat.overdue(now); next; next = chat.overdue(now)) add({ type: "offer", by: KEEPER, at: now, task: next.thread.id, to: [next.name] });
@@ -964,6 +1050,9 @@ export function keep(file: string, closed: Pick<Agent, "name" | "block">[], slep
 }
 
 export const POLL = "chat:poll";
+export const TASK_CHANGE = "chat:task-change";
+export const WORKER_UPDATE = "chat:worker-update";
+export const PARK = "chat:park";
 /** The event, on pi's bus, that says this session was just told something from the chat, with who wrote it. */
 export const TOLD = "chat:told";
 
@@ -972,6 +1061,9 @@ export interface Asker {
 	from: string;
 	seq: number;
 	work: boolean;
+	/** The user's DM thread, and where the chat stood when the agent read it. */
+	userDM?: number;
+	since?: number;
 }
 /** What an event told to an agent was, for the above. A task is not work to report on: its result is kept on the task. */
 export const askerOf = (event: ChatEvent, seq: number): Asker => ({ from: nameOf(textOf(event, "by") ?? ""), seq, work: event.type === "message" && event.dm !== true });
@@ -993,6 +1085,9 @@ export function ranForParent(chat: Chat, me: string, parent: string, askers: Ask
 	if (settled && !asked.length) return false;
 	if (!askers.length || asked.some((asker) => asker.work)) return true;
 	if (!asked.length) return false;
+	// An interim @parent reply does not settle an offered dispatch.
+	const job = agent?.dispatch && chat.find(agent.dispatch);
+	if (job && job.base === "claimed" && nameOf(job.holder ?? "") === me && asked.some(a => a.seq === agent?.workFrom)) return true;
 	const answered = (said: { by: string; seq: number; to: string[] }) => said.seq > asked[0]!.seq && nameOf(said.by) === me && said.to.some(isParent);
 	return !chat.threads.some((thread) => answered(thread) || thread.replies.some(answered));
 }

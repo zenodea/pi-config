@@ -38,7 +38,7 @@ const PREFIX = "Graph: ";
 const FILE = "content.json";
 
 const DESCRIPTION =
-	"For [graph messages or requests about the user's board. read gets current boxes and arrows; edit suggests changes live. Place boxes by col/row (right/down along the flow, comparisons side by side) or near/side beside user boxes, which cannot move.";
+	"For [graph ...] or the user's board: read boxes/arrows or edit live. Place by col/row (flow right/down, compare side by side) or near/side. User boxes can't move.";
 
 const PARAMETERS = Type.Object({
 	action: StringEnum(["read", "edit"] as const),
@@ -50,15 +50,15 @@ const PARAMETERS = Type.Object({
 				col: Type.Optional(Type.Integer({ minimum: 0, maximum: 60 })),
 				row: Type.Optional(Type.Integer({ minimum: 0, maximum: 60 })),
 				text: Type.Optional(Type.String({ description: "Box text or 1–3 word arrow label." })),
-				from: Type.Optional(Type.String({ description: "Source id or text." })),
-				to: Type.Optional(Type.String({ description: "Target id or text." })),
+				from: Type.Optional(Type.String()),
+				to: Type.Optional(Type.String()),
 				shape: Type.Optional(StringEnum(SHAPES)),
 				near: Type.Optional(Type.String({ description: "Neighbor id or text." })),
 				side: Type.Optional(StringEnum(SIDES)),
 				state: Type.Optional(StringEnum(["wrong", "ok"] as const, { description: "mark: ok clears." })),
 				note: Type.Optional(Type.String({ description: "Why wrong, ≤8 words." })),
 			}),
-			{ description: "edit: in order, all or none." },
+			{ description: "edit in order, all or none. from/to: id or text." },
 		),
 	),
 });
@@ -154,7 +154,7 @@ export default function (pi: ExtensionAPI) {
 		name: "graph",
 		label: "Graph",
 		description: DESCRIPTION,
-		promptSnippet: "Read and change the graph board the user draws on",
+		promptSnippet: "Edit the user's graph board",
 		parameters: PARAMETERS,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			session = ctx.sessionManager.getSessionId();

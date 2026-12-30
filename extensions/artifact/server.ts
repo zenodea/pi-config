@@ -408,7 +408,7 @@ async function main(): Promise<void> {
 		validateId(id);
 		if (idEnd === -1) fail("FileNotFound");
 		const route = rest.slice(idEnd + 1);
-		if (method === "GET" && navigation && !frame && !route.startsWith("_") && parameter(query,"p") !== "1" && parameter(query,"b") !== "1") await librarySync?.sync();
+		if (method === "GET" && navigation && !frame && !route.startsWith("v/") && !route.startsWith("_") && parameter(query,"p") !== "1" && parameter(query,"b") !== "1") await librarySync?.sync();
 		const meta = store.readMeta(id);
 		if (meta.current === 0) fail("FileNotFound");
 		let path = rest.slice(idEnd + 1);
@@ -570,7 +570,7 @@ async function main(): Promise<void> {
 		}
 		if (path.startsWith("_restore/")) {
 			only("POST");
-			return sendJson({ version: store.restoreVersion(id, unsigned(path.slice(9)) ?? fail("BadRequest")) });
+			return sendJson({ version: store.restoreVersion(id, unsigned(path.slice(9)) ?? fail("BadRequest"), expectedVersion() ?? fail("BadRequest")) });
 		}
 		if (path === "_focus") {
 			only("POST");

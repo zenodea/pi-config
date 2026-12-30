@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getPngDimensions, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { liveTheme, transcript, USER_HEAD } from "./lib/live.ts";
+import { liveTheme, type Transcript, USER_HEAD } from "./lib/live.ts";
+import { onTranscriptPaint } from "./lib/transcript-paint.ts";
 import { clipPicture } from "./lib/message-body.ts";
 
-const PIN_PAINT = Symbol.for("dotfiles.pi.pin-paint");
 const BAR = "▌";
 const END = "\x1b]133;B\x07";
 
@@ -28,11 +28,7 @@ function belowPin(line: string, anchor: string, hidden: number, room: number): s
 	if (height) return clipPicture(anchor, { rows, height }, hidden, shown);
 }
 
-function currentMessage(tui: any, layout: any, screen: string[]): Pinned | undefined {
-	const found = transcript(tui, layout);
-	if (!found) return undefined;
-	const { view, box, rows } = found;
-
+function currentMessage({ view, box, rows }: Transcript, screen: string[]): Pinned | undefined {
 	if (!box.rect || box.rect.width < 6 || !view.viewportHeight) return undefined;
 	const top = view.scrollTop;
 	const anchor = screen[box.rect.y] ?? "";
@@ -56,8 +52,7 @@ function currentMessage(tui: any, layout: any, screen: string[]): Pinned | undef
 	return undefined;
 }
 
-export default function (pi: ExtensionAPI) {
-	let tui: any;
+function pinnedPrompt(tui: any) {
 	let overlay: { hide(): void } | undefined;
 	let pinned: Pinned | undefined;
 
@@ -85,20 +80,25 @@ export default function (pi: ExtensionAPI) {
 		maxHeight: 1,
 		margin: 0,
 		nonCapturing: true,
-		visible: () => !!pinned,
 	};
 
-	const paint = (screen: string[], layout: any): string[] => {
+	const paint = (screen: string[], frame: Transcript | undefined): string[] => {
 		try {
-			pinned = liveTheme() ? currentMessage(tui, layout, screen) : undefined;
+			pinned = frame && tui.showOverlay && liveTheme() ? currentMessage(frame, screen) : undefined;
 		} catch {
 			pinned = undefined;
 		}
-		if (!pinned) return screen;
+		if (!pinned) {
+			overlay?.hide();
+			overlay = undefined;
+			return screen;
+		}
 		const { rect, picture } = pinned;
 		options.row = rect.y;
 		options.col = rect.x;
 		options.width = rect.width;
+		// Even an invisible overlay entry prevents Pi from switching renderers.
+		overlay ??= tui.showOverlay(row, options);
 		if (!picture) return screen;
 		const result = screen.slice();
 		result[rect.y] = "";
@@ -106,37 +106,29 @@ export default function (pi: ExtensionAPI) {
 		return result;
 	};
 
-	pi.on("session_start", async (_event, ctx) => {
-		if (!ctx.hasUI) return;
-		overlay?.hide();
-		overlay = undefined;
-		ctx.ui.setWidget(
-			"pinned-prompt",
-			(host: any) => {
-				tui = host;
-				if (!overlay && host?.showOverlay && typeof host.applySearchHighlights === "function") {
-					// currentLayout still holds the previous frame. Use the live layout, once per frame.
-					if (!(PIN_PAINT in host)) {
-						const original = host.applySearchHighlights.bind(host);
-						host.applySearchHighlights = (screen: string[], layout: any) => {
-							const lines = original(screen, layout);
-							return host[PIN_PAINT]?.(lines, layout) ?? lines;
-						};
-					}
-					host[PIN_PAINT] = paint;
-					overlay = host.showOverlay(row, options);
-				}
-				return { render: () => [], invalidate() {} };
-			},
-			{ placement: "belowEditor" },
-		);
-	});
+	const painting = onTranscriptPaint(tui, "pin", paint);
+	return {
+		render: () => [],
+		invalidate: painting.invalidate,
+		dispose() {
+			painting.dispose();
+			overlay?.hide();
+			overlay = undefined;
+			pinned = undefined;
+		},
+	};
+}
 
-	pi.on("session_shutdown", async () => {
-		overlay?.hide();
-		overlay = undefined;
-		if (tui?.[PIN_PAINT] === paint) tui[PIN_PAINT] = undefined;
-		pinned = undefined;
-		tui = undefined;
+export default function (pi: ExtensionAPI) {
+	let widget: ReturnType<typeof pinnedPrompt> | undefined;
+	const reset = () => {
+		widget?.dispose();
+		widget = undefined;
+	};
+	pi.on("session_start", (_event, ctx) => {
+		reset();
+		if (!ctx.hasUI) return;
+		ctx.ui.setWidget("pinned-prompt", host => widget = pinnedPrompt(host), { placement: "belowEditor" });
 	});
+	pi.on("session_shutdown", reset);
 }

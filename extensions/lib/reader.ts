@@ -10,11 +10,13 @@
  * pi's OSC 133 prompt marks.
  *
  * modal-editor.ts drives it: hjkl move, [ ] sentences, { } paragraphs, ( ) messages.
- * Braces highlight the whole paragraph; other motions highlight just the current unit.
+ * Braces highlight the whole paragraph; v extends the highlight by whole units.
  */
 
+import { isDeepStrictEqual } from "node:util";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { compositeTuiLine, CURSOR_MARKER, decodeKittyPrintable, matchesKey, sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import type { Frame } from "./notes.ts";
 
 export interface Pos {
 	row: number;
@@ -25,6 +27,21 @@ export interface Span {
 	start: number;
 	end: number;
 }
+interface Anchor {
+	message: number;
+	paragraph: number;
+	unit?: number; // absent for a whole paragraph
+}
+export interface Passage {
+	spans: Span[];
+	text: string;
+	anchor?: Anchor;
+}
+
+export function quote(passages: Passage[]): string {
+	return passages.map(p => p.text).join(" ");
+}
+
 interface Box {
 	top: number;
 	bottom: number;
@@ -45,6 +62,7 @@ interface Model {
 	byRow: Map<number, Unit[]>;
 	paragraphs: Pos[];
 	messages: Pos[];
+	messageStarts: { row: number; para: number }[];
 	byPara: Map<number, Unit[]>;
 	texts?: Map<string, Span[][]>;
 }
@@ -53,6 +71,7 @@ const MESSAGE_MARK = "\x1b]133;A";
 /** Zero-width provenance from the message renderer, never inferred from the visible text. */
 export const BODY_MARK = "\x1b_pi:body\x07";
 export const SKIP_MARK = "\x1b_pi:skip\x07";
+export const GLUED = "\x1b_pi:glued\x07";
 export const CODE_MARK = "\x1b_chat:code:";
 const FOCUSED_CURSOR = /\x1b_pi:c\x07(?:\x1b_pi:fc\x07(.*?)(?:\x1b_pi:\/fc\x07|$))?/gs;
 const BULLET = /^([-*•+]|\d+[.)])\s/;
@@ -77,8 +96,19 @@ function chars(plain: string): { ch: string; col: number }[] {
 	return out;
 }
 
-export function spanText(plain: (row: number) => string | undefined, spans: Span[]): string {
-	return spans.map((s) => sliceByColumn((plain(s.row) ?? "").replace(BARS_ALL, " "), s.start, s.end - s.start)).join(" ");
+function spanText(model: Model, spans: Span[]): string {
+	return spans.map(({ row, start, end }, i) => {
+		const joined = i && spans[i - 1]!.row + 1 === row && model.rows[row]?.includes(GLUED);
+		const text = sliceByColumn((model.plain[row] ?? "").replace(BARS_ALL, " "), start, end - start);
+		return i && !joined ? " " + text : text;
+	}).join("");
+}
+
+// Wrapping can remove spaces. Count only visible letters within the same sentence or cell.
+function letters(model: Model, unit: Unit) {
+	return unit.spans.flatMap(({ row, start, end }) => chars(model.plain[row]!)
+		.filter(({ ch, col }) => col >= start && col < end && ch.trim())
+		.map(({ ch, col }) => ({ ch, row, col })));
 }
 
 // [first, last+1) columns of the non-space text between two columns.
@@ -131,6 +161,7 @@ function build(rows: string[]): Model {
 	const units: Unit[] = [];
 	const paragraphs: Pos[] = [];
 	const messages: Pos[] = [];
+	const messageStarts = [{ row: 0, para: 0 }];
 	const isMessageStart = (r: number) => rows[r]!.startsWith(MESSAGE_MARK);
 
 	// Inside a markdown code block. A new message or a non-body row ends it, so one
@@ -140,6 +171,7 @@ function build(rows: string[]): Model {
 		const firstUnit = units.length;
 		if (kind[r] === "skip") inCode = false;
 		if (isMessageStart(r)) {
+			messageStarts.push({ row: r, para: paragraphs.length });
 			inCode = false;
 			newMessage = true;
 		}
@@ -170,7 +202,7 @@ function build(rows: string[]): Model {
 		} else if (k === "border" || k === "cell") {
 			r = buildTable(r, kind, cells, units, paragraphs);
 		} else {
-			r = buildParagraph(r, kind, cells, plain, units, paragraphs, isMessageStart);
+			r = buildParagraph(r, kind, cells, plain, units, paragraphs, isMessageStart, rows);
 		}
 		if (newMessage && units[firstUnit]) {
 			messages.push(units[firstUnit]!.start);
@@ -186,7 +218,25 @@ function build(rows: string[]): Model {
 	}
 	const byPara = new Map<number, Unit[]>();
 	for (const unit of units) if (unit.para >= 0) byPara.set(unit.para, [...(byPara.get(unit.para) ?? []), unit]);
-	return { rows, length: rows.length, plain, units, byRow, byPara, paragraphs, messages };
+	return { rows, length: rows.length, plain, units, byRow, byPara, paragraphs, messages, messageStarts };
+}
+
+// Code gains units when it wraps. Count paragraphs within a message, then units within a paragraph.
+function messageAt(model: Model, row: number): number {
+	return model.messageStarts.findLastIndex(start => start.row <= row);
+}
+
+function address(model: Model, unit: Unit, whole = false): Anchor {
+	const message = messageAt(model, unit.start.row);
+	return { message, paragraph: unit.para - model.messageStarts[message]!.para, unit: whole ? undefined : model.byPara.get(unit.para)!.indexOf(unit) };
+}
+
+function resolve(model: Model, { message, paragraph, unit = 0 }: Anchor): Unit | undefined {
+	const start = model.messageStarts[message];
+	if (!start) return;
+	const para = start.para + paragraph;
+	if (para >= (model.messageStarts[message + 1]?.para ?? model.paragraphs.length)) return;
+	return model.byPara.get(para)?.[unit];
 }
 
 function range(from: number, to: number): number[] {
@@ -194,7 +244,7 @@ function range(from: number, to: number): number[] {
 }
 
 // A text paragraph from row r: rows until a blank, a non-text row, a new message or a new list item.
-function buildParagraph(r: number, kind: string[], cells: { ch: string; col: number }[][], plain: string[], units: Unit[], paragraphs: Pos[], isMessageStart: (r: number) => boolean): number {
+function buildParagraph(r: number, kind: string[], cells: { ch: string; col: number }[][], plain: string[], units: Unit[], paragraphs: Pos[], isMessageStart: (r: number) => boolean, rows: string[]): number {
 	const segments: { row: number; col: number; offset: number; text: string }[] = [];
 	let text = "";
 	let row = r;
@@ -208,7 +258,7 @@ function buildParagraph(r: number, kind: string[], cells: { ch: string; col: num
 			const kept = line.slice(marker);
 			if (kept.length) {
 				from = kept[0]!.col;
-				if (text) text += " ";
+				if (text && !rows[row]!.includes(GLUED)) text += " ";
 				segments.push({ row, col: from, offset: text.length, text: kept.map((c) => c.ch).join("") });
 				text += segments[segments.length - 1]!.text;
 			}
@@ -302,23 +352,174 @@ function land(model: Model, target: number, col: number, direction: number): Pos
 	return undefined;
 }
 
+const LABELS = "asdfghjklqwertyuiopzxcvbnm";
+
+class Jump {
+	private letter = "";
+	private prefix = "";
+	private targets: Pos[] = [];
+	private digits = 1;
+	private capacity = 1;
+	private page = 0;
+	private pages = 1;
+
+	get hint(): string {
+		if (!this.letter) return "Type a character";
+		if (!this.targets.length) return `No match for ‘${this.letter}’ · try again`;
+		return this.pages > 1 ? `‘${this.letter}’ · Tab: more labels (${this.page + 1}/${this.pages})` : `‘${this.letter}’ · type a label`;
+	}
+
+	private label(index: number): string {
+		let label = "";
+		for (let i = 0; i < this.digits; i++) {
+			label = LABELS[index % LABELS.length] + label;
+			index = Math.floor(index / LABELS.length);
+		}
+		return label;
+	}
+
+	private refresh(model: Model, top: number, height: number, width: number): void {
+		if (!this.letter) return;
+		const targets: Pos[] = [];
+		let longest = 0;
+		for (let row = top; row < top + height; row++) {
+			if (!model.byRow.has(row)) continue;
+			const start = targets.length;
+			for (const { ch, col } of chars(model.plain[row]!)) {
+				if (col < width && ch.startsWith(this.letter) && textColumn(model, row, col) === col) targets.push({ row, col });
+			}
+			longest = Math.max(longest, targets.length - start);
+		}
+		if (targets.length !== this.targets.length || targets.some((p, i) => p.row !== this.targets[i]!.row || p.col !== this.targets[i]!.col)) {
+			this.targets = targets;
+			this.prefix = "";
+			this.page = 0;
+		}
+		this.digits = 1;
+		while (targets.length > LABELS.length ** this.digits) this.digits++;
+		this.capacity = Math.max(1, Math.floor(width / this.digits));
+		this.pages = Math.max(1, Math.ceil(longest / this.capacity));
+		this.page %= this.pages;
+	}
+
+	key(data: string, model: Model, top: number, height: number, width: number): Pos | "cancel" | undefined {
+		if (matchesKey(data, "backspace")) {
+			if (this.prefix) this.prefix = this.prefix.slice(0, -1);
+			else { this.letter = ""; this.targets = []; this.page = 0; }
+			return;
+		}
+		if (matchesKey(data, "tab")) {
+			this.page = (this.page + 1) % this.pages;
+			this.prefix = "";
+			return;
+		}
+		const ch = decodeKittyPrintable(data) ?? data;
+		if (!/^[^\p{Cc}]$/u.test(ch)) return "cancel";
+		if (!this.targets.length) {
+			this.letter = ch;
+			this.refresh(model, top, height, width);
+			return this.targets.length === 1 ? this.targets[0] : undefined;
+		}
+		const prefix = this.prefix + ch;
+		const i = this.targets.findIndex((_, i) => this.label(i).startsWith(prefix));
+		if (i < 0) return;
+		this.prefix = prefix;
+		if (prefix.length === this.digits) return this.targets[i];
+	}
+
+	paint(screen: string[], model: Model, { top, rect, theme }: Frame): string[] {
+		this.refresh(model, top, rect.height, rect.width);
+		const out = screen.map(line => line.replace(FOCUSED_CURSOR, "$1"));
+		const { targets, digits, capacity } = this;
+		for (let base = 0; base < targets.length;) {
+			const row = targets[base]!.row;
+			let end = base + 1;
+			while (targets[end]?.row === row) end++;
+			const start = base + (this.page % Math.ceil((end - base) / capacity)) * capacity;
+			const stop = Math.min(start + capacity, end);
+			const y = rect.y + row - top;
+			const runs: { x: number; end: number; text: string }[] = [];
+			let next = 0;
+			for (let i = start; i < stop && out[y] !== undefined; i++) {
+				// Reserve room for every label, even ones hidden by the typed prefix.
+				const col = Math.max(next, Math.min(targets[i]!.col, rect.width - (stop - i) * digits));
+				next = col + digits;
+				const label = this.label(i);
+				if (!label.startsWith(this.prefix)) continue;
+				// Composite a crowded row once, not once per letter.
+				const x = rect.x + col;
+				const run = runs.at(-1);
+				const text = `${this.prefix}\x1b[1;4m${label.slice(this.prefix.length)}\x1b[22;24m`;
+				if (run?.end === x) { run.text += text; run.end += digits; }
+				else runs.push({ x, end: x + Math.min(digits, rect.width), text });
+			}
+			for (const { x, end, text } of runs) {
+				const line = out[y]!, width = Math.max(visibleWidth(line), end);
+				// Cover the whole of a wide glyph so the text after it stays put.
+				const tail = sliceByColumn(line, end, width - end, true);
+				out[y] = compositeTuiLine(line, theme.fg("accent", text), x, width - x - visibleWidth(tail), width);
+			}
+			base = end;
+		}
+		return out;
+	}
+}
+
 export class Reader {
 	cursor: Pos | undefined;
+	jump?: Jump;
 	private model: Model | undefined;
 	private goalCol = 0;
 	private wholeParagraph = false;
+	private anchor?: Anchor;
 
 	get active(): boolean {
 		return this.cursor !== undefined;
 	}
 
 	stop(): void {
+		this.jump = undefined;
+		this.clearCursor();
+	}
+
+	// A wheel can take the old passage out of view while an f jump is still in progress.
+	clearCursor(): void {
+		this.anchor = undefined;
 		this.cursor = undefined;
+	}
+
+	cancelSelection(): boolean {
+		const selecting = !!this.anchor;
+		this.anchor = undefined;
+		return selecting;
+	}
+
+	visual(rows: string[]): void {
+		if (this.cancelSelection()) return;
+		const model = this.load(rows);
+		const unit = this.cursor && this.unitOn(model, this.cursor);
+		if (unit) this.anchor = address(model, unit, this.wholeParagraph);
 	}
 
 	private load(rows: string[]): Model {
 		if (!this.model || this.model.rows !== rows || this.model.length !== rows.length) {
+			const previous = this.model;
 			this.model = build(rows);
+			const pos = this.cursor;
+			if (pos && previous) {
+				const unit = this.unitOn(previous, pos);
+				const next = unit && resolve(this.model, address(previous, unit));
+				if (unit && next && !isDeepStrictEqual(unit.spans, next.spans)) {
+					const from = letters(previous, unit), to = letters(this.model, next);
+					const i = from.findLastIndex(p => !before(pos, p));
+					const at = to[i];
+					if (at && from.length === to.length && from.every((p, j) => p.ch === to[j]!.ch)) {
+						const col = at.col + pos.col - from[i]!.col;
+						this.goalCol = Math.max(0, this.goalCol + col - pos.col);
+						this.cursor = { row: at.row, col };
+					}
+				}
+			}
 			if (this.cursor) this.cursor = land(this.model, this.cursor.row, this.cursor.col, 1);
 		}
 		return this.model;
@@ -326,7 +527,11 @@ export class Reader {
 
 	// The unit under the cursor: a table cell's box, else a span on the row, else the nearest span on it.
 	unitAt(rows: string[], pos: Pos): Unit | undefined {
-		const candidates = this.load(rows).byRow.get(pos.row) ?? [];
+		return this.unitOn(this.load(rows), pos);
+	}
+
+	private unitOn(model: Model, pos: Pos): Unit | undefined {
+		const candidates = model.byRow.get(pos.row) ?? [];
 		const inBox = candidates.find((u) => u.box && pos.col > u.box.left && pos.col < u.box.right);
 		if (inBox) return inBox;
 		let best: Unit | undefined;
@@ -343,6 +548,7 @@ export class Reader {
 	// Target where the eyes most likely are: the unit nearest the middle of the
 	// viewport (one that covers the middle row wins), else the last unit.
 	start(rows: string[], top: number, height: number): void {
+		this.anchor = undefined;
 		const model = this.load(rows);
 		this.wholeParagraph = false;
 		const middle = top + Math.floor(height / 2);
@@ -357,6 +563,33 @@ export class Reader {
 		unit ??= model.units[model.units.length - 1];
 		this.cursor = unit && { ...unit.start };
 		this.goalCol = this.cursor?.col ?? 0;
+	}
+
+	cancelJump(): boolean {
+		const jumping = !!this.jump;
+		this.jump = undefined;
+		return jumping;
+	}
+
+	// Keep the old cursor and visual range until a label actually lands.
+	jumpKey(data: string, rows: string[], top: number, height: number, width: number): boolean {
+		if (!this.jump) {
+			this.jump = new Jump();
+			return false;
+		}
+		const target = this.jump.key(data, this.load(rows), top, height, width);
+		if (!target) return false;
+		this.jump = undefined;
+		if (target === "cancel") return false;
+		this.anchor = undefined;
+		this.wholeParagraph = false;
+		this.cursor = target;
+		this.goalCol = target.col;
+		return true;
+	}
+
+	paintJump(screen: string[], frame: Frame): string[] {
+		return this.jump?.paint(screen, this.load(frame.rows), frame) ?? screen;
 	}
 
 	page(rows: string[], delta: number): void {
@@ -404,35 +637,64 @@ export class Reader {
 		return true;
 	}
 
-	private lit(rows: string[]): Span[] {
-		const unit = this.cursor && this.unitAt(rows, this.cursor);
-		if (!unit) return [];
-		const paragraph = this.wholeParagraph && this.load(rows).byPara.get(unit.para);
-		return paragraph ? paragraphSpans(paragraph) : unit.spans;
+	private bounds(model: Model, anchor?: Anchor): [number, number] | undefined {
+		const unit = anchor ? resolve(model, anchor) : this.cursor && this.unitOn(model, this.cursor);
+		if (!unit) return;
+		const whole = anchor ? anchor.unit === undefined : this.wholeParagraph;
+		const paragraph = whole ? model.byPara.get(unit.para) : undefined;
+		const start = model.units.indexOf(paragraph?.[0] ?? unit);
+		return [start, start + (paragraph?.length ?? 1)];
 	}
 
-	// The lit text, for copying.
-	text(rows: string[]): string {
-		return this.selection(rows)?.text ?? "";
+	private lit(model: Model): { spans: Span[]; start: Unit; whole?: boolean }[] {
+		const bounds = this.bounds(model);
+		const anchor = this.anchor ? this.bounds(model, this.anchor) : bounds;
+		if (!bounds || !anchor) return [];
+		const [a, b] = anchor;
+		const start = Math.min(a, bounds[0]);
+		const units = model.units.slice(start, Math.max(b, bounds[1]));
+		if (!this.anchor && this.wholeParagraph) return [{ spans: paragraphSpans(units), start: units[0]!, whole: true }];
+		return units.map(start => ({ spans: start.spans, start }));
 	}
 
-	selection(rows: string[]): { spans: Span[]; text: string } | undefined {
-		const plain = this.load(rows).plain;
-		const spans = this.lit(rows);
-		return spans.length ? { spans, text: spanText((r) => plain[r], spans) } : undefined;
+	// Copy and comment both consume the range, leaving the reading cursor in place.
+	text(rows: string[], codeAt?: (line: string) => string | undefined): string {
+		// Only a whole block copies source. Visual ranges and comments quote the lit text.
+		if (codeAt && this.wholeParagraph && !this.anchor) {
+			this.load(rows);
+			const line = this.cursor && rows[this.cursor.row];
+			if (line?.includes(CODE_MARK)) {
+				const code = codeAt(line);
+				if (code !== undefined) return code;
+			}
+		}
+		return quote(this.selection(rows));
 	}
 
-	matches(rows: string[], spans: Span[], text: string): boolean {
+	selection(rows: string[]): Passage[] {
 		const model = this.load(rows);
-		return spans.length > 0 && spans.every(s => model.byRow.has(s.row)) && spanText(r => model.plain[r], spans) === text;
+		const passages = this.lit(model).map(({ spans, start, whole }) => ({ spans, text: spanText(model, spans), anchor: address(model, start, whole) }));
+		this.cancelSelection();
+		return passages;
 	}
 
-	locate(rows: string[], text: string, near: number): Span[] | undefined {
+	private matches(rows: string[], spans: Span[], text: string): boolean {
 		const model = this.load(rows);
+		return spans.length > 0 && spans.every(s => model.byRow.has(s.row)) && spanText(model, spans) === text;
+	}
+
+	locate(rows: string[], { spans, text, anchor }: Passage): Span[] | undefined {
+		const model = this.load(rows);
+		const sameMessage = (range: Span[]) => !anchor || messageAt(model, range[0]!.row) === anchor.message;
+		const target = anchor && resolve(model, anchor);
+		const anchored = target && (anchor.unit === undefined ? paragraphSpans(model.byPara.get(target.para)!) : target.spans);
+		if (anchored && this.matches(rows, anchored, text)) return anchored;
+		if (this.matches(rows, spans, text) && sameMessage(spans)) return spans;
+		const near = spans[0]?.row ?? 0;
 		if (!model.texts) {
 			const texts = new Map<string, Span[][]>();
 			const add = (spans: Span[]) => {
-				const key = spanText((r) => model.plain[r], spans);
+				const key = spanText(model, spans);
 				texts.set(key, [...(texts.get(key) ?? []), spans]);
 			};
 			for (const unit of model.units) add(unit.spans);
@@ -442,14 +704,14 @@ export class Reader {
 			}
 			model.texts = texts;
 		}
-		const found = model.texts.get(text) ?? [];
+		const found = model.texts.get(text)?.filter(sameMessage) ?? [];
 		return found.reduce<Span[] | undefined>((best, spans) => (!best || Math.abs(spans[0]!.row - near) < Math.abs(best[0]!.row - near) ? spans : best), undefined);
 	}
 
 	paint(screen: string[], rows: string[], box: any, scrollTop: number, theme: Theme, hardware = false): string[] {
 		const model = this.load(rows);
 		if (!this.cursor || !box?.rect) return screen;
-		const lit = this.lit(rows);
+		const lit = this.lit(model);
 		const { rect } = box;
 		const out = [...screen];
 		const apply = (spans: Span[], open: string) => {
@@ -459,7 +721,9 @@ export class Reader {
 				out[y] = paintColumns(out[y]!, rect.x + span.start, rect.x + span.end, open);
 			}
 		};
-		apply(lit, readerBackground(theme));
+		const background = readerBackground(theme);
+		for (const passage of lit) apply(passage.spans, background);
+		if (this.jump) return out;
 		// A cursor cell may be part of a wide glyph. Never split that glyph to paint it.
 		const { row, col } = this.cursor;
 		const glyph = chars(model.plain[row]!).findLast(c => c.col <= col)!;

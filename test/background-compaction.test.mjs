@@ -56,6 +56,8 @@ test("a draft runs beside new turns, then replaces only its original prefix when
 	assert.equal(saved.summary, "prepared summary");
 	assert.equal(saved.firstKeptEntryId, entries.find(e => e.message?.content?.[0]?.text === prompt("start")).id);
 	assert.ok(saved.tokensBefore > 100_000);
+	assert.equal(saved.details.tokensAfter, pi.events.find(e => e.type === "compaction_end").result.estimatedTokensAfter);
+	assert.ok(saved.details.tokensAfter > 0 && saved.details.tokensAfter < saved.tokensBefore);
 	assert.equal(saved.usage.totalTokens, 5432);
 	const { tokens } = await pi.request({ type: "get_session_stats" });
 	assert.equal(tokens.total, entries.reduce((sum, e) => sum + (e.message?.usage?.totalTokens ?? 0), 5432));

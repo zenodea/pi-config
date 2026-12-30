@@ -26,7 +26,7 @@ test("chat: plan, claim in order of needs, complete, and what becomes ready", as
 		{ action: "read", state: "all" },
 		{ action: "read", id: 1 },
 	];
-	const pi = await startPi(scripted(calls));
+	const pi = await startPi(scripted(calls), { persist: true });
 	try {
 		const [plan, early, claim, complete, list, read] = await each(pi, calls.length);
 		assert.equal(plan.text, "Added 2 tasks:\n#1 a (ready) parse\n#2 b (waiting) print");

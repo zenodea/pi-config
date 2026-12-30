@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Store } from "../extensions/artifact/store.ts";
-import { hasRex, startPi, toolResults } from "./harness.mjs";
+import { startPi, toolResults } from "./harness.mjs";
 
 /**
  * pi with a model that makes the artifact call it is handed, and answers a
@@ -178,6 +178,15 @@ test("artifact: publish, an edit in the page, read before republishing, versions
 		assert.equal((await call({ action: "open", url: "http://example.com/a/x/" })).text, "Use the local artifact URL returned by publish or list.");
 		assert.equal((await call({ action: "open" })).text, "This artifact action needs url.");
 
+		from = pi.events.length;
+		await pi.request({ type: "prompt", message: `/artifacts open ${id} 1` });
+		await pi.request({ type: "prompt", message: `/artifacts open ${id} 999` });
+		await pi.request({ type: "prompt", message: "/artifacts latest" });
+		const views = pi.events.slice(from).filter(e => e.type === "extension_ui_request");
+		assert.ok(!views.some(e => e.method === "select"));
+		assert.ok(views.some(e => e.notifyType === "error"));
+		assert.ok(views.some(e => e.message?.startsWith("Opened ")));
+
 		// /artifacts: the newest artifact of this project comes first; the harness picks it, and then "Open in the browser".
 		from = pi.events.length;
 		await pi.request({ type: "prompt", message: "/artifacts" });
@@ -289,7 +298,7 @@ test("artifact: what may be published, and capabilities need my yes", async () =
 	}
 });
 
-test("artifact: a subagent has the tool, and its pages do not talk to it", { skip: !hasRex }, async () => {
+test("artifact: a subagent has the tool, and its pages do not talk to it", async () => {
 	const seen = { tools: [] };
 	const pi = await startPi(
 		(request) => {
@@ -300,11 +309,11 @@ test("artifact: a subagent has the tool, and its pages do not talk to it", { ski
 				return { text: `Outcome: succeeded\n${last.text}` };
 			}
 			if (last.text.includes("report from maker")) return { text: "reported" };
-			if (last.role === "user") return { tool: "subagent", args: { action: "message", agent: "maker", message: "publish the page", profile: "general" } };
+			if (last.role === "user") return { tool: "subagent", args: { action: "message", agent: "maker", message: "publish the page", profile: "frontend" } };
 			if (last.text.includes("Started subagent")) return { tool: "subagent", args: { action: "wait" } };
 			return { text: "done" };
 		},
-		{ rex: true, files: { "page.html": "<body>Child page</body>" }, env: { PI_ARTIFACT_NO_OPEN: "1" } },
+		{ files: { "page.html": "<body>Child page</body>" }, env: { PI_ARTIFACT_NO_OPEN: "1" } },
 	);
 	const store = new Store(pi.agentDir);
 	try {

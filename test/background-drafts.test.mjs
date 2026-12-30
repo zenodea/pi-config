@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
+import { buildSessionProjection, CompactionSummaryMessageComponent, estimateTokens, initTheme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import background from "../extensions/background-compaction.ts";
 
 // Exercise Pi's real cut-point selection, serialization and split summarizer, but
@@ -23,7 +25,10 @@ function fixture() {
 	message({ ...reply("tail".repeat(40)), provider: "a", model: "local", api: "fake" });
 	const ctx = {
 		model, getContextUsage: () => ({ tokens: 9000 }),
-		sessionManager: { getSessionId: () => "one", getBranch: () => entries.slice() },
+		sessionManager: {
+			getSessionId: () => "one", getBranch: () => entries.slice(), getEntry: id => entries.find(e => e.id === id),
+			buildSessionProjection: () => buildSessionProjection(entries),
+		},
 		modelRegistry: { streamSimple(model, context, options) {
 			const request = Promise.withResolvers();
 			calls.push({ ...request, model, context: JSON.stringify(context), options });
@@ -50,11 +55,13 @@ test("split drafts use edited history, the selected model and both usage records
 	assert.doesNotMatch(first.context, /private|current task/);
 	assert.equal(first.model, f.ctx.model);
 	assert.equal(first.options.reasoning, "high");
+	assert.match(first.context, /Aim for 2–4k tokens total/);
 	first.resolve(reply("earlier history"));
 	await setImmediate();
 	const second = f.calls[1];
 	assert.match(second.context, /current task/);
 	assert.match(second.context, /tool result/);
+	assert.match(second.context, /Aim for 2–4k tokens total/);
 	assert.doesNotMatch(second.context, /tailtail/);
 	second.resolve(reply("current progress"));
 	const { compaction } = await f.apply();
@@ -69,6 +76,47 @@ test("split drafts use edited history, the selected model and both usage records
 	f.emit("session_compact", { fromExtension: true, compactionEntry: older });
 	f.emit("session_shutdown");
 	assert.equal(f.unused.length, 0);
+});
+
+test("Codex summaries do not reuse the conversation's cache or routing ID", async () => {
+	const f = fixture();
+	f.ctx.model.api = f.entries.at(-1).message.api = "openai-codex-responses";
+	f.start();
+	f.calls[0].resolve(reply("first"));
+	await setImmediate();
+	f.calls[1].resolve(reply("second"));
+	assert.ok((await f.apply()).compaction);
+	for (const { options } of f.calls) {
+		assert.equal(options.cacheRetention, "none");
+		assert.notEqual(options.sessionId, f.ctx.sessionManager.getSessionId());
+	}
+});
+
+test("a short inventory preserves last-read order before a later draft reaches the cutoff", async () => {
+	const f = fixture();
+	const calls = f.entries[4].message.content;
+	const tool = (path, name = "read") => ({ type: "toolCall", name, id: path, arguments: { path } });
+	calls.push(tool("z"), tool("a"), tool("demo.ts"), tool("edited"), tool("edited", "edit"));
+	f.start();
+	f.calls[0].resolve(reply("first"));
+	await setImmediate();
+	f.calls[1].resolve(reply("second"));
+	const { compaction } = await f.apply();
+	assert.deepEqual(compaction.details.readFiles, ["z", "a", "demo.ts"]);
+	f.add({ type: "compaction", ...compaction });
+	f.emit("session_compact", { fromExtension: true });
+	const paths = Array.from({ length: 13 }, (_, i) => `file${i}`);
+	f.add({ type: "message", message: { role: "user", content: "new" } });
+	f.add({ type: "message", message: { ...f.entries[4].message, content: [...paths.map(p => tool(p)), tool("a")] } });
+	f.add({ type: "message", message: f.entries[6].message });
+	f.start();
+	f.calls[2].resolve(reply("third"));
+	await setImmediate();
+	f.calls[3].resolve(reply("fourth"));
+	const next = await f.apply({ preparation: { firstKeptEntryId: f.entries.at(-1).id, tokensBefore: 10100, settings } });
+	assert.deepEqual(next.compaction.details.readFiles, ["z", "demo.ts", ...paths, "a"]);
+	assert.doesNotMatch(next.compaction.summary, /^z$/m);
+	assert.match(next.compaction.summary, /<modified-files>\nedited\n<\/modified-files>\n\n\[1 other read-only paths/);
 });
 
 test("a stale session, model, branch, new context edit or disabled setting cannot publish an in-flight draft", async () => {
@@ -126,6 +174,38 @@ test("if another hook cancels or replaces a valid offer, its cost is still recor
 		f.emit("session_shutdown");
 		assert.equal(f.unused.reduce((n, r) => n + r.usage.totalTokens, 0), 20);
 	}
+});
+
+test("folded compactions use saved counts, click opens sections and Ctrl+O reveals every body", () => {
+	initTheme("dark");
+	const f = fixture();
+	f.ctx.mode = "tui";
+	f.emit("session_start");
+	const summary = "## Goal\nKeep **figures**.\n\n## Progress\n```md\n## Not a heading\n```\n\n---\n\n**Turn Context (split turn):**\n\n## Task\nFinish this.\n\n<read-files>\na.rs\n</read-files>\n\n<modified-files>\nb.rs\n</modified-files>";
+	const entry = { type: "compaction", summary, firstKeptEntryId: "6", tokensBefore: 80_000 };
+	f.add(entry);
+	f.add({ ...entry, details: { tokensAfter: 22_000 } });
+	const component = id => new CompactionSummaryMessageComponent(entry, undefined, 1, [], id);
+	const render = c => c.render(80).map(line => stripTerminalSequences(line).trim()).join("\n");
+	assert.equal(render(component("7")), "≡  Context compacted · from 80k tokens");
+	const c = component("8");
+	const click = y => c.handleMouse({ type: "click", button: "left", x: 2, y, width: 80 });
+	assert.equal(render(c), "≡  Context compacted · 80k → ~22k tokens");
+	click(0);
+	assert.deepEqual(render(c).split("\n").slice(1), ["├  Goal", "├  Progress", "├  Turn context", "└  Files"]);
+	click(1);
+	assert.match(render(c), /Keep figures/);
+	assert.doesNotMatch(render(c), /Not a heading|Finish this|a.rs/);
+	c.setExpanded(true);
+	assert.match(render(c), /Not a heading[\s\S]*Finish this[\s\S]*Read\na.rs[\s\S]*Modified\nb.rs/);
+	assert.equal(c.message.summary, summary);
+
+	// Foreground Pi compactions have already been persisted without an estimate.
+	f.add(entry);
+	f.emit("session_compact", { fromExtension: false, compactionEntry: f.entries[7] });
+	const after = f.ctx.sessionManager.buildSessionProjection().messages.reduce((n, m) => n + estimateTokens(m), 0);
+	assert.equal(render(component()), `≡  Context compacted · 80k → ~${after} tokens`);
+	assert.equal(render(component("7")), "≡  Context compacted · from 80k tokens");
 });
 
 test("virtual or mismatched physical providers do not get speculative copies of history", () => {

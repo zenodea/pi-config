@@ -24,7 +24,7 @@ A syntax-only scan with TypeScript’s `createSourceFile` found two calls spelle
 
 ## What we already have
 
-[Our extensions](../docs/guide.md#extensions) already coordinate Pi, Claude Code, Codex and Antigravity in Rex, with shared project chat, tasks, separate checkouts, `/best-of`, web search and browser control. [Our canvas](../docs/guide.md#artifacts) supports reviewing designs and handing the chosen version back to a worker. Installed Pi 1.10.0 also [supports MCP](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/mcp.md); `pi mcp list` showed no servers configured here.
+[Our extensions](../docs/guide.md#extensions) already coordinate Pi, Claude Code, Codex and Antigravity in Rex, with shared project chat, tasks, separate checkouts, `/best-of` and web search. [Our canvas](../docs/guide.md#artifacts) supports reviewing designs and handing the chosen version back to a worker. Installed Pi 1.10.0 also [supports MCP](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/mcp.md); `pi mcp list` showed no servers configured here.
 
 ## Time-traveling stream rules (TTSR)
 
