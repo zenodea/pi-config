@@ -59,11 +59,11 @@ test("file completion links the name but keeps the selected path for edits and s
 	await type("see //READ");
 	await type("\t");
 	const row = editor.render(54)[1];
-	assert.equal(plain(row).trim(), "see [../README.md]");
-	assert.equal(getOsc8LinkAtColumn(row, 5), pathToFileURL(join(cwd, "README.md")).href);
+	assert.equal(plain(row).trim(), "❯ see [../README.md]");
+	assert.equal(getOsc8LinkAtColumn(row, 7), pathToFileURL(join(cwd, "README.md")).href);
 	assert.equal(editor.getExpandedText(), "see ./README.md");
 	editor.handleInput("\x1b[D");
-	assert.equal(plain(editor.render(54)[1]).trim(), "see ./README.md");
+	assert.equal(plain(editor.render(54)[1]).trim(), "❯ see ./README.md");
 	editor.handleInput("\x1b[C");
 	await type("\r");
 	assert.equal(editor.onSubmit.mock.calls[0].arguments[0], "see ./README.md");
@@ -76,7 +76,7 @@ test("@ search drops only the trigger, even for a path that starts with @", asyn
 	provider.getSuggestions = async () => ({ prefix: "@t", items: [{ value: "@@types/tool.ts", label: "tool.ts", ...trigger }] });
 	await type("@t");
 	await type("\t");
-	assert.equal(plain(editor.render(45)[1]).trim(), "[../tool.ts]");
+	assert.equal(plain(editor.render(45)[1]).trim(), "❯ [../tool.ts]");
 	await type("\r");
 	assert.equal(editor.onSubmit.mock.calls[0].arguments[0], "@types/tool.ts");
 });
@@ -98,14 +98,14 @@ test("clipboard prose and repeated spellings outside an attachment stay literal"
 	const { editor } = prompt(t);
 	const prose = "/tmp/a.txt then open /tmp/b.txt";
 	editor.insertTextAtCursor(prose);
-	assert.equal(plain(editor.render(60)[1]).trim(), prose);
+	assert.equal(plain(editor.render(60)[1]).trim(), "❯ " + prose);
 	editor.setText("");
 	editor.insertTextAtCursor("/tmp/foo.png");
 	editor.insertTextAtCursor(" literal /tmp/foo.png");
-	assert.equal(plain(editor.render(60)[1]).trim(), "[Image #1] literal /tmp/foo.png");
+	assert.equal(plain(editor.render(60)[1]).trim(), "❯ [Image #1] literal /tmp/foo.png");
 	editor.handleInput("\r");
 	editor.setText("not a link /tmp/foo.png");
-	assert.equal(plain(editor.render(60)[1]).trim(), "not a link /tmp/foo.png");
+	assert.equal(plain(editor.render(60)[1]).trim(), "❯ not a link /tmp/foo.png");
 });
 
 test("drops and clipboard lists share numbered links, preserving quotes, spaces and real paths", t => {
@@ -117,12 +117,12 @@ test("drops and clipboard lists share numbered links, preserving quotes, spaces 
 	editor.insertTextAtCursor(`${file}\n/tmp/photo.JPG`);
 	const raw = `check '/tmp/one #1.png' ${file}\n/tmp/photo.JPG`;
 	const rows = editor.render(60);
-	assert.equal(plain(rows[1]).trim(), "check [Image #1] [../read me.md]");
+	assert.equal(plain(rows[1]).trim(), "❯ check [Image #1] [../read me.md]");
 	assert.equal(plain(rows[2]).trim(), "[Image #2]");
-	assert.equal(getOsc8LinkAtColumn(rows[1], 7), "file:///tmp/one%20%231.png");
-	assert.equal(getOsc8LinkAtColumn(rows[1], 21), pathToFileURL(file).href);
+	assert.equal(getOsc8LinkAtColumn(rows[1], 9), "file:///tmp/one%20%231.png");
+	assert.equal(getOsc8LinkAtColumn(rows[1], 23), pathToFileURL(file).href);
 	assert.equal(editor.getText(), raw);
-	editor.handleMouse({ type: "click", button: "left", x: 16, y: 1, width: 60, height: 4 });
+	editor.handleMouse({ type: "click", button: "left", x: 18, y: 1, width: 60, height: 4 });
 	assert.deepEqual(editor.getCursor(), { line: 0, col: "check '/tmp/one #1.png'".length });
 	assert.ok(editor.render(14).every(row => visibleWidth(row) <= 14));
 	editor.handleInput("\r");
@@ -138,8 +138,8 @@ test("shelled paths, prose and literal labels are not rewritten", t => {
 	const { editor } = prompt(t);
 	editor.setText("!cat ");
 	editor.handleInput("\x1b[200~/tmp/x.md\x1b[201~");
-	assert.equal(plain(editor.render(50)[1]).trim(), "!cat /tmp/x.md");
+	assert.equal(plain(editor.render(50)[1]).trim(), "! cat /tmp/x.md");
 	editor.setText("");
 	editor.handleInput("\x1b[200~/tmp/x.md is [../other.md]\x1b[201~");
-	assert.equal(plain(editor.render(50)[1]).trim(), "/tmp/x.md is [../other.md]");
+	assert.equal(plain(editor.render(50)[1]).trim(), "❯ /tmp/x.md is [../other.md]");
 });

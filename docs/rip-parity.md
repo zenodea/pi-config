@@ -18,6 +18,7 @@ The suite ran with the repo’s Pi 1.7.0 and installed Pi 1.12.0 dependencies, p
 
 ## Deliberate differences
 
+- Pi puts table comment numbers in the selected cell’s spare space, using just the digits in tight cells. Only cells without room for the number use the margin, where Rip places all table numbers. Code comments still use the margin.
 - Pi retains its protected settings, secret, rule, hook and long fetch URL checks in `/yolo`. Rip’s bypass is not a switch for Pi. Pi’s `scout` and `researcher` keep their existing tool lists; the comparison expecting `grep` on both does not pass. No extra permissions were granted. Native directory grep has one glob, reserved for exclusions.
 - Pi uses its own compaction and image defaults, platform rendering, model catalog, sign-in and slash commands. Ordinary workers don’t need Rex. Claude Code, Codex and Antigravity still use Rex tabs; guest cost can be unknown.
 - Cleanup preserves **all** uncommitted copies, even duplicates. Earlier comparison probes expecting a duplicate draft to be force-deleted no longer match this policy. Merged sleeping checkouts stay available. Missing checkouts are not rebuilt from a branch, and ignored compiler outputs are not automatically reclaimed.

@@ -246,11 +246,21 @@ export class Notes {
 			const y = rect.y + last.row - top;
 			const label = chip(theme, note);
 			const row = frame.rows[last.row]!;
-			if (!row.includes(CODE_MARK) && !this.reader.unitAt(frame.rows, { row: last.row, col: last.start })?.box) {
-				out[y] = insert(out[y]!, rect.x + last.end, rect.x + chipWidth, label, label.replace(/ (\d+) /, "$1"));
-				continue;
+			if (!row.includes(CODE_MARK)) {
+				const cell = this.reader.unitAt(frame.rows, { row: last.row, col: last.start })?.box;
+				const right = Math.min(chipWidth, cell?.right ?? chipWidth);
+				const digits = label.replace(/ (\d+) /, "$1");
+				const line = out[y]!;
+				out[y] = insert(line, rect.x + last.end, rect.x + right, label, digits);
+				if (!cell || out[y] !== line) continue;
+				// Right-aligned cells may only have room before the text.
+				const left = last.start - visibleWidth(digits);
+				if (left > cell.left && last.start <= chipWidth) {
+					out[y] = insert(line, rect.x + left, rect.x + last.start, label, digits);
+					if (out[y] !== line) continue;
+				}
 			}
-			// Numbers belong outside the frame. Never shift a border or overwrite another chip.
+			// Use the margin for code and cells with no room for the complete number.
 			let edges = margins.get(y);
 			if (!edges) {
 				const plain = stripTerminalSequences(row);

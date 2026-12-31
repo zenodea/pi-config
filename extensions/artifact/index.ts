@@ -53,7 +53,7 @@ import { palette, savePalette } from "./theme.ts";
 import { registerChat } from "./open-chat.ts";
 import { boardMessage, parseGraph } from "../lib/graph.ts";
 import { shortcut } from "../lib/shortcuts.ts";
-import { OPEN_GALLERY } from "../lib/status-line.ts";
+import { OPEN_ARTIFACT, OPEN_GALLERY } from "../lib/status-line.ts";
 import { errorName, type InboxLine, KINDS, type Kind, type LiveSource, type Meta, serverUrl, Store, StoreError, validateId, validatePath, type VersionFile } from "./store.ts";
 import { content as validateContent, documentTabs, editedFile } from "./validate.ts";
 
@@ -61,7 +61,7 @@ const MESSAGE = "artifact-message";
 const HTML_VIEW = "The free-form page in the artifact workspace, with element editing and comments.";
 
 const DESCRIPTION =
-	"For reusable pages, not short answers or requested files. Start with quickstart + intent, or from_screen for a user-selected screen. Save files before publish. Before republishing read current edits and open comments.";
+	"For reusable pages, not short answers or requested files. Start with quickstart + intent, or from_screen for a user-selected screen. Save files before publish. Before republishing read current edits and open comments. Use show with url and optional version to present an existing artifact as a clickable thread block without opening it. Use open to launch it immediately.";
 
 const QUICKSTART = `Write source files to disk in the working or system temp folder. Publish with file_path, title, and kind. Use files for local assets; set a mapped path to null to omit it. For built-in kinds, unmentioned files from the current version are preserved.
 Before republishing to the same url, use read on the current version and its relevant source files, and use the comments action to read open comments. Build on the user's edits. Use reply_comment with url, id and text; use resolve_comment with url and id.
@@ -86,7 +86,7 @@ The runtime provides window.pi (do not include it yourself):
 `;
 const KIND_LIST = "Choose a specialized kind below if it suits the task better; call quickstart with that intent for the guide:\n";
 
-const ACTIONS = ["quickstart", "from_screen", "publish", "read", "list", "open", "delete", "pin", "unpin", "comments", "reply_comment", "resolve_comment"] as const;
+const ACTIONS = ["quickstart", "from_screen", "publish", "read", "list", "show", "open", "delete", "pin", "unpin", "comments", "reply_comment", "resolve_comment"] as const;
 type Action = (typeof ACTIONS)[number];
 
 const PARAMETERS = Type.Object({
@@ -325,8 +325,8 @@ function applyEdits(bytes: Buffer, edits: { old_str: string; new_str: string }[]
 /** Only a local, opted-in viewer can reach the loopback server. The URL carries
  * a key: give it to Rex over stdin, never as a pane argument or UI notification. */
 async function openPane(url: string): Promise<boolean> {
-	const { REX_BLOCK: block, REX_SERVER: server, RIP_VIEW_HISTORY: history } = process.env;
-	if (history !== "1" || !block || !/^block:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(block) || !server?.startsWith("unix:///")) return false;
+	const { REX_BLOCK: block, REX_SERVER: server } = process.env;
+	if (!block || !/^block:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(block) || !server?.startsWith("unix:///")) return false;
 	return new Promise<boolean>(resolve => {
 		const child = spawn("rex", ["--autostart=false", "block", "new", "-b", block, "--focus=true", "dev.renux.web.browser", "-"], { stdio: ["pipe", "ignore", "ignore"] });
 		const timeout = setTimeout(() => { child.kill(); resolve(false); }, 3000);
@@ -339,8 +339,11 @@ async function openPane(url: string): Promise<boolean> {
 }
 
 /** Show an address in the browser. PI_ARTIFACT_NO_OPEN leaves the browser alone (tests). */
-async function openBrowser(url: string, pane = false): Promise<void> {
-	if (process.env.PI_ARTIFACT_NO_OPEN || (pane && await openPane(url))) return;
+async function openBrowser(url: string, pane: boolean | "block" = false): Promise<void> {
+	// A block click explicitly requests a pane even outside the history viewer.
+	const history = process.env.RIP_VIEW_HISTORY;
+	const usePane = pane && (history === "1" || (pane === "block" && history === undefined));
+	if (process.env.PI_ARTIFACT_NO_OPEN || (usePane && await openPane(url))) return;
 	return new Promise((done, failed) => {
 		const child = spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore" });
 		child.on("error", (error) => failed(new StoreError((error as NodeJS.ErrnoException).code === "ENOENT" ? "BrowserNotFound" : "BrowserOpenFailed")));
@@ -447,6 +450,7 @@ export default function (pi: ExtensionAPI) {
 	const sizes = new Map<string, string>();
 	let owned = -1;
 	let unregisterChat: (() => void) | undefined;
+	let stopOpen: (() => void) | undefined;
 	let stopInbox: (() => void) | undefined;
 
 	const focus = (ctx: ExtensionContext, title: string) => {
@@ -522,12 +526,19 @@ export default function (pi: ExtensionAPI) {
 		owned = -1;
 		finish();
 		stopInbox?.();
+		stopOpen?.();
 		// Without a person there is nobody whose page actions could arrive, and print mode ends on its own.
 		if (child || !ctx.hasUI) return;
 		if (ctx.mode === "tui") {
 			unregisterChat?.();
 			unregisterChat = registerChat(store.agentDir, session, ctx.sessionManager.getSessionFile());
 			pi.events.on(OPEN_GALLERY, () => openGallery(ctx));
+			stopOpen = pi.events.on(OPEN_ARTIFACT, async data => {
+				const { id, version } = (data ?? {}) as { id?: unknown; version?: unknown };
+				if (typeof id !== "string" || typeof version !== "number") return;
+				try { await openPage(store.readMeta(id), ctx, version, true, "block"); }
+				catch (error) { ctx.ui.notify(`Could not open artifact v${version}: ${errorName(error)}`, "error"); }
+			});
 		}
 		stopInbox = store.watchInbox(() => {
 			try {
@@ -537,7 +548,7 @@ export default function (pi: ExtensionAPI) {
 			}
 		});
 	});
-	pi.on("session_shutdown", () => { stopInbox?.(); unregisterChat?.(); });
+	pi.on("session_shutdown", () => { stopOpen?.(); stopInbox?.(); unregisterChat?.(); });
 
 	// A page message in the transcript: whose page and what, then the first lines; ctrl+o shows it all.
 	pi.registerMessageRenderer<MessageDetails>(MESSAGE, (message, { expanded }, theme: Theme) => {
@@ -736,6 +747,11 @@ export default function (pi: ExtensionAPI) {
 		switch (action) {
 			case "read":
 				return read(params, meta);
+			case "show": {
+				const version = params.version ?? meta.current;
+				checkVersion(meta, version);
+				return { text: `Shown ${meta.title} · v${version}`, details: { ...item(meta), action, version } };
+			}
 			case "open": {
 				const url = serverUrl(await store.ensureServer(), id);
 				await openBrowser(url);
@@ -812,11 +828,13 @@ export default function (pi: ExtensionAPI) {
 	// ── /artifacts ──────────────────────────────────────────────────────────
 
 	// One key for the page I most likely want: this project's most recently changed artifact.
-	async function openPage(meta: Meta, ctx: ExtensionContext, version?: number, quiet = false, pane = false) {
-		if (version !== undefined) {
-			if (!Number.isSafeInteger(version) || version < 1 || version > meta.current) refuse("Invalid page version.");
-			store.readFile(meta.id, version, "version.json");
-		}
+	function checkVersion(meta: Meta, version: number) {
+		if (!Number.isSafeInteger(version) || version < 1 || version > meta.current) refuse("Invalid page version.");
+		store.readFile(meta.id, version, "version.json");
+	}
+
+	async function openPage(meta: Meta, ctx: ExtensionContext, version?: number, quiet = false, pane: boolean | "block" = false) {
+		if (version !== undefined) checkVersion(meta, version);
 		const url = new URL(serverUrl(await store.ensureServer(), meta.id));
 		if (version !== undefined) url.pathname += `v/${version}/`;
 		await openBrowser(url.href, pane);

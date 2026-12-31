@@ -20,8 +20,8 @@
  * terminal title drops pi's "π - " prefix.
  */
 
-import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type AutocompleteProvider, getKeybindings, type KeyId, matchesKey, type OverlayHandle, type OverlayOptions, type SelectList, truncateToWidth, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type AutocompleteProvider, getKeybindings, type KeyId, matchesKey, type OverlayHandle, type OverlayOptions, renderFakeCursor, type SelectList, truncateToWidth, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { CHECK_DRAFTS, draftPaste, DraftViewport, draftWidth } from "./lib/draft-box.ts";
 import { clearFiles, DraftFiles, filePaste, fileView, sourceColumn } from "./lib/file-chips.ts";
 import { COPIED_LABEL, COPY_TRANSCRIPT, liveTheme, transcript, type Transcript } from "./lib/live.ts";
@@ -54,7 +54,7 @@ const CURSOR_SHAPE_RESET = "\x1b[0 q";
 const UP = "\x1b[A";
 const DOWN = "\x1b[B";
 
-const MODE_LABEL = { insert: " INSERT ", normal: " NORMAL ", visual: " VISUAL ", vline: " V-LINE ", reading: " READING ", search: " SEARCH ", listening: " LISTEN " };
+const MODE_LABEL = { insert: " INSERT ", normal: " NORMAL ", visual: " VISUAL ", vline: " V-LINE ", reading: " REVIEW ", search: " SEARCH ", listening: " LISTEN " };
 // Theme colours each mode's label may be filled with, first choice first. A choice that
 // looks the same as NORMAL's accent is skipped, so the modes never share a colour.
 const MODE_COLORS = {
@@ -755,6 +755,14 @@ class ModalEditor extends CustomEditor {
 			return this.base(data);
 		}
 
+		if (this.reads && !this.keys && !this.reading?.active) {
+			if (this.mode === "normal" && matchesKey(data, "!") && !this.getText()) this.insert("i");
+			// A click or Escape can put the cursor on the shell prefix instead of after it.
+			if (matchesKey(data, "backspace") && /^!{1,2}$/.test(this.getText())) {
+				if (this.mode === "normal") return this.change(this.getText().slice(1), 0);
+				if (this.mode === "insert" && !this.pos) this.place(1);
+			}
+		}
 		if (this.mode === "insert") {
 			this.base(data);
 			if (submit) this.typing = undefined;
@@ -794,6 +802,29 @@ class ModalEditor extends CustomEditor {
 		return ((this as any).autocompleteMaxVisible ?? 5) + 1;
 	}
 
+	private shellEnd = 0;
+	private configuredPadding = 0;
+	override setPaddingX(padding: number): void {
+		this.configuredPadding = padding;
+		super.setPaddingX(padding);
+	}
+
+	// Use Pi's own padding so wrapping, selections and mouse clicks stay in text coordinates.
+	private promptMark(row: string, shell: string): string {
+		const theme = liveTheme();
+		if (!shell) return (theme?.fg("text", "❯") ?? "❯") + row.slice(1);
+		// Move one padding cell after the real ! or !!, keeping Pi's cursor around the character.
+		let end = row.indexOf("!") + 1;
+		if (!end) return row;
+		if (shell === "!!") end = row.indexOf("!", end) + 1 || end;
+		const cursor = renderFakeCursor("!");
+		const at = row.indexOf(cursor);
+		if (at >= 0 && at < end) end = Math.max(end, at + cursor.length);
+		const mark = row.slice(1, end);
+		this.shellEnd = visibleWidth(mark);
+		return (theme?.fg("bashMode", mark) ?? mark) + " " + row.slice(end);
+	}
+
 	private statusHits: StatusHit[] = [];
 	private statusRow = -1;
 
@@ -804,18 +835,24 @@ class ModalEditor extends CustomEditor {
 	render(width: number): string[] {
 		const theme = liveTheme();
 		const edge = this.borderColor;
-		// Pi sets the active color from the thinking level or shell mode.
-		if (theme && this.reads && (!this.focused || editing || (this.mode !== "insert" && !this.heard))) {
-			this.borderColor = text => theme.fg("borderMuted", text);
+		const shell = this.reads ? this.getText().match(/^\s*(!{1,2})/)?.[1] ?? "" : "";
+		if (this.reads) {
+			// Pi needs at least two text cells to wrap a wide character.
+			const pad = Math.max(this.configuredPadding, shell ? 1 : 2);
+			super.setPaddingX(Math.min(pad, Math.max(0, Math.floor((width - 2) / 2))));
+		}
+		if (theme && this.reads) {
+			if (shell && this.focused && !editing) this.borderColor = text => theme.fg("bashMode", text);
+			else if (!this.focused || editing || (this.mode !== "insert" && !this.heard)) this.borderColor = text => theme.fg("borderMuted", text);
 		}
 		let lines: string[];
-		try { lines = this.frame(width); } finally { this.borderColor = edge; }
+		try { lines = this.frame(width, shell); } finally { this.borderColor = edge; }
 		const rows = this.chipRows() && theme ? [notes.chipLine(theme, width), ...lines] : lines;
 		this.statusRow = rows.length - 1;
 		return rows;
 	}
 
-	private frame(width: number): string[] {
+	private frame(width: number, shell: string): string[] {
 		const editor = this as any, state = editor.state;
 		const fold = this.reads && !this.heard && !this.isShowingAutocomplete() && (this.mode === "insert" || this.mode === "normal");
 		this.files = fold && state ? fileView(state, this.attachments) : undefined;
@@ -831,6 +868,8 @@ class ModalEditor extends CustomEditor {
 			const end = this.heard.at + this.heard.text.length;
 			this.paintRange(lines, width, [end - this.heard.dim, end], DIM, DIM_OFF);
 		}
+		this.shellEnd = 0;
+		if (this.reads && width >= 6 && !editor.scrollOffset) lines[1] = this.promptMark(lines[1]!, shell);
 		const list = (this as any).renderedAutocompleteHeight ?? 0;
 		if (!list && !this.parentList) return lines;
 		const choices = lines.splice(lines.length - list, list);
@@ -843,6 +882,7 @@ class ModalEditor extends CustomEditor {
 	}
 
 	private clickPrompt(event: TuiMouseEvent) {
+		if (event.y === 1 && event.x < this.shellEnd) event = { ...event, x: event.x + 1 };
 		if (!this.files || event.type !== "click" || event.button !== "left" || this.files.source !== this.getText()) return super.handleMouse(event);
 		const editor = this as any, state = editor.state;
 		try {
@@ -879,7 +919,7 @@ class ModalEditor extends CustomEditor {
 		if (!list && !this.parentList) return this.clickPrompt(event);
 		const editorRows = ((this as any).renderedVisibleLineCount ?? 0) + 2;
 		const above = 1 + Math.max(list, this.listHeight());
-		if (event.y >= above) return super.handleMouse({ ...event, y: event.y - above });
+		if (event.y >= above) return this.clickPrompt({ ...event, y: event.y - above });
 		if (this.isShowingAutocomplete() && event.y >= 1 && event.y <= list) return super.handleMouse({ ...event, y: event.y - 1 + editorRows });
 		return undefined;
 	}
@@ -1080,8 +1120,53 @@ function dockCopyFeedback(host: any, editor: ModalEditor): (() => void) | undefi
 	};
 }
 
+// Pi records a user shell command before its submit handler resolves, or at agent_settled
+// if a turn is running. Let Pi own execution, cancellation and the actual output in context.
+function continueAfterShell(pi: ExtensionAPI) {
+	let generation = 0;
+	let pending: { from: string | null; commands: Set<string> } | undefined;
+	const reset = () => { generation++; pending = undefined; };
+	pi.on("session_tree", reset);
+	pi.on("session_shutdown", reset);
+	// Results saved during run setup are already in its first request.
+	pi.on("agent_start", () => { pending = undefined; });
+	pi.on("agent_settled", ({ aborted }, ctx) => aborted ? reset() : resume(ctx));
+
+	function resume(ctx: ExtensionContext) {
+		const batch = pending;
+		pending = undefined;
+		if (!batch || ctx.hasPendingMessages()) return;
+		const branch = ctx.sessionManager.getBranch();
+		const start = batch.from ? branch.findIndex(entry => entry.id === batch.from) + 1 : 0;
+		if (batch.from && !start) return;
+		const recorded = branch.slice(start).some(entry => {
+			if (entry.type !== "message" || entry.message.role !== "bashExecution") return false;
+			const result = entry.message;
+			return !result.cancelled && !result.excludeFromContext && batch.commands.has(result.command);
+		});
+		if (recorded) pi.sendMessage({ customType: "shell-continue", display: false,
+			content: "Continue the current task using the result of the shell command I just ran.",
+		}, { triggerTurn: true });
+	}
+
+	return (editor: ModalEditor, ctx: ExtensionContext) => {
+		const submit = editor.onSubmit;
+		if (!submit) return;
+		editor.onSubmit = async text => {
+			const input = text.trim();
+			if (!input.startsWith("!") || input.startsWith("!!") || input === "!") return submit(text);
+			const current = generation, from = ctx.sessionManager.getLeafId();
+			await submit(text);
+			if (current !== generation) return;
+			(pending ??= { from, commands: new Set<string>() }).commands.add(input.slice(1).trim());
+			if (ctx.isIdle()) resume(ctx);
+		};
+	};
+}
+
 export default function (pi: ExtensionAPI) {
 	let mainEditor: ModalEditor | undefined;
+	const shell = continueAfterShell(pi);
 	pi.events?.on(CHECK_DRAFTS, hold => {
 		if (typeof hold === "function" && (editing || notes.pending.length)) hold();
 	});
@@ -1135,6 +1220,8 @@ export default function (pi: ExtensionAPI) {
 			(globalThis as any)[HEAR] = editor.hear;
 			return editor;
 		});
+		// Pi assigns onSubmit after the editor factory returns.
+		if (mainEditor) shell(mainEditor, ctx);
 	});
 
 	pi.on("session_shutdown", (event) => {

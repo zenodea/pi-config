@@ -95,6 +95,13 @@ test("artifact: publish, an edit in the page, read before republishing, versions
 			[2, "assistant", "Seen: index.html", 2],
 		]);
 
+		// Showing a block pins its version without counting as a read of my edits.
+		const shown = await call({ action: "show", url });
+		assert.equal(shown.details.version, 2);
+		assert.equal(shown.details.id, id);
+		assert.equal((await call({ action: "show", url, version: 1 })).details.version, 1);
+		assert.equal((await call({ action: "show", url, version: 3 })).text, "Invalid page version.");
+
 		// The agent has not seen my version: it may not publish over it, force or not.
 		const blind = await call({ action: "publish", url, file_path: "two.html", force: true });
 		assert.equal(blind.isError, true);

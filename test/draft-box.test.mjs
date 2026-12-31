@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Container, CURSOR_MARKER, ScrollView, stripTerminalSequences as plain, TuiAltScreen, visibleWidth, VStack } from "@earendil-works/pi-tui";
 import modal from "../extensions/modal-editor.ts";
 import pinned from "../extensions/pinned-prompt.ts";
@@ -21,10 +22,16 @@ function setup(t, vim = true, api = {}, context = {}, fullscreen) {
 	let popup, editor;
 	const tui = fullscreen ?? { terminal: { rows: 60, write() {} }, applySearchHighlights: lines => lines, requestRender() {}, setShowHardwareCursor() {}, showOverlay(editor, options) { popup = editor; popup.options = options; editor.focused = true; return { hide() { popup = undefined; } }; } };
 	const events = {};
-	modal({ on: (name, fn) => events[name] = fn, registerCommand() {}, ...api });
+	modal({ on(name, fn) {
+		const previous = events[name];
+		events[name] = (...args) => { previous?.(...args); return fn(...args); };
+	}, registerCommand() {}, ...api });
 	const themeKey = Symbol.for("@earendil-works/pi-coding-agent:theme");
 	globalThis[themeKey] = theme;
-	const ctx = { ...context, ui: { ...context.ui, setEditorComponent: factory => editor = factory(tui, { borderColor: identity }, keys) } };
+	const ctx = { ...context, ui: { ...context.ui, setEditorComponent: factory => {
+		editor = factory(tui, { borderColor: identity }, keys);
+		editor.onSubmit = context.onSubmit;
+	} } };
 	events.session_start({}, ctx);
 	t.after(() => { events.session_shutdown({ reason: "quit" }); delete globalThis[themeKey]; });
 	const chat = new Chat(), drafts = new Map(), sent = [], copied = [];
@@ -94,6 +101,162 @@ test("welcome, reader and pin share a single live paint across reloads and rende
 	assert.ok(overlay);
 	assert.equal(searches, 5);
 	stop();
+});
+
+test("the main prompt switches from ❯ to a green shell marker without changing the draft", t => {
+	const { editor } = setup(t);
+	const key = Symbol.for("@earendil-works/pi-coding-agent:theme");
+	globalThis[key] = { ...theme, fg: (name, s) => name === "bashMode" ? `\x1b[32m${s}\x1b[39m` : s };
+	editor.focused = true;
+	editor.setPaddingX(0);
+	const draw = (width = 60) => editor.render(width);
+	const row = () => plain(draw()[1]).trimEnd();
+	const cursor = () => visibleWidth(draw()[1].split(CURSOR_MARKER)[0]);
+	assert.equal(row(), "❯");
+	assert.equal(cursor(), 2);
+	editor.handleInput("i");
+	editor.handleInput("!");
+	assert.equal(row(), "!");
+	assert.equal(cursor(), 2);
+	assert.ok(draw().every(line => line.includes("\x1b[32m")));
+	editor.handleInput("\x7f");
+	assert.equal(row(), "❯");
+	assert.ok(draw().every(line => !line.includes("\x1b[32m")));
+	let submitted;
+	editor.onSubmit = text => submitted = text;
+	for (const prefix of ["!", "!!"]) {
+		editor.setText(prefix + "echo 界");
+		assert.equal(row(), prefix + " echo 界");
+		assert.equal(cursor(), visibleWidth(row()));
+		editor.handleMouse({ type: "click", button: "left", x: prefix.length + 1, y: 1, width: 60, height: 3 });
+		assert.equal(editor.getCursor().col, prefix.length);
+		for (let x = prefix.length - 1; x >= 0; x--) {
+			editor.handleMouse({ type: "click", button: "left", x, y: 1, width: 60, height: 3 });
+			assert.equal(cursor(), x);
+			assert.equal(row(), prefix + " echo 界");
+		}
+		editor.handleInput("\r");
+		assert.equal(submitted, prefix + "echo 界");
+	}
+	editor.setText("hello!\nsecond line");
+	assert.equal(row(), "❯ hello!");
+	assert.equal(plain(draw()[2]).trimEnd(), "  second line");
+	for (const width of [6, 11, 40]) assert.ok(draw(width).every(line => visibleWidth(line) <= width));
+	editor.handleInput("\r");
+	assert.equal(submitted, "hello!\nsecond line");
+});
+
+test("Backspace clears the command before leaving shell mode, including after Escape", t => {
+	const { editor } = setup(t);
+	editor.focused = true;
+	const prompt = () => plain(editor.render(40)[1]).trimEnd();
+	editor.handleInput("!"); // Start from Vim normal mode.
+	assert.equal(prompt(), "!");
+	editor.handleInput("x");
+	assert.equal(prompt(), "! x");
+	editor.handleInput("\x7f");
+	assert.equal(prompt(), "!");
+	editor.handleInput("\x7f");
+	assert.equal(prompt(), "❯");
+	assert.equal(editor.getText(), "");
+	editor.handleInput("!");
+	editor.handleInput("!");
+	editor.handleInput("\x1b");
+	editor.handleInput("\x7f");
+	assert.equal(prompt(), "!");
+	editor.handleInput("\x7f");
+	assert.equal(prompt(), "❯");
+	assert.equal(editor.getText(), "");
+	editor.handleInput("!");
+	editor.handleInput("\x1b[D");
+	editor.handleInput("\x7f");
+	assert.equal(prompt(), "❯");
+});
+
+test("prompt padding leaves room for wide characters in narrow panes", t => {
+	const { editor } = setup(t);
+	for (const text of ["界", "!界", "!!界"]) {
+		editor.setText(text);
+		for (const width of [3, 4, 5, 6, 7, 8, 40]) {
+			const rows = editor.render(width);
+			assert.ok(rows.every(row => visibleWidth(row) <= width));
+			assert.ok(plain(rows.join("")).includes("界"));
+		}
+	}
+});
+
+function shellPrompt(t, onSubmit) {
+	const sessionManager = SessionManager.inMemory();
+	const sendMessage = t.mock.fn();
+	const record = (command, extra) => sessionManager.appendMessage({ role: "bashExecution", command, output: "test output", cancelled: false, exitCode: 0, timestamp: Date.now(), ...extra });
+	const setupResult = setup(t, true, { sendMessage }, { sessionManager, isIdle: () => true, hasPendingMessages: () => false, onSubmit: text => onSubmit(text, record) });
+	return { ...setupResult, sendMessage, record };
+}
+
+test("! waits for Pi's recorded result and continues once without resending the output or touching a new draft", async t => {
+	const { promise, resolve } = Promise.withResolvers();
+	const { editor, sendMessage } = shellPrompt(t, async (text, record) => {
+		await promise;
+		record(text.slice(1).trim(), { exitCode: 1 });
+	});
+	editor.setText("! check");
+	editor.handleInput("\r");
+	assert.equal(sendMessage.mock.callCount(), 0);
+	editor.setText("draft for later");
+	resolve();
+	await new Promise(setImmediate);
+	assert.equal(sendMessage.mock.callCount(), 1);
+	const [message, options] = sendMessage.mock.calls[0].arguments;
+	assert.equal(options.triggerTurn, true);
+	assert.equal(message.display, false);
+	assert.match(message.content, /continue/i);
+	assert.doesNotMatch(message.content, /test output/);
+	assert.equal(editor.getText(), "draft for later");
+});
+
+test("private, cancelled, rejected and stale submissions never auto-continue", async t => {
+	const { editor, events, record, sendMessage } = shellPrompt(t, (text, append) => {
+		if (text === "!!private") append("private", { excludeFromContext: true });
+		if (text === "!stop") append("stop", { cancelled: true });
+		if (text === "!old") append("old");
+	});
+	record("same");
+	for (const text of ["!same", "!!private", "!stop", "message", "!", "!!"]) await editor.onSubmit(text);
+	const stale = editor.onSubmit("!old");
+	events.session_shutdown({ reason: "reload" });
+	await stale;
+	assert.equal(sendMessage.mock.callCount(), 0);
+});
+
+test("shell results held behind a running turn trigger one follow-up after Pi saves them, never after an abort", async t => {
+	const { editor, events, ctx, record, sendMessage } = shellPrompt(t, () => {});
+	ctx.isIdle = () => false;
+	await editor.onSubmit("!first");
+	await editor.onSubmit("!second");
+	assert.equal(sendMessage.mock.callCount(), 0);
+	record("first");
+	record("second");
+	ctx.isIdle = () => true;
+	events.agent_settled({ aborted: false }, ctx);
+	events.agent_settled({ aborted: false }, ctx);
+	assert.equal(sendMessage.mock.callCount(), 1);
+	ctx.isIdle = () => false;
+	await editor.onSubmit("!later");
+	record("later");
+	ctx.isIdle = () => true;
+	events.agent_settled({ aborted: true }, ctx);
+	events.agent_settled({ aborted: false }, ctx);
+	assert.equal(sendMessage.mock.callCount(), 1);
+});
+
+test("a run that already includes the shell result needs no extra turn", async t => {
+	const { editor, events, ctx, sendMessage } = shellPrompt(t, (_, record) => record("during-setup"));
+	ctx.isIdle = () => false;
+	await editor.onSubmit("!during-setup");
+	events.agent_start?.({}, ctx);
+	ctx.isIdle = () => true;
+	events.agent_settled({ aborted: false }, ctx);
+	assert.equal(sendMessage.mock.callCount(), 0);
 });
 
 test("only an active typing prompt lights both edges", t => {
@@ -168,9 +331,9 @@ test("wheeling the reader off either edge returns to normal without losing the d
 	const cursor = editor.getCursor();
 	type("[v");
 	wheel(64);
-	assert.match(plain(editor.modeLabel()), /READING/);
+	assert.match(plain(editor.modeLabel()), /REVIEW/);
 	wheel(64);
-	assert.match(plain(editor.modeLabel()), /READING/);
+	assert.match(plain(editor.modeLabel()), /REVIEW/);
 	wheel(64);
 	assert.match(plain(editor.modeLabel()), /NORMAL/);
 	for (let i = 0; i < 4; i++) wheel(65);
@@ -179,7 +342,7 @@ test("wheeling the reader off either edge returns to normal without losing the d
 	assert.equal(editor.getText(), "draft");
 	assert.deepEqual(editor.getCursor(), cursor);
 	type("[gg");
-	assert.match(plain(editor.modeLabel()), /READING/);
+	assert.match(plain(editor.modeLabel()), /REVIEW/);
 	wheel(65);
 	assert.match(plain(editor.modeLabel()), /NORMAL/);
 });
@@ -199,7 +362,7 @@ test("scrolling during a comment leaves the original passage and the comment int
 	for (let i = 0; i < 3; i++) wheel(72); // Alt+wheel up
 	assert.ok(view.scrollTop + view.viewportHeight <= 25);
 	key("\r");
-	assert.match(plain(editor.modeLabel()), /READING/);
+	assert.match(plain(editor.modeLabel()), /REVIEW/);
 	type("y");
 	assert.deepEqual(copied, ["Message 25."]);
 	let submitted;
@@ -231,7 +394,7 @@ test("leaving reading resumes follow at the bottom but preserves manual scrollba
 test("a whitespace-only prompt allows reading; prompt-only motions leave reading even without a draft", t => {
 	const { editor, type } = fullscreen(t);
 	type("i  \x1bj");
-	assert.match(plain(editor.modeLabel()), /READING/);
+	assert.match(plain(editor.modeLabel()), /REVIEW/);
 	type("\x1b");
 	assert.equal(editor.getText(), "  ");
 	editor.setText("");
@@ -288,7 +451,7 @@ test("f jumps only within visible passages, preserving the draft and the previou
 	assert.ok(!paint().join("").includes(CURSOR_MARKER));
 	type("s");
 	assert.equal(plain(paint()[2].split(CURSOR_MARKER)[0]), "界x");
-	assert.match(plain(paint().at(-1)), /READING/);
+	assert.match(plain(paint().at(-1)), /REVIEW/);
 	type("v]fx\x1by");
 	assert.equal(copied.at(-1), "界xx. Last z.");
 	type("fQ");
@@ -352,7 +515,7 @@ test("/chat jumps in the current column without sending the draft or opening a t
 	assert.match(render(), /First aray\. Second sray\..*type a label.*SEARCH/);
 	for (const key of "syfx\x1b") screen.handleInput(key);
 	assert.deepEqual(copied, ["Second xray."]);
-	assert.match(render(), /draft.*READING/);
+	assert.match(render(), /draft.*REVIEW/);
 	for (const key of "\x1bf\r") screen.handleInput(key);
 	assert.deepEqual(sent, []);
 	assert.match(render(), /draft.*NORMAL/);
@@ -656,7 +819,7 @@ test("comments align with the passage and previews fit the text up to 64 columns
 	assert.deepEqual(box, { row: 1, col: 15, width: 64 });
 });
 
-test("comments use code and table margins without shifting borders", () => {
+test("table comments use each cell's padding without shifting borders; code stays in the margin", () => {
 	const reader = new Reader(), notes = new Notes(reader);
 	const rows = [BODY_MARK + CODE_MARK + "1\x07    ┆ code ┆   ", BODY_MARK + "   │ a │ b │   "];
 	const frame = { rows, rect: { x: 0, y: 0, width: 15, height: 2 }, top: 0, theme };
@@ -665,7 +828,36 @@ test("comments use code and table margins without shifting borders", () => {
 		notes.open(rows);
 	}
 	const lines = notes.decorate(notes.highlight(rows.map(plain), frame), frame);
-	assert.deepEqual(lines.map(plain), ["    ┆ code ┆ 1 ", " 2 │ a │ b │ 3 "]);
+	assert.deepEqual(lines.map(plain), ["    ┆ code ┆ 1 ", "   │ a2│ b3│   "]);
+});
+
+test("table markers stay inside wide, narrow and right-aligned cells and never cover text", () => {
+	const reader = new Reader(), notes = new Notes(reader);
+	const row = "│ 界    │ b  │   c│d│   ";
+	const rows = [BODY_MARK + row];
+	const frame = { rows, rect: { x: 3, y: 0, width: visibleWidth(row), height: 1 }, top: 0, theme };
+	for (const key of ["gg", "]", "]", "]"]) {
+		reader.move(rows, key);
+		notes.open(rows);
+	}
+	const draw = () => plain(notes.decorate(notes.highlight(["L  " + row + "  R"], frame), frame)[0]);
+	assert.equal(draw(), "L  │ 界 1  │ b2 │  3c│d│ 4   R");
+	notes.list[1].n = 10;
+	assert.equal(draw(), "L  │ 界 1  │ b10│  3c│d│ 4   R");
+});
+
+test("a tight prose row uses the existing space before the next sentence for a single digit", () => {
+	const reader = new Reader(), notes = new Notes(reader);
+	const rows = ["Intro.", "Implementation. It", "works."].map(line => BODY_MARK + line.padEnd(21));
+	const frame = { rows, rect: { x: 0, y: 0, width: 21, height: 3 }, top: 0, theme, scrollbar: true };
+	for (const key of ["gg", "]", "]"]) {
+		reader.move(rows, key);
+		notes.open(rows);
+	}
+	const lines = notes.decorate(notes.highlight(rows.map(plain), frame), frame);
+	assert.equal(plain(lines[1]), "Implementation.2It   ");
+	assert.match(lines[1], /\x1b\[7m2\x1b\[27m/);
+	assert.equal(plain(lines[2]), "works. 3 ".padEnd(21));
 });
 
 test("Vim counts graphemes and only live paste markers as single characters", t => {

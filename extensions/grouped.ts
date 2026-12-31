@@ -17,7 +17,7 @@
  * then a step to inspect it. Ctrl+O opens every tool, including scripts.
  *
  * ask_user, figure and codemode end a group. A todo update only does so on error. A
- * published artifact is a line of its own, with its address as a link. With
+ * published artifact is a centered block that opens that version. With
  * every thought shown in full (ctrl+t), thoughts stay where pi draws them.
  *
  * /grouped turns it off and on (remembered in <agent dir>/grouped.json); the
@@ -30,10 +30,11 @@ import { AssistantMessageComponent, CustomMessageComponent, type ExtensionAPI, t
 import { type Component, Container, foregroundAnsi, mixColors, type TuiMouseEvent, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { label as chatLabel } from "./lib/chat-act.ts";
 import { codemode, trackScriptImages } from "./lib/codemode.ts";
+import { OPEN_ARTIFACT } from "./lib/status-line.ts";
 import { SKIP_MARK } from "./lib/reader.ts";
 import { liveTheme } from "./lib/live.ts";
 import { CHAT_VISIBLE } from "./lib/status-line.ts";
-import { ACTIVITY, type Attach, type Call, chatId, describe, draw, folds, groupItems, type Groups, type Item, type Notice, oneLine, type Paint, publishes, type Row, scan, STANDALONE, thoughtRows, visibleTodoError, withoutThoughts } from "./lib/grouped.ts";
+import { ACTIVITY, type Attach, type Call, chatId, describe, draw, folds, groupItems, type Groups, type Item, type Notice, oneLine, type Paint, type Row, scan, STANDALONE, thoughtRows, visibleTodoError, withoutThoughts } from "./lib/grouped.ts";
 import { elapsed, THOUGHT_MARK, thoughtMs } from "./lib/thoughts.ts";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -357,7 +358,6 @@ export default function (pi: ExtensionAPI) {
 					open,
 					body: [], detailsAt: room => body(entry, expanded || entry.name === "bash", room),
 					...describe({ name: entry.name, args: entry.args, done, waiting: !done && entry.context?.executionStarted === false, isError: entry.isError, details: entry.result?.details, output }, oneLine(fallback(entry, done))),
-					address: done && !entry.isError && publishes(entry.name, entry.args) ? text((entry.result?.details as any)?.url) || undefined : undefined,
 				});
 			}
 			const spinner = SPINNER[Math.floor(Date.now() / 120) % SPINNER.length]!;
@@ -395,6 +395,11 @@ export default function (pi: ExtensionAPI) {
 			if (event.type !== "click" || event.button !== "left") return undefined;
 			const row = this.rows[event.y];
 			if (!row) return undefined;
+			if (row.artifact) {
+				const { id, version, x, width } = row.artifact;
+				if (event.x >= x && event.x < x + width) pi.events.emit(OPEN_ARTIFACT, { id, version });
+				return { handled: true };
+			}
 			// Consume clicks on forced-open headers too: Pi's outer region would toggle the whole tool.
 			if (row.branch) {
 				if (entries.get(this.id)?.context?.expanded) return { handled: true };

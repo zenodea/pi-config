@@ -16,7 +16,7 @@ const url=storage.serverUrl({port,token},id);
 const meta={id,current:2,title:'Example',kind:'document',session:'mock',updatedAt:4,cwd:'/scratch'};
 const noop=()=>{};
 function fixture(env={}, rexExit=0) {
-  const calls=[], notices=[], exports={};let command;
+  const calls=[], notices=[], exports={}, handlers={}, listeners={};let command;
   // This is a fake implementation, not a subprocess. Never expose the test host's env.
   function spawn(file,args,options) {
     const call={file,args:[...args],options,input:''}; calls.push(call);
@@ -26,22 +26,35 @@ function fixture(env={}, rexExit=0) {
     return child;
   }
   class Store {
+    agentDir='/scratch';
+    watchInbox(){return noop}
     readMeta(key){storage.validateId(key);assert.equal(key,id);return meta}
     readFile(key,n,name){assert.equal(key,id);assert.equal(name,'version.json');assert.ok(n<=2)}
     async ensureServer(){return {port,token}}
     list(){return [meta]}
   }
   const modules={
+    'node:fs':{existsSync:()=>false},'node:path':{join:()=>'/scratch/mock'},'./open-chat.ts':{registerChat:()=>noop},
+    '../lib/status-line.ts':{OPEN_ARTIFACT:'open-version',OPEN_GALLERY:'gallery'},
     'node:child_process':{spawn},'./store.ts':{...storage,Store},
     '@earendil-works/pi-ai':{StringEnum:noop},'@earendil-works/pi-coding-agent':{getAgentDir:()=>'/scratch'},
     typebox:{Type:new Proxy({},{get:()=>noop})},'../lib/shortcuts.ts':{shortcut:noop},
   };
   runInNewContext(outputText,{exports,process:{env,platform:'linux'},URL,setTimeout,clearTimeout,require:key=>modules[key]??{}});
-  exports.default({registerCommand(name,spec){if(name==='artifacts') command=spec.handler},registerMessageRenderer:noop,registerTool:noop,on:noop});
+  exports.default({registerCommand(name,spec){if(name==='artifacts') command=spec.handler},registerMessageRenderer:noop,registerTool:noop,on:(key,fn)=>{handlers[key]=fn},events:{on(key,fn){listeners[key]=fn;return noop}}});
   const ctx={cwd:'/scratch',mode:'rpc',hasUI:true,ui:{notify:(msg,type)=>notices.push({msg,type}),select:async(_,rows)=>rows[0]}};
-  return {calls,notices,run:args=>command(args,ctx)};
+  return {calls,notices,run:args=>command(args,ctx),click(version){
+    handlers.session_start({}, {...ctx,mode:'tui',sessionManager:{getSessionId:()=>meta.session,getSessionFile:noop}});
+    return listeners['open-version']({id,version});
+  }};
 }
 
+test('a thread block opens the saved version in local Rex without a history viewer',async()=>{
+  const f=fixture({...local,RIP_VIEW_HISTORY:undefined});await f.click(1);
+  assert.deepEqual(f.calls.map(c=>c.file),['rex']);
+  assert.deepEqual(JSON.parse(f.calls[0].input),{url:url.replace('/?','/v/1/?')});
+  assert.deepEqual(f.notices,[]);
+});
 test('ordinary opens retain the browser fallback and version path',async()=>{
   const f=fixture(local);await f.run(`open ${id} 1`);
   assert.deepEqual(f.calls.map(c=>c.file),['xdg-open']);assert.deepEqual(f.calls[0].args,[url.replace('/?','/v/1/?')]);assert.equal(f.notices.length,0);

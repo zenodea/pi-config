@@ -142,6 +142,10 @@ Narrow the type instead of casting to any.
 
 ## Editing and reading
 
+The main prompt shows `❯` for a message. Press `!` at an empty prompt to start a shell command, even in Vim normal mode. The marker and borders turn green. Backspace deletes the command text first. When only `!` remains, press Backspace once more to return to `❯`.
+
+`!command` shares the result with the model and continues the conversation automatically, even on a nonzero exit code. If the agent is busy, Pi saves the results for one follow-up when it finishes. Cancelling a command doesn’t trigger a turn. Use `!!command` to keep the output out of model context and skip the follow-up.
+
 Pi asks for targeted reads, shorter shell output for noisy commands and a look at the saved log rather than another run. [Why keep native file paging and shell recovery?](../notes/tool-output-harnesses.md)
 
 In insert mode, type `/` at the start of any line or after a space to see commands. For example, `explain /mod` → Tab inserts `/model` without sending the draft. A command at the start of the prompt still runs as usual. Skills appear by their short name, for example `/review`. If another command owns that name, use `/skill:review` to run the skill. Type `//` to list the current directory, or `//extensions/` to list that folder. Commands use the accent color in the prompt; file and folder paths use the link color, even after completion. Tab or Enter on a folder immediately lists its children. Keep choosing folders to descend. Files selected with `//` or `@`, dropped files and pasted file lists show short links like `[../file.ts]` or `[Image #1]`. Move into a link to edit the underlying path. Pi sends the path, not the label. Shell commands keep paths visible. Slashes inside words and URLs don’t open either menu.

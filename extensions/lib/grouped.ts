@@ -71,10 +71,8 @@ export interface Call {
 	/** Open: `body` is drawn under its line. */
 	open: boolean;
 	body: readonly string[];
-	/** A publish notification is a standalone line, not a tool tree. */
 	standalone?: boolean;
-	/** A link shown after the line when it fits whole: a published artifact's address. */
-	address?: string;
+	artifact?: { id: string; version: number; title: string; kind: string };
 }
 
 /** Untrusted text as one safe terminal line: no tool argument may bring its own control sequences. */
@@ -166,7 +164,7 @@ export interface Tool {
 }
 
 /** What a tool call's line says. `fallback` labels the tools this file has no words for. */
-export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values" | "failed" | "exitCode" | "standalone" | "waiting" | "activity"> {
+export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values" | "failed" | "exitCode" | "standalone" | "artifact" | "waiting" | "activity"> {
 	const kind = kindOf(tool.name);
 	const args = tool.args ?? {};
 	const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
@@ -237,11 +235,15 @@ export function describe(tool: Tool, fallback = ""): Pick<Call, "kind" | "values
 		}
 		activity = oneLine(tool.waiting ? `Waiting · ${tool.name}` : activity);
 	}
+	const standalone = showsArtifact(tool.name, args);
+	const page = standalone && tool.done && !failed && tool.details;
 	return {
 		kind,
 		waiting: tool.waiting,
 		activity,
-		standalone: publishes(tool.name, args),
+		standalone,
+		artifact: page && typeof page.id === "string" && Number.isSafeInteger(page.version) && page.version > 0
+			&& typeof page.title === "string" && typeof page.kind === "string" ? page : undefined,
 		values,
 		failed,
 		exitCode: failed && kind === "bash" ? exitCode(tool.details, tool.output) : undefined,
@@ -330,17 +332,14 @@ function runLine(paint: Paint, run: Run, width: number, task?: string): string {
 	}
 	const prefix = !call.failed ? VERB[call.kind] : call.kind === "bash" && call.exitCode !== undefined ? `Exited ${call.exitCode}` : "Failed";
 	const style: Style = { paint, color: call.failed ? "error" : "dim", commandNames: call.kind === "bash" };
-	const line = fitted(style, prefix ? `${prefix} ` : "", run.values, "", width);
-	// Only a complete address is shown, as a link the terminal can open.
-	const url = call.address;
-	if (!url || /[\x00-\x1f\x7f]/.test(url) || visibleWidth(line) + 3 + visibleWidth(url) > width) return line;
-	return line + paint.fg("dim", " · ") + paint.fg("dim", `\x1b]8;;${url}\x1b\\${url}\x1b]8;;\x1b\\`);
+	return fitted(style, prefix ? `${prefix} ` : "", run.values, "", width);
 }
 
 export interface Row {
 	text: string;
 	/** The calls a click on this row opens or closes; empty for a row that does nothing. */
 	ids?: string[];
+	artifact?: { id: string; version: number; x: number; width: number };
 	branch?: string;
 	batch?: string;
 	preview?: boolean;
@@ -388,6 +387,22 @@ export function draw(paint: Paint, calls: Call[], width: number, options: Option
 	};
 	const open = (key: string) => options.expanded || options.branches?.has(key);
 	const first = calls[0]!;
+	if (calls.length === 1 && first.artifact) {
+		const { id, version, title, kind } = first.artifact;
+		const label = oneLine(kind);
+		const name = paint.fg("accent", "\u{F0F58}") + "  " + paint.bold(oneLine(title));
+		const info = paint.fg("dim", `   ${label === "html" ? "HTML" : label.charAt(0).toUpperCase() + label.slice(1)} · v${version}`);
+		const size = Math.min(width, Math.max(32, visibleWidth(name) + 6, visibleWidth(info) + 6));
+		const x = Math.floor((width - size) / 2);
+		const edge = (s: string) => paint.fg("border", s);
+		const bar = "─".repeat(Math.max(0, size - 2));
+		const line = (s: string) => {
+			const content = truncateToWidth(s, Math.max(0, size - 6), "…");
+			return edge("│") + "  " + content + " ".repeat(Math.max(0, size - 4 - visibleWidth(content))) + edge("│");
+		};
+		const lines = size < 10 ? [name] : [edge(`╭${bar}╮`), line(name), line(info), edge(`╰${bar}╯`)];
+		return lines.map(s => ({ text: cut(" ".repeat(x) + s), artifact: { id, version, x, width: size } }));
+	}
 	const mixed = calls.some(c => c.notice);
 	const live = calls.findLast(c => !c.done);
 	const bullet = paint.fg(calls.some(c => c.failed) ? "error" : live ? "accent" : "success", gutter("●"));
@@ -464,8 +479,7 @@ export function visibleTodoError(result: { toolName: string; isError?: boolean; 
 	return result.toolName === "todo" && !!(result.isError || (result.details as { error?: unknown } | undefined)?.error);
 }
 
-/** A published artifact is in the tree's style but stands alone: one line with its address. */
-export const publishes = (name: string, args: any) => name === "artifact" && args?.action === "publish";
+const showsArtifact = (name: string, args: any) => name === "artifact" && ["publish", "from_screen", "show"].includes(args?.action);
 
 export interface Part {
 	type: string;
@@ -495,7 +509,7 @@ export function folds(reply: Reply, byTool: Groups["byTool"]): boolean {
 	const parts = reply.content as Part[];
 	if (parts.some((part) => part.type === "text" && part.text?.trim())) return false;
 	const tools = parts.filter((part) => part.type === "toolCall");
-	return tools.length > 0 && tools.every((part) => part.id && byTool.has(part.id) && !STANDALONE.has(part.name ?? "") && !publishes(part.name ?? "", part.arguments));
+	return tools.length > 0 && tools.every((part) => part.id && byTool.has(part.id) && !STANDALONE.has(part.name ?? "") && !showsArtifact(part.name ?? "", part.arguments));
 }
 
 /** One assistant reply as items. `streaming`: its last thought is still being written. */
@@ -507,7 +521,7 @@ export function scan(reply: Reply, streaming = false): Item[] {
 	for (const [index, part] of parts.entries()) {
 		if (part.type === "text" && part.text?.trim()) items.push("break");
 		else if (part.type === "toolCall" && part.name === "todo") continue;
-		else if (part.type === "toolCall" && part.id && (part.name === "codemode" || publishes(part.name ?? "", part.arguments))) items.push("break", { id: part.id, tool: part.name }, "break");
+		else if (part.type === "toolCall" && part.id && (part.name === "codemode" || showsArtifact(part.name ?? "", part.arguments))) items.push("break", { id: part.id, tool: part.name }, "break");
 		else if (part.type === "toolCall" && part.id && STANDALONE.has(part.name ?? "")) items.push("break");
 		else if (part.type === "toolCall" && part.id) items.push({ id: part.id, tool: part.name });
 		else if (part.type === "thinking" && !failed) {

@@ -11,6 +11,7 @@ import background from "../extensions/background-compaction.ts";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, draw } from "../extensions/lib/grouped.ts";
 import { liveTheme } from "../extensions/lib/live.ts";
+import { OPEN_ARTIFACT } from "../extensions/lib/status-line.ts";
 import { SKIP_MARK } from "../extensions/lib/reader.ts";
 import { CHAT_VISIBLE } from "../extensions/lib/status-line.ts";
 
@@ -224,6 +225,32 @@ test("typing reuses a finished tree until a member, width, theme or open state c
 
 const click = (row, y) => row.handleMouse({ type: "click", button: "left", y });
 const shown = row => row.render(80).map(line => stripTerminalSequences(line.replace(SKIP_MARK, "")));
+
+test("published and explicitly shown blocks center and open only their saved version, including border clicks", async t => {
+	const calls = [tool("a", "artifact", { action: "publish" }), tool("b", "artifact", { action: "show" })];
+	const { resolve, events } = await tree(t, calls);
+	const renderer = resolve("artifact", () => ({}));
+	const opened = [];
+	events.on(OPEN_ARTIFACT, page => opened.push(page));
+	const rows = calls.map(({ id: toolCallId, arguments: args }, i) => {
+		const ctx = { toolCallId, args, expanded: true };
+		const row = renderer.renderCall(args, plain, ctx);
+		const details = { id: "page", version: i + 1, title: "Notes 界", kind: "document", url: "private" };
+		renderer.renderResult({ details }, { isPartial: false }, plain, ctx);
+		return row;
+	});
+	for (const [i, row] of rows.entries()) {
+		const lines = shown(row);
+		assert.equal(lines.length, 4);
+		assert.ok(lines.every(s => s.search(/\S/) === 24 && visibleWidth(s) === 56));
+		assert.match(lines[1], /\u{F0F58}  Notes 界/u);
+		assert.ok(lines[2].includes(`Document · v${i + 1}`));
+		const hit = (x, y) => row.handleMouse({ type: "click", button: "left", x, y });
+		hit(23, 1); hit(56, 2); hit(i ? 55 : 24, i ? 3 : 0);
+		for (const width of [1, 10, 18]) for (const line of row.render(width)) assert.ok(visibleWidth(line.replace(SKIP_MARK, "")) <= width);
+	}
+	assert.deepEqual(opened, [{ id: "page", version: 1 }, { id: "page", version: 2 }]);
+});
 
 test("a lone thought, repeated commands and running tools use concise labels", () => {
 	assert.equal(text([{ kind: "thinking", values: [], done: false, elapsedMs: 3000 }]), " ●  Thinking (3s)");
